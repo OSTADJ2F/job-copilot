@@ -1,0 +1,136 @@
+"""Load and validate the user's YAML files: profile, preferences, answers bank."""
+from __future__ import annotations
+
+import os
+import re
+from dataclasses import dataclass, field, fields
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+ANSWER_KINDS = {"factual", "freetext", "eeo", "consent"}
+ANSWER_SOURCES = {"user", "profile", "model-approved"}
+PROFILE_REQUIRED = ("identity.first_name", "identity.last_name", "identity.email")
+
+
+class ConfigError(ValueError):
+    """A config file is missing, malformed, or has a bad key. Message names the key."""
+
+
+def home() -> Path:
+    """Workspace root. JOBFLOW_HOME overrides the current directory (used by tests)."""
+    return Path(os.environ.get("JOBFLOW_HOME") or Path.cwd())
+
+
+def data_dir() -> Path:
+    return home() / "data"
+
+
+def normalize_question(text: str) -> str:
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", text.lower()).split())
+
+
+def _read_yaml(path: Path) -> Any:
+    path = Path(path)
+    if not path.exists():
+        raise ConfigError(f"{path.name}: file not found at {path}")
+    try:
+        return yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as e:
+        raise ConfigError(f"{path.name}: invalid YAML ({e})") from e
+
+
+@dataclass
+class Profile:
+    data: dict
+
+    def get(self, dotted: str, default: Any = None) -> Any:
+        cur: Any = self.data
+        for part in dotted.split("."):
+            if not isinstance(cur, dict) or part not in cur:
+                return default
+            cur = cur[part]
+        return cur
+
+
+def load_profile(path: Path) -> Profile:
+    raw = _read_yaml(path) or {}
+    if not isinstance(raw, dict):
+        raise ConfigError("profile.yaml: top level must be a mapping")
+    prof = Profile(raw)
+    for key in PROFILE_REQUIRED:
+        val = prof.get(key)
+        if val is None or (isinstance(val, str) and not val.strip()):
+            raise ConfigError(f"profile.yaml: required key '{key}' is missing or empty")
+    return prof
+
+
+@dataclass
+class Preferences:
+    titles_include: list = field(default_factory=list)
+    titles_exclude: list = field(default_factory=list)
+    locations: list = field(default_factory=list)
+    remote: Any = True
+    min_salary: int | None = None
+    max_age_days: int = 14
+    must_have: list = field(default_factory=list)
+    nice_to_have: list = field(default_factory=list)
+    dealbreakers: list = field(default_factory=list)
+    company_blocklist: list = field(default_factory=list)
+    prescore_threshold: int = 40
+    shortlist_size: int = 15
+    sources: dict = field(default_factory=dict)
+    follow_up_days: int = 7
+
+
+def load_preferences(path: Path) -> Preferences:
+    raw = _read_yaml(path) or {}
+    if not isinstance(raw, dict):
+        raise ConfigError("preferences.yaml: top level must be a mapping")
+    defaults = Preferences()
+    known = {f.name for f in fields(Preferences)}
+    for key, val in raw.items():
+        if key not in known:
+            raise ConfigError(f"preferences.yaml: unknown key '{key}'")
+        expected = getattr(defaults, key)
+        if val is None:
+            continue
+        if isinstance(expected, list) and not isinstance(val, list):
+            raise ConfigError(f"preferences.yaml: '{key}' must be a list")
+        if isinstance(expected, int) and not isinstance(expected, bool) and not isinstance(val, int):
+            raise ConfigError(f"preferences.yaml: '{key}' must be a whole number")
+    return Preferences(**{k: v for k, v in raw.items() if v is not None})
+
+
+@dataclass
+class Answer:
+    q: str
+    answer: Any
+    kind: str = "factual"
+    options_seen: list = field(default_factory=list)
+    scope: str = "global"
+    source: str = "user"
+
+
+def load_answers(path: Path) -> list[Answer]:
+    raw = _read_yaml(path) or []
+    if not isinstance(raw, list):
+        raise ConfigError("answers.yaml: top level must be a list")
+    out = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict) or "q" not in item or "answer" not in item:
+            raise ConfigError(f"answers.yaml: entry {i + 1} needs 'q' and 'answer'")
+        a = Answer(**{k: v for k, v in item.items() if k in {f.name for f in fields(Answer)}})
+        if a.kind not in ANSWER_KINDS:
+            raise ConfigError(f"answers.yaml: entry {i + 1} has bad kind '{a.kind}'")
+        if a.source not in ANSWER_SOURCES:
+            raise ConfigError(f"answers.yaml: entry {i + 1} has bad source '{a.source}'")
+        a.q = normalize_question(a.q)
+        out.append(a)
+    return out
+
+
+def save_answers(path: Path, answers: list[Answer]) -> None:
+    rows = [{k: v for k, v in a.__dict__.items()} for a in answers]
+    Path(path).write_text(yaml.safe_dump(rows, sort_keys=False, allow_unicode=True), encoding="utf-8")

@@ -1,0 +1,42 @@
+# Facts about you. The ONLY place the tool reads facts from. Filled by /job-setup.
+# Never put passwords, government ID numbers, or bank details here.
+identity:
+  first_name: ""
+  last_name: ""
+  email: ""
+  phone: ""
+  city: ""
+  region: ""
+  country: ""
+  postal_code: ""
+links:
+  linkedin: ""
+  github: ""
+  portfolio: ""
+work_auth:
+  # - {country: US, authorized: true, needs_sponsorship: false}
+  []
+experience:
+  # - {company: "", title: "", start: "2022-01", end: "present", summary: "", highlights: []}
+  []
+education:
+  # - {school: "", degree: "", field: "", end: "2021"}
+  []
+skills:
+  core: []
+  familiar: []
+compensation:
+  minimum: null
+  target: null
+  currency: USD
+availability:
+  notice_period: ""
+  earliest_start: ""
+  relocate: false
+eeo:
+  gender: decline
+  race: decline
+  veteran: decline
+  disability: decline
+resumes:
+  default: resumes/resume.pdf

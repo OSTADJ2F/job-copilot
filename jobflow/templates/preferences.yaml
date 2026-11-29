@@ -1,0 +1,15 @@
+# What you want. Filled by /job-setup; edit any time.
+titles_include: []        # regexes matched against job titles, e.g. "software engineer", "data analyst"
+titles_exclude: [intern, director, principal]
+locations: []             # e.g. ["New York", "Remote"]
+remote: true              # true | false | hybrid
+min_salary: null
+max_age_days: 14
+must_have: []             # plain-language rubric items for the scorer
+nice_to_have: []
+dealbreakers: []
+company_blocklist: []
+prescore_threshold: 40    # jobs below this never reach the model
+shortlist_size: 15
+follow_up_days: 7
+sources: {}               # e.g. {remotive: false} to turn a source off

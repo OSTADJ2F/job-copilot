@@ -1,0 +1,14 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(.venv/Scripts/python.exe -m jobflow:*)",
+      "Read(data/**)",
+      "Read(applications/**)",
+      "Edit(data/profile.yaml)",
+      "Edit(data/preferences.yaml)",
+      "Edit(data/answers.yaml)",
+      "Edit(data/companies.yaml)",
+      "Edit(applications/**)"
+    ]
+  }
+}

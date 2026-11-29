@@ -1,0 +1,39 @@
+# Job search workspace
+
+This folder is a job search tool. Python package `jobflow` does every repeatable step; skills in
+`.claude/skills/` are the fixed workflows. Design and build plan:
+`docs/superpowers/plans/2026-11-28-job-search-workflow.md`.
+
+## How to run the tool
+
+Always through the Bash tool, from this folder:
+
+```
+.venv/Scripts/python.exe -m jobflow <command> --json
+```
+
+Written below as `jf <command>`. Every command prints one line of compact JSON and exits non-zero on
+failure (`{"error": "..."}`). Do not read `data/jobs.db` directly; use the commands.
+
+| Command | Use |
+|---|---|
+| `jf init` | First run: create `data/` and the database |
+| `jf add <url> --title T --company C [--location L] [--jd-file F]` | Add a posting by hand |
+| `jf list --status S [--limit N]` | Compact rows for one status |
+| `jf show <id>` | Full posting text and history |
+| `jf set-status <ids...> <status> [--reason R]` | Move jobs (reason required for `skipped`) |
+| `jf note <id> "<text>"` | Attach a note |
+| `jf stats` / `jf due` / `jf export` | Funnel counts, follow-ups due, regenerate `tracker.csv` |
+
+Statuses: new, filtered, scored, shortlisted, approved, skipped, prepared, applied, interview,
+rejected, offer, ghosted, closed.
+
+## Rules
+
+- Facts about the user come only from `data/profile.yaml` or a `factual` entry in
+  `data/answers.yaml`. Never invent or guess one; ask the user once and save it.
+- Never click a submit button, tick a consent box, solve a CAPTCHA, or type a password. The user
+  submits every application.
+- Never scrape LinkedIn or Indeed. Postings seen there are added with `jf add <url>`.
+- `data/` and `applications/` hold personal data. They are git-ignored; keep it that way.
+- Follow the skill's steps exactly. Keep replies to the table or line the skill asks for.
