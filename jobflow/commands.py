@@ -39,7 +39,17 @@ def tracker_path() -> Path:
     return config.data_dir() / "tracker.csv"
 
 
+def dashboard_path() -> Path:
+    return config.data_dir() / "dashboard.html"
+
+
 def refresh_tracker(conn) -> int:
+    """Rewrite tracker.csv and dashboard.html. Returns the CSV row count, -1 if the CSV is locked."""
+    from . import dashboard
+    try:
+        dashboard.write(conn, dashboard_path(), db.now()[:10])
+    except OSError:
+        pass        # a locked or unwritable page never fails the command that changed the data
     return export.export_csv(conn, tracker_path())
 
 
@@ -280,7 +290,14 @@ def cmd_due(a) -> dict:
     return {"due": [dict(r) for r in rows]}
 
 
-@command("export", "Regenerate tracker.csv")
+@command("dashboard", "Regenerate dashboard.html and print its path")
+def cmd_dashboard(a) -> dict:
+    from . import dashboard
+    dashboard.write(open_db(), dashboard_path(), db.now()[:10])
+    return {"path": str(dashboard_path())}
+
+
+@command("export", "Regenerate tracker.csv and dashboard.html")
 def cmd_export(a) -> dict:
     n = refresh_tracker(open_db())
     if n < 0:

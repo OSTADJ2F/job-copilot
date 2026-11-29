@@ -27,7 +27,7 @@ rejected me", "second interview at Beta on Tuesday"):
 
 **Otherwise (status report):**
 
-1. Run `jf stats --json` and `jf due --json`.
+1. Run `jf stats --json`, `jf due --json` and `jf dashboard --json`.
 2. Reply with:
    - one line: `<total> tracked · <applied> applied · response rate <rate or n/a>`, then the
      `by_status` counts in one line
@@ -39,5 +39,6 @@ rejected me", "second interview at Beta on Tuesday"):
      count of 3 or more: offer in one line to add the top reasons to `dealbreakers` or
      `titles_exclude` in `data/preferences.yaml`, so the filter and scorer stop showing such jobs.
      Edit it only after they agree.
+   - one line: `Dashboard: <path from jf dashboard --json>` (a local page; open it in a browser)
 3. If follow-ups are due, offer in one line to draft short follow-up emails. Draft only; never
    send anything.

@@ -74,3 +74,50 @@ def test_stats_top_skip_reasons(conn, capsys):
         db.set_status(conn, job(conn, i, "apply", 75), "skipped", reason=r)
     _, out = run(capsys, "stats")
     assert out["skip_reasons"][:2] == [{"reason": "on-site", "count": 3}, {"reason": "too junior", "count": 2}]
+
+
+# ---- Task 18: dashboard -------------------------------------------------------------------------
+
+def page(home):
+    return (home / "data" / "dashboard.html").read_text(encoding="utf-8")
+
+
+def test_dashboard_escapes_job_text(home, conn, capsys):
+    job(conn, 1, "apply", 90, status="shortlisted", company="<script>alert(1)</script>",
+        title='Eng "<img src=x onerror=alert(2)>"')
+    code, out = run(capsys, "dashboard")
+    html = page(home)
+    assert code == 0 and out["path"].endswith("dashboard.html")
+    assert "<script>alert" not in html and "<img src=x" not in html
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in html
+    assert "Content-Security-Policy" in html and "default-src 'none'" in html
+
+
+def test_dashboard_links_only_http_urls(home, conn, capsys):
+    job(conn, 1, "apply", 90, status="shortlisted", title="Good", url="https://jobs.test/good")
+    job(conn, 2, "apply", 80, status="shortlisted", title="Bad", url="javascript:alert(1)")
+    run(capsys, "dashboard")
+    html = page(home)
+    assert 'href="https://jobs.test/good"' in html
+    assert "javascript:" not in html
+
+
+def test_dashboard_shows_funnel_and_due(home, conn, capsys):
+    a = job(conn, 1, "apply", 90, status="shortlisted", company="Acme")
+    job(conn, 2, "maybe", 60, status="shortlisted", company="Beta")
+    db.set_status(conn, a, "applied")
+    conn.execute("UPDATE applications SET follow_up_on='2000-01-01' WHERE job_id=?", (a,))
+    conn.commit()
+    run(capsys, "dashboard")
+    html = page(home)
+    assert 'data-stage="shortlisted">1<' in html and 'data-stage="applied">1<' in html
+    due = html[html.index('id="due"'):]
+    due = due[:due.index("</section>")]
+    assert "Acme" in due and "Beta" not in due
+
+
+def test_status_change_refreshes_dashboard(home, conn, capsys):
+    a = job(conn, 1, "apply", 90, status="shortlisted", company="Acme")
+    conn.commit()
+    assert main(["set-status", str(a), "approved", "--json"]) == 0
+    assert 'data-stage="approved">1<' in page(home)

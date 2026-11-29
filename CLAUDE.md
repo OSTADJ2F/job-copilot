@@ -34,7 +34,8 @@ failure (`{"error": "..."}`). Do not read `data/jobs.db` directly; use the comma
 | `jf answer add --from-json F` | Save the user's answers to the answers bank (list of {q, answer, kind, options}) |
 | `jf packet <id> [--answers F]` | Build the fill packet (F holds drafted free-text answers only); job becomes `prepared` |
 | `jf fill <id>` / `jf fill --queue` | Open prepared forms in Chrome, filled; the user reviews and submits; submissions are logged |
-| `jf stats` / `jf due` / `jf export` | Funnel counts, follow-ups due, regenerate `data/tracker.csv` |
+| `jf stats` / `jf due [--all]` / `jf export` | Funnel counts and scorer calibration, follow-ups due (`--all`: every open application), regenerate `data/tracker.csv` |
+| `jf dashboard` | Regenerate `data/dashboard.html` (also rewritten after every change) |
 
 Skills, in order of use: /job-setup (once), /job-search, /job-review, /job-prepare, /job-apply, /job-status; /job-add for postings found elsewhere.
 
