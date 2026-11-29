@@ -105,3 +105,9 @@ def test_cpp_title_written_plainly_matches():
 def test_preference_types_checked(tmp_path, data, key):
     with pytest.raises(config.ConfigError, match=key):
         config.load_preferences(write(tmp_path, data))
+
+
+def test_age_limit_ignored_for_ats_boards_which_list_only_open_jobs():
+    old_on_board = job(posted_at="2026-01-01", ats="greenhouse")
+    assert pipeline.hard_filter(old_on_board, prefs(), TODAY) is None
+    assert pipeline.hard_filter(job(posted_at="2026-01-01"), prefs(), TODAY) == "posted 331 days ago"

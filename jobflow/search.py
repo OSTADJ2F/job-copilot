@@ -34,12 +34,6 @@ def run_fetch(conn, sources: list, prefs: config.Preferences, client, today: dat
             errors.append({"source": name, "error": err})
         for raw in jobs:
             fetched += 1
-            if not raw.ats:   # aggregator posting that links to a public ATS board: watch that company
-                hit = registry.detect_ats(raw.apply_url) or registry.detect_ats(raw.url)
-                if hit and hit not in watched:
-                    watched.add(hit)
-                    watch.append({"name": raw.company, "ats": hit[0], "slug": hit[1]})
-                    added_companies.append(raw.company)
             known = conn.execute("SELECT id, status FROM jobs WHERE url=? OR apply_url=?",
                                  (raw.url, raw.apply_url or raw.url)).fetchone()
             key = pipeline.dedupe_key(raw.company, raw.title, raw.location)
@@ -65,6 +59,12 @@ def run_fetch(conn, sources: list, prefs: config.Preferences, client, today: dat
                 filtered += 1
             else:
                 new += 1
+                if not raw.ats:   # relevant aggregator job on a public ATS board: watch that company
+                    hit = registry.detect_ats(raw.apply_url) or registry.detect_ats(raw.url)
+                    if hit and hit not in watched:
+                        watched.add(hit)
+                        watch.append({"name": raw.company, "ats": hit[0], "slug": hit[1]})
+                        added_companies.append(raw.company)
                 if raw.description:
                     save_description(conn, job_id, raw.description)
 

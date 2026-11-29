@@ -191,3 +191,18 @@ def test_fetch_import_runs_json_through_filter_and_dedupe(conn, tmp_path, capsys
     row = db.get_job(conn, 1)
     assert (row["source"], row["remote"], row["salary_min"], row["salary_max"]) == \
         ("openjobs", "remote", 83400, 221400)
+
+
+def test_filtered_aggregator_job_does_not_grow_watchlist(conn):
+    j = raw(title="Engineer Intern", url="https://agg.example/2",
+            apply_url="https://jobs.lever.co/irrelevant/1")
+    out = run(conn, [FakeSource("agg", [j])])
+    assert out["companies_added"] == []
+
+
+def test_probe_prefers_board_with_most_jobs(monkeypatch):
+    gh = {"jobs": [{"id": 1, "title": "Old", "absolute_url": "https://x/1", "content": ""}]}
+    ab = json.loads((FIX / "ashby_board.json").read_text(encoding="utf-8"))
+    client = mock_client({"https://boards-api.greenhouse.io/v1/boards/ramp/": (200, gh),
+                          "https://api.ashbyhq.com/posting-api/job-board/ramp": (200, ab)})
+    assert registry.probe("Ramp", client) == ("ashby", "ramp", 3)

@@ -59,14 +59,19 @@ def slug_candidates(name: str) -> list[str]:
 
 
 def probe(name: str, client: httpx.Client) -> tuple[str, str, int] | None:
-    """Find a company's public board by trying likely slugs on each ATS. Returns (ats, slug, jobs)."""
+    """Find a company's public board by trying likely slugs on each ATS. Returns (ats, slug, jobs).
+
+    Several boards can answer for one slug (a stale or unrelated board); the largest wins."""
     for slug in slug_candidates(name):
+        hits = []
         for ats, cls in ATS_CLASSES.items():
-            src = cls(name, slug)
             try:
-                jobs = src.fetch(client)
+                jobs = cls(name, slug).fetch(client)
             except (httpx.HTTPError, ValueError, KeyError, TypeError):
                 continue
             if jobs:
-                return ats, slug, len(jobs)
+                hits.append((len(jobs), ats))
+        if hits:
+            count, ats = max(hits)
+            return ats, slug, count
     return None

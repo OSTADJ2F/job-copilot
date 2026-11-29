@@ -85,7 +85,9 @@ def hard_filter(job, prefs, today: date | None = None) -> str | None:
             return f"title excludes '{pat}'"
     if prefs.titles_include and not any(title_matches(p, job.title) for p in prefs.titles_include):
         return "title not in targets"
-    age = _age_days(job.posted_at, today)
+    # ATS boards list only open roles; their publish date is often months old. Age only matters
+    # for aggregators, where old posts are usually filled.
+    age = None if getattr(job, "ats", None) else _age_days(job.posted_at, today)
     if age is not None and age > prefs.max_age_days:
         return f"posted {age} days ago"
     if not _location_ok(job, prefs):
