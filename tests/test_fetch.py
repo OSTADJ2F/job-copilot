@@ -172,3 +172,22 @@ def test_fetch_with_no_sources_explains(conn, capsys, monkeypatch):
     capsys.readouterr()
     assert main(["fetch", "--json"]) == 1
     assert "companies add" in json.loads(capsys.readouterr().out)["error"]
+
+
+def test_fetch_import_runs_json_through_filter_and_dedupe(conn, tmp_path, capsys):
+    f = tmp_path / "openjobs.json"
+    f.write_text(json.dumps([
+        {"url": "https://openjobshq.com/j/1", "title": "Software Engineer II", "company": "GitHub",
+         "location": "Remote, USA", "remote": "Remote", "salary_min": "$83,400", "salary_max": "$221,400.00",
+         "posted_at": "2026-11-27", "source": "openjobs"},
+        {"url": "https://openjobshq.com/j/2", "title": "Engineering Intern", "company": "Acme",
+         "location": "Chicago", "remote": "On-Site", "posted_at": "2026-11-27"},
+        {"title": "no url"},
+    ]), encoding="utf-8")
+    capsys.readouterr()
+    code = main(["fetch", "--import", str(f), "--json"])
+    out = json.loads(capsys.readouterr().out)
+    assert code == 0 and out["fetched"] == 2 and out["errors"][0]["source"] == "import"
+    row = db.get_job(conn, 1)
+    assert (row["source"], row["remote"], row["salary_min"], row["salary_max"]) == \
+        ("openjobs", "remote", 83400, 221400)

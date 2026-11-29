@@ -77,30 +77,25 @@ def _add_args(p):
                                        "use this for text taken from web pages (no shell quoting)")
 
 
-def _add_fields(a) -> tuple[dict, str | None]:
-    f = {"url": a.url, "title": a.title, "company": a.company, "location": a.location}
-    desc = None
-    if a.from_json:
-        try:
-            data = json.loads(_read_text(a.from_json))
-        except json.JSONDecodeError as e:
-            raise CommandError(f"{a.from_json} is not valid JSON: {e}")
-        if not isinstance(data, dict):
-            raise CommandError(f"{a.from_json} must hold one JSON object")
-        f.update({k: str(data[k]).strip() for k in f if data.get(k)})
-        desc = data.get("description") or None
-    if a.jd_file:
-        desc = _read_text(a.jd_file)
+def _from_json_items(path: str) -> list[dict] | dict:
+    try:
+        data = json.loads(_read_text(path))
+    except json.JSONDecodeError as e:
+        raise CommandError(f"{path} is not valid JSON: {e}")
+    if not isinstance(data, (dict, list)):
+        raise CommandError(f"{path} must hold a JSON object or a list of objects")
+    return data
+
+
+def _fields_from(base: dict, data: dict) -> tuple[dict, str | None]:
+    f = dict(base)
+    f.update({k: str(data[k]).strip() for k in f if data.get(k)})
+    return f, (data.get("description") or None)
+
+
+def _add_one(conn, f: dict, desc: str | None, source: str = "manual") -> dict:
     if not f["url"]:
         raise CommandError("give the posting URL")
-    return f, desc
-
-
-@command("add", "Add one posting by URL")
-@args_for(_add_args)
-def cmd_add(a) -> dict:
-    f, desc = _add_fields(a)          # read every input before touching the database
-    conn = open_db()
     known = conn.execute("SELECT id FROM jobs WHERE url=? OR apply_url=?", (f["url"], f["url"])).fetchone()
     if known:
         job_id, was_new = known["id"], False
@@ -110,13 +105,39 @@ def cmd_add(a) -> dict:
             raise CommandError("could not read this URL's job board; pass --title and --company "
                                "(and --jd-file with the posting text if you have it)")
         job = db.Job(dedupe_key=pipeline.dedupe_key(f["company"], f["title"], f["location"]),
-                     source="manual", company=f["company"], title=f["title"], location=f["location"],
+                     source=source, company=f["company"], title=f["title"], location=f["location"],
                      url=f["url"], apply_url=f["url"])
         job_id, was_new = db.upsert_job(conn, job)
     if desc and (was_new or not db.get_job(conn, job_id)["jd_path"]):
         save_description(conn, job_id, desc)
-    refresh_tracker(conn)
     return {"id": job_id, "new": was_new, "status": db.get_job(conn, job_id)["status"]}
+
+
+@command("add", "Add one posting by URL (or a list from --from-json)")
+@args_for(_add_args)
+def cmd_add(a) -> dict:
+    base = {"url": a.url, "title": a.title, "company": a.company, "location": a.location}
+    data = _from_json_items(a.from_json) if a.from_json else {}
+    jd = _read_text(a.jd_file) if a.jd_file else None     # read every input before touching the database
+    if isinstance(data, list):
+        conn = open_db()
+        added, errors = [], []
+        for i, item in enumerate(data, 1):
+            try:
+                if not isinstance(item, dict):
+                    raise CommandError("entry is not a JSON object")
+                added.append(_add_one(conn, *_fields_from(base, item), source=str(item.get("source") or "manual")))
+            except CommandError as e:
+                errors.append({"index": i, "error": str(e)})
+        refresh_tracker(conn)
+        return {"added": added, "errors": errors, "_exit": 1 if errors else 0}
+    f, desc = _fields_from(base, data)
+    if not f["url"]:
+        raise CommandError("give the posting URL")
+    conn = open_db()
+    result = _add_one(conn, f, jd or desc)
+    refresh_tracker(conn)
+    return result
 
 
 # ---- list / show -----------------------------------------------------------
@@ -250,6 +271,9 @@ def _companies_path() -> Path:
 
 def _fetch_args(p):
     p.add_argument("--source", help="only sources whose name contains this text")
+    p.add_argument("--import", dest="import_file",
+                   help="JSON list of postings (url, title, company, location, remote, salary_min, "
+                        "salary_max, posted_at, description, source) to run through the same pipeline")
 
 
 @command("fetch", "Pull all sources, dedupe, filter, prescore")
@@ -259,6 +283,11 @@ def cmd_fetch(a) -> dict:
     from .sources import registry
     conn = open_db()
     prefs = _prefs()
+    if a.import_file:
+        from .sources.importfile import ImportSource
+        if not Path(a.import_file).exists():
+            raise CommandError(f"{a.import_file} not found")
+        return search.run_fetch(conn, [ImportSource(a.import_file)], prefs, client=None)
     sources = registry.build_sources(config.load_companies(_companies_path()), prefs)
     if a.source:
         sources = [s for s in sources if a.source.lower() in s.name.lower()]
@@ -303,3 +332,132 @@ def cmd_companies(a) -> dict:
     watch.append({"name": name, "ats": ats, "slug": slug})
     config.save_companies(path, watch)
     return {"name": name, "ats": ats, "slug": slug, "added": True}
+
+
+# ---- scoring ---------------------------------------------------------------
+
+VERDICTS = {"apply", "maybe", "skip"}
+DESC_LIMIT = 3000
+
+
+def _scoring_dir() -> Path:
+    d = config.data_dir() / "scoring"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+def _feedback(conn, n: int) -> list[dict]:
+    rows = conn.execute(
+        "SELECT j.id, j.company, j.title, j.score, e.to_status AS decision, e.note AS reason "
+        "FROM events e JOIN jobs j ON j.id = e.job_id WHERE e.to_status IN ('approved','skipped') "
+        "ORDER BY e.id DESC LIMIT ?", (n,)).fetchall()
+    return [dict(r) for r in rows]
+
+
+def _feedback_args(p):
+    p.add_argument("--last", type=int, default=20)
+
+
+@command("feedback", "Recent approve/skip decisions, for the scorer")
+@args_for(_feedback_args)
+def cmd_feedback(a) -> dict:
+    return {"feedback": _feedback(open_db(), a.last)}
+
+
+def _batch_args(p):
+    p.add_argument("--size", type=int, default=15, help="jobs per batch file")
+    p.add_argument("--max", type=int, default=60, help="jobs in total")
+
+
+@command("batch", "Write scoring batches for new jobs")
+@args_for(_batch_args)
+def cmd_batch(a) -> dict:
+    conn = open_db()
+    prefs = _prefs()
+    rows = conn.execute("SELECT * FROM jobs WHERE status='new' ORDER BY prescore IS NULL, prescore DESC, id "
+                        "LIMIT ?", (a.max,)).fetchall()
+    d = _scoring_dir()
+    for old in d.glob("batch-*"):
+        old.unlink()
+    if not rows:
+        return {"jobs": 0, "batches": []}
+    rubric = {k: getattr(prefs, k) for k in ("titles_include", "titles_exclude", "must_have", "nice_to_have",
+                                             "dealbreakers", "locations", "remote", "min_salary")}
+    feedback = _feedback(conn, 20)
+    paths = []
+    for n, start in enumerate(range(0, len(rows), a.size), 1):
+        jobs = []
+        for r in rows[start:start + a.size]:
+            desc = ""
+            if r["jd_path"] and (config.home() / r["jd_path"]).exists():
+                desc = (config.home() / r["jd_path"]).read_text(encoding="utf-8")[:DESC_LIMIT]
+            jobs.append({k: r[k] for k in ("id", "company", "title", "location", "remote", "salary_min",
+                                           "salary_max", "posted_at", "prescore")} | {"description": desc})
+        path = d / f"batch-{n}.json"
+        scores = d / f"batch-{n}.scores.jsonl"
+        rel = lambda p: str(p.relative_to(config.home())).replace("\\", "/")
+        path.write_text(json.dumps({"scores_file": rel(scores), "rubric": rubric, "feedback": feedback,
+                                    "jobs": jobs}, ensure_ascii=False, indent=1), encoding="utf-8")
+        paths.append(rel(path))
+    return {"jobs": len(rows), "batches": paths}
+
+
+def _check_score(item) -> dict:
+    if not isinstance(item, dict):
+        raise ValueError("each line must be a JSON object")
+    if not isinstance(item.get("id"), int):
+        raise ValueError("'id' must be a job id number")
+    s = item.get("score")
+    if not isinstance(s, int) or isinstance(s, bool) or not 0 <= s <= 100:
+        raise ValueError("'score' must be a whole number 0-100")
+    if item.get("verdict") not in VERDICTS:
+        raise ValueError("'verdict' must be apply, maybe or skip")
+    flags = item.get("flags") or []
+    if not isinstance(flags, list):
+        raise ValueError("'flags' must be a list")
+    return {"id": item["id"], "score": s, "verdict": item["verdict"],
+            "why": str(item.get("why") or "")[:120], "flags": [str(f) for f in flags]}
+
+
+def _score_args(p):
+    src = p.add_mutually_exclusive_group(required=True)
+    src.add_argument("--file", help="JSONL file of scores")
+    src.add_argument("--stdin", action="store_true", help="read JSONL from stdin")
+
+
+@command("score", "Store scorer output (JSONL)")
+@args_for(_score_args)
+def cmd_score(a) -> dict:
+    import sys
+    text = sys.stdin.read() if a.stdin else _read_text(a.file)
+    conn = open_db()
+    stored, errors = 0, []
+    for n, line in enumerate(text.splitlines(), 1):
+        if not line.strip():
+            continue
+        try:
+            item = _check_score(json.loads(line))
+            job = db.get_job(conn, item["id"])
+            db.update_job(conn, item["id"], score=item["score"], verdict=item["verdict"], why=item["why"],
+                          flags=json.dumps(item["flags"]))
+            if job["status"] == "new":
+                db.set_status(conn, item["id"], "scored")
+            stored += 1
+        except (ValueError, db.NotFound, db.TransitionError) as e:
+            errors.append({"line": n, "error": str(e)})
+    refresh_tracker(conn)
+    return {"stored": stored, "errors": errors, "_exit": 1 if errors else 0}
+
+
+@command("shortlist", "Move the best scored jobs to the shortlist")
+def cmd_shortlist(a) -> dict:
+    conn = open_db()
+    size = _prefs().shortlist_size
+    have = conn.execute("SELECT count(*) FROM jobs WHERE status='shortlisted'").fetchone()[0]
+    picks = conn.execute("SELECT id FROM jobs WHERE status='scored' AND verdict IN ('apply','maybe') "
+                         "ORDER BY score DESC, id LIMIT ?", (max(0, size - have),)).fetchall()
+    ids = [r["id"] for r in picks]
+    for job_id in ids:
+        db.set_status(conn, job_id, "shortlisted")
+    refresh_tracker(conn)
+    return {"shortlisted": ids, "total_shortlisted": have + len(ids)}

@@ -25,7 +25,14 @@ failure (`{"error": "..."}`). Do not read `data/jobs.db` directly; use the comma
 | `jf show <id>` | Full posting text and history |
 | `jf set-status <ids...> <status> [--reason R]` | Move jobs (reason required for `skipped`) |
 | `jf note <id> "<text>"` | Attach a note |
+| `jf companies add <name or careers URL> [--name N]` / `jf companies list` | Company watchlist (Greenhouse, Lever, Ashby boards) |
+| `jf fetch [--source S]` | Pull every source, dedupe, filter, prescore. `--import F` runs a JSON list of postings through the same pipeline |
+| `jf batch` → job-scorer agents → `jf score --file F` | Score new jobs (files in `data/scoring/`) |
+| `jf shortlist` | Move the best scored jobs to the shortlist |
+| `jf feedback [--last N]` | Recent approve/skip decisions |
 | `jf stats` / `jf due` / `jf export` | Funnel counts, follow-ups due, regenerate `data/tracker.csv` |
+
+Skills: /job-setup, /job-search, /job-review, /job-add, /job-status.
 
 Statuses: new, filtered, scored, shortlisted, approved, skipped, prepared, applied, interview,
 rejected, offer, ghosted, closed.

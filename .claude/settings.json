@@ -8,7 +8,10 @@
       "Edit(data/preferences.yaml)",
       "Edit(data/answers.yaml)",
       "Edit(data/companies.yaml)",
-      "Edit(applications/**)"
+      "Edit(applications/**)",
+      "Write(data/scoring/**)",
+      "Edit(data/scoring/**)",
+      "Write(applications/_incoming.json)"
     ]
   }
 }

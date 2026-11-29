@@ -51,11 +51,14 @@ def run_fetch(conn, sources: list, prefs: config.Preferences, client, today: dat
                     db.set_status(conn, known["id"], "new", reason="seen again")
                 continue
             reason = pipeline.hard_filter(raw, prefs, today)
+            score = None if reason else pipeline.prescore(raw, prefs, today)
+            if score is not None and score < prefs.prescore_threshold:
+                reason = f"low match (prescore {score})"
             job = db.Job(dedupe_key=key, company=raw.company, title=raw.title, source=raw.source,
                          ats=raw.ats, ats_job_id=raw.ats_job_id, location=raw.location, remote=raw.remote,
                          salary_min=raw.salary_min, salary_max=raw.salary_max, url=raw.url,
                          apply_url=raw.apply_url or raw.url, posted_at=raw.posted_at,
-                         prescore=None if reason else pipeline.prescore(raw, prefs, today),
+                         prescore=score,
                          status="filtered" if reason else "new", status_reason=reason)
             job_id, _ = db.upsert_job(conn, job)
             if reason:
@@ -69,5 +72,7 @@ def run_fetch(conn, sources: list, prefs: config.Preferences, client, today: dat
         config.save_companies(companies_path, watch)
     refresh_tracker(conn)
     all_failed = bool(sources) and len(errors) == len(sources)
+    for src in sources:   # per-item problems (bad rows in an import file) are reported, not fatal
+        errors.extend(getattr(src, "item_errors", []))
     return {"fetched": fetched, "new": new, "filtered": filtered, "errors": errors,
             "companies_added": added_companies, "_exit": 1 if all_failed else 0}

@@ -30,7 +30,11 @@ description: One-time setup of the job search tool - builds the user's profile, 
    authorized to work in <each country>; require sponsorship now; require sponsorship in future;
    willing to relocate; earliest start date; salary expectations; how did you hear about us
    ("Company careers page").
-8. Run `jf check --json`. If it returns an error, fix the named key and run it again.
-9. Reply with one line: "Setup done: <name>, <N> target titles, <N> saved answers, résumé found: yes/no."
+8. Seed the watchlist: pick 10 to 20 companies that hire for their target titles in their
+   locations (ask them to name any they want included). For each, run
+   `jf companies add '<company name>' --json`; if it errors, skip that company. Report how many
+   were added.
+9. Run `jf check --json`. If it returns an error, fix the named key and run it again.
+10. Reply with one line: "Setup done: <name>, <N> target titles, <N> saved answers, <N> companies, résumé found: yes/no. Run /job-search next."
 
 Never write passwords, government ID numbers, or bank details into any file.

@@ -247,3 +247,16 @@ def test_dedupe_keeps_remote_regions_apart():
         pipeline.dedupe_key("Acme", "Engineer", "Remote - EU")
     assert pipeline.dedupe_key("Acme", "Engineer", "Remote (US)") == \
         pipeline.dedupe_key("Acme", "Engineer", "US - Remote")
+
+
+def test_add_from_json_list_adds_each(home, capsys, tmp_path):
+    src = tmp_path / "many.json"
+    src.write_text(json.dumps([
+        {"url": "https://x.test/a", "title": "Engineer", "company": "Acme", "location": "Remote"},
+        {"url": "https://x.test/b", "title": "Analyst", "company": "Beta", "description": "Numbers."},
+        {"url": "https://x.test/c", "company": "NoTitle"},
+    ]), encoding="utf-8")
+    code, out = run(capsys, "add", "--from-json", str(src))
+    assert code == 1
+    assert [r["id"] for r in out["added"]] == [1, 2]
+    assert out["errors"][0]["index"] == 3
