@@ -13,47 +13,53 @@ THANKS = "<html><body><h1>Thank you for applying!</h1><p>Your application has be
 URL = "https://apply.test/jobs/1"
 
 
-def packet_fields(resume):
-    def f(key, label, type, value, selector=None, options=(), kind="factual", review=False):
-        return {"key": key, "label": label, "type": type, "required": False, "options": list(options),
-                "selector": selector, "value": value, "kind": kind,
-                "source": "draft" if kind == "freetext" else "profile", "review": review}
-    return [
-        f("first_name", "First Name", "text", "Sam", "#first_name"),
-        f("email", "Email", "text", "sam@example.test", "#email"),
-        f("why", "Why Acme?", "textarea", "I like rockets.", "#why", kind="freetext", review=True),
-        f("heard", "How did you hear about us?", "select", "Company website", "#heard",
-          ["LinkedIn", "Company website"]),
-        f("spons", "Will you require sponsorship?", "radio", "No", 'input[name="spons"]', ["Yes", "No"]),
-        f("lang", "Languages", "checkbox", ["English"], 'input[name="lang"]', ["English", "Spanish"]),
-        f("relocate", "Open to relocation?", "combobox", "No", "#relocate", ["Yes", "No"]),
-        f("resume", "Resume", "file", str(resume), "#resume", kind="file"),
-        f("agree", "I agree to the privacy policy", "checkbox", None, "#agree", ["I agree to the privacy policy"],
-          kind="consent"),
-        f("missing", "Portfolio", "text", "https://x.test", "#portfolio"),
-    ]
+FORM_FIELDS = [
+    {"key": "first_name", "label": "First Name", "type": "text", "required": True, "selector": "#first_name"},
+    {"key": "email", "label": "Email", "type": "text", "required": True, "selector": "#email"},
+    {"key": "why", "label": "Why Acme?", "type": "textarea", "required": True, "selector": "#why"},
+    {"key": "heard", "label": "How did you hear about us?", "type": "select", "selector": "#heard",
+     "options": ["LinkedIn", "Company website"]},
+    {"key": "spons", "label": "Will you require sponsorship?", "type": "radio", "selector": 'input[name="spons"]',
+     "options": ["Yes", "No"]},
+    {"key": "lang", "label": "Languages", "type": "checkbox", "selector": 'input[name="lang"]',
+     "options": ["English", "Spanish"]},
+    {"key": "relocate", "label": "Open to relocation?", "type": "combobox", "selector": "#relocate",
+     "options": ["Yes", "No"]},
+    {"key": "resume", "label": "Resume", "type": "file", "selector": "#resume"},
+    {"key": "agree", "label": "I agree to the privacy policy", "type": "checkbox", "required": True,
+     "selector": "#agree", "options": ["I agree to the privacy policy"]},
+    {"key": "missing", "label": "Portfolio", "type": "text", "selector": "#portfolio"},
+]
 
 
 @pytest.fixture
-def home(tmp_path, monkeypatch):
+def home(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("JOBFLOW_HOME", str(tmp_path))
     main(["init"])
     d = tmp_path / "data"
     p = yaml.safe_load((d / "profile.yaml").read_text(encoding="utf-8"))
     p["identity"].update(first_name="Sam", last_name="Rivera", email="sam@example.test")
+    p["links"]["portfolio"] = "https://x.test"
+    p["availability"]["relocate"] = False
     (d / "profile.yaml").write_text(yaml.safe_dump(p), encoding="utf-8")
-    resume = d / "resumes" / "resume.pdf"
-    resume.write_bytes(b"%PDF-1.4\n")
+    (d / "resumes" / "resume.pdf").write_bytes(b"%PDF-1.4\n")
     conn = db.connect(d / "jobs.db")
     db.upsert_job(conn, db.Job(dedupe_key="acme|backend engineer|remote", company="Acme", title="Backend Engineer",
                                url=URL, apply_url=URL, location="Remote", status="approved"))
     from jobflow.commands import job_dir
     jd = job_dir(1, "Acme", "Backend Engineer")
     jd.mkdir(parents=True)
-    (jd / "packet.json").write_text(json.dumps({"job_id": 1, "company": "Acme", "title": "Backend Engineer",
-                                                "ats": None, "apply_url": URL, "resume_path": str(resume),
-                                                "fields": packet_fields(resume)}), encoding="utf-8")
-    db.set_status(conn, 1, "prepared")
+    (jd / "form.json").write_text(json.dumps(FORM_FIELDS), encoding="utf-8")
+    answers = tmp_path / "answers_in.json"
+    answers.write_text(json.dumps([
+        {"q": "How did you hear about us?", "answer": "Company website", "scope": "company:acme"},
+        {"q": "Will you require sponsorship?", "answer": "No", "scope": "job:1"},
+        {"q": "Languages", "answer": "English"}]), encoding="utf-8")
+    assert main(["answer", "add", "--from-json", str(answers), "--json"]) == 0
+    drafts = tmp_path / "drafts.json"
+    drafts.write_text(json.dumps({"why": "I like rockets."}), encoding="utf-8")
+    assert main(["packet", "1", "--answers", str(drafts), "--json"]) == 0
+    capsys.readouterr()
     yield tmp_path, conn
     conn.close()
 
@@ -101,7 +107,7 @@ def test_fill_puts_every_value_in_place_and_never_submits(home, context):
                                                                  "Company website")
     assert (d["spons"], d["lang"], d["relocate"], d["resume"]) == ("No", ["en"], "No", 1)
     assert d["agree"] is False                      # consent is left to the user
-    assert res.status == "applied" and res.unfilled == ["Portfolio"]
+    assert res.status == "applied" and res.unfilled == ["I agree to the privacy policy", "Portfolio"]
 
 
 def test_applied_job_is_logged_with_confirmation(home, context):
@@ -112,7 +118,7 @@ def test_applied_job_is_logged_with_confirmation(home, context):
     assert job["status"] == "applied"
     assert (tmp / app["confirmation_path"]).exists()
     bank = config.load_answers(config.data_dir() / "answers.yaml")
-    assert [(a.q, a.scope, a.source) for a in bank] == [("why acme", "company:acme", "model-approved")]
+    assert [(a.q, a.scope) for a in bank if a.source == "model-approved"] == [("why acme", "company:acme")]
 
 
 def test_closing_the_tab_leaves_job_prepared(home, context):
@@ -150,6 +156,7 @@ def test_no_packet_is_an_error(home, context):
     tmp, conn = home
     db.upsert_job(conn, db.Job(dedupe_key="x", company="Beta", title="Analyst", url="https://apply.test/2",
                                status="approved"))
+    assert db.get_job(conn, 2)["status"] == "approved"
     res = fill.run_fill(conn, 2, context.new_page, timeout_s=5)
     assert res.status == "error" and "job-prepare" in res.message
 
@@ -193,7 +200,8 @@ def test_lever_form_round_trip(context):
                                               "Language Skill(s)": ["English (ENG)"]})
     page = context.new_page()
     page.goto(url)
-    assert fill.fill_packet(page, pk) == []
+    left = fill.fill_packet(page, pk)
+    assert all(not f["value"] for f in pk["fields"] if f["label"] in left)   # only blanks are left
     assert page.input_value('input[name="name"]') == "Sam Rivera"
     spons = next(f for f in pk["fields"] if f["label"].startswith("Will you now or in the future"))
     assert page.locator(spons["selector"] + ":checked").evaluate("e => e.value") == "No"
@@ -210,7 +218,8 @@ def test_ashby_form_round_trip(context):
                                               "Do you have a minimum of 7 years": True})
     page = context.new_page()
     page.goto(url)
-    assert fill.fill_packet(page, pk) == []
+    left = fill.fill_packet(page, pk)
+    assert all(not f["value"] for f in pk["fields"] if f["label"] in left)
     assert page.input_value("#_systemfield_name") == "Sam Rivera"
     yes = next(f for f in pk["fields"] if f["label"].startswith("Do you have a minimum of 7 years"))
     assert page.locator(yes["selector"]).is_checked()
@@ -277,3 +286,53 @@ def test_value_cleared_by_page_counts_as_unfilled(context):
     pk = {"fields": [{"key": "loc", "label": "Current location", "type": "text", "options": [], "selector": "#loc",
                       "value": "Chicago", "kind": "factual", "review": False}]}
     assert fill.fill_packet(page, pk) == ["Current location"]
+
+
+
+# ---- Phase 3 review: refills, missing forms, false confirmations, tampering --------------------
+
+def test_refill_of_applied_job_is_refused(home, context):
+    _, conn = home
+    fill.run_fill(conn, 1, context.new_page, on_ready=submit, timeout_s=10)
+    res = fill.run_fill(conn, 1, context.new_page, timeout_s=5)
+    assert res.status == "duplicate" and "applied" in res.message
+
+
+def test_page_without_the_form_is_reported_quickly(home, context):
+    _, conn = home
+    context.route("https://apply.test/board", lambda r: r.fulfill(status=200, content_type="text/html",
+                                                                  body="<h1>All open roles</h1>"))
+    db.update_job(conn, 1, apply_url="https://apply.test/board")
+    res = fill.run_fill(conn, 1, context.new_page, timeout_s=30)
+    assert res.status == "no_form" and db.get_job(conn, 1)["status"] == "prepared"
+
+
+def test_clicking_away_to_success_stories_is_not_applied(home, context):
+    _, conn = home
+    context.route("https://apply.test/careers/success-stories", lambda r: r.fulfill(
+        status=200, content_type="text/html", body="<h1>Success stories</h1>"))
+    res = fill.run_fill(conn, 1, context.new_page,
+                        on_ready=lambda page: page.goto("https://apply.test/careers/success-stories"), timeout_s=3)
+    assert res.status == "timeout" and db.get_job(conn, 1)["status"] == "prepared"
+
+
+def test_agency_notice_does_not_close_a_live_job(home, context):
+    _, conn = home
+    body = FORM.replace("<h1>", "<p>We are no longer accepting agency submissions.</p><h1>")
+    context.route("https://apply.test/agency", lambda r: r.fulfill(status=200, content_type="text/html", body=body))
+    db.update_job(conn, 1, apply_url="https://apply.test/agency")
+    res = fill.run_fill(conn, 1, context.new_page, timeout_s=2)
+    assert res.status == "timeout" and db.get_job(conn, 1)["status"] == "prepared"
+
+
+def test_packet_edited_by_hand_is_refused(home, context):
+    tmp, conn = home
+    from jobflow.commands import job_dir
+    p = job_dir(1, "Acme", "Backend Engineer") / "packet.json"
+    pk = json.loads(p.read_text(encoding="utf-8"))
+    for f in pk["fields"]:
+        if f["key"] == "spons":
+            f["value"] = "Yes"
+    p.write_text(json.dumps(pk), encoding="utf-8")
+    res = fill.run_fill(conn, 1, context.new_page, timeout_s=5)
+    assert res.status == "error" and "changed outside" in res.message

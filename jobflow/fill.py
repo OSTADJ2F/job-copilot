@@ -16,9 +16,10 @@ GREEN, AMBER, RED = "#16a34a", "#f59e0b", "#dc2626"
 CONFIRM_TEXT = re.compile(r"thank(s| you) for (applying|your application)|application (was |has been )?"
                           r"(successfully )?(submitted|received)|we.?ve received your application|"
                           r"successfully submitted", re.I)
-CONFIRM_URL = re.compile(r"/(thanks|thank-you|confirmation|success|submitted)(\b|/|$)", re.I)
-CLOSED_TEXT = re.compile(r"no longer (accepting|available|open)|position has been filled|job (is )?not found|"
-                         r"posting (has been )?(closed|removed)|page not found", re.I)
+CONFIRM_URL = re.compile(r"/(thanks|thank-you|thank_you|confirmation|submitted|application-submitted)(/|\?|$)", re.I)
+CLOSED_TEXT = re.compile(r"no longer accepting applications|(this|the) (job|position|posting|role|opening|vacancy) "
+                         r"(is|has been) (no longer (available|open|accepting)|closed|filled|removed)|"
+                         r"position has been filled|job (is )?not found|page not found", re.I)
 APPLIED_LIKE = ("applied", "interview", "rejected", "offer", "ghosted")
 BANNER = ("jobflow filled this form. Green = filled, amber = drafted text to read, red = left for you "
           "(consent boxes, anything it could not fill). Review, then click Submit yourself. "
@@ -27,7 +28,7 @@ BANNER = ("jobflow filled this form. Green = filled, amber = drafted text to rea
 
 @dataclass
 class FillResult:
-    status: str                       # applied | abandoned | timeout | closed | duplicate | error
+    status: str                       # applied | abandoned | timeout | closed | no_form | duplicate | error
     unfilled: list = field(default_factory=list)
     message: str = ""
 
@@ -52,8 +53,8 @@ def _locate(page, f: dict):
         except Exception:
             pass   # selector the page rejects: find the field by its label instead
     if f.get("label"):
-        loc = page.get_by_label(f["label"], exact=False)
-        if loc.count():
+        loc = page.get_by_label(f["label"], exact=True)
+        if loc.count() == 1 or (f.get("type") in ("radio", "checkbox") and loc.count()):
             return loc
     return None
 
@@ -138,8 +139,8 @@ def fill_packet(page, packet: dict) -> list[str]:
         if f.get("value") in (None, "", []) or f.get("kind") == "consent":
             if loc is not None:
                 _mark(loc.first, RED)
-            if f.get("value") not in (None, "", []) and f.get("kind") != "consent":
-                unfilled.append(f["label"])
+            if f.get("required"):
+                unfilled.append(f["label"])        # required and left for the user
             continue
         if loc is None:
             unfilled.append(f["label"])
@@ -170,27 +171,49 @@ def _body_text(page) -> str:
         return ""
 
 
-def _confirmed(page, start_url: str, text_before: bool) -> bool:
+def form_present(page, packet: dict) -> bool:
+    """Whether any of the packet's fields can be found on the page (True when it has no selectors)."""
+    sels = [f["selector"] for f in packet["fields"] if f.get("selector")]
+    if not sels:
+        return True
+    for s in sels:
+        try:
+            if page.locator(s).count():
+                return True
+        except Exception:
+            continue
+    return False
+
+
+def _host(url: str) -> str:
+    return pipeline.norm_url(url).split("/", 1)[0]
+
+
+def _confirmed(page, start_url: str, text_before: bool, packet: dict) -> bool:
+    """Submitted = the form is gone AND (new confirmation text, or a thanks/confirmation URL on the same
+    site). Clicking a link elsewhere ("Success stories") or text already on the page does not count."""
+    if form_present(page, packet):
+        return False
     url = page.url
     moved = pipeline.norm_url(url) != pipeline.norm_url(start_url)
-    if moved and CONFIRM_URL.search(url):
+    if moved and _host(url) == _host(start_url) and CONFIRM_URL.search(url):
         return True
-    text_now = bool(CONFIRM_TEXT.search(_body_text(page)))
-    return text_now and (moved or not text_before)
+    return bool(CONFIRM_TEXT.search(_body_text(page))) and (moved or not text_before)
 
 
-def wait_for_outcome(page, start_url: str, text_before: bool, timeout_s: float) -> str:
+def wait_for_outcome(page, start_url: str, text_before: bool, timeout_s: float, packet: dict | None = None) -> str:
     end = time.monotonic() + timeout_s
     while time.monotonic() < end:
         if page.is_closed():
             return "abandoned"
         try:
-            if _confirmed(page, start_url, text_before):
+            if _confirmed(page, start_url, text_before, packet or {"fields": []}):
                 return "applied"
             page.wait_for_timeout(700)
         except Exception:
             if page.is_closed():
                 return "abandoned"
+            time.sleep(0.7)
     return "timeout"
 
 
@@ -229,10 +252,36 @@ def apply_url_for(job) -> str:
     return job["apply_url"] or job["url"]
 
 
+def check_packet(job, packet: dict) -> str | None:
+    """The packet must match what the resolver gives now: drafts only on open questions, every other
+    value exactly the profile/answers value. Returns a problem, or None."""
+    from .apply_cmds import _resolve
+    from .forms import resolver, schema
+    d = job_dir(job["id"], job["company"], job["title"])
+    if not (d / "form.json").exists():
+        return "no form.json next to the packet"
+    fields = {f.key: f for f in schema.load(d / "form.json")}
+    res, _ = _resolve(job, list(fields.values()))
+    for row in packet["fields"]:
+        f = fields.get(row["key"])
+        if f is None:
+            return f"field '{row['label']}' is not on the form"
+        if row.get("source") == "draft":
+            if resolver.classify(f) != "freetext":
+                return f"'{row['label']}' is a fact, not a draft"
+        elif row.get("value") not in (None, "", []):
+            r = res.resolved.get(row["key"])
+            if r is None or r.value != row["value"]:
+                return f"'{row['label']}' does not match the profile or saved answers"
+    return None
+
+
 def run_fill(conn, job_id: int, new_page, on_ready=None, timeout_s: float = 900) -> FillResult:
     """`new_page()` returns a fresh Playwright page. `on_ready(page)` runs after filling (tests use it
     to play the user's part); in real use the user reviews and submits in the visible browser."""
     job = db.get_job(conn, job_id)
+    if job["status"] not in ("prepared", "approved"):
+        return FillResult("duplicate", message=f"#{job_id} is already {job['status']}")
     twin = applied_twin(conn, job)
     if twin is not None:
         return FillResult("duplicate", message=f"already applied as #{twin['id']} ({twin['status']})")
@@ -240,6 +289,9 @@ def run_fill(conn, job_id: int, new_page, on_ready=None, timeout_s: float = 900)
     if not (d / "packet.json").exists():
         return FillResult("error", message=f"no packet for #{job_id}; run /job-prepare first")
     packet = json.loads((d / "packet.json").read_text(encoding="utf-8"))
+    problem = check_packet(job, packet)
+    if problem:
+        return FillResult("error", message=f"packet was changed outside jobflow ({problem}); run /job-prepare again")
     url = apply_url_for(job) or packet["apply_url"]
     page = new_page()
     resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
@@ -247,18 +299,26 @@ def run_fill(conn, job_id: int, new_page, on_ready=None, timeout_s: float = 900)
         page.wait_for_load_state("networkidle", timeout=8000)
     except Exception:
         pass
-    if (resp is not None and resp.status in (404, 410)) or CLOSED_TEXT.search(_body_text(page)[:3000]):
+    has_form = form_present(page, packet)
+    gone_text = not has_form and CLOSED_TEXT.search(_body_text(page)[:3000])
+    if (resp is not None and resp.status in (404, 410)) or gone_text:
         db.set_status(conn, job_id, "closed", reason="posting gone when opened to apply")
         page.close()
         return FillResult("closed", message="posting is no longer available")
+    if not has_form:
+        page.close()
+        return FillResult("no_form", message="the form is not on this page (posting moved or closed?); "
+                                             "check it yourself or use the assisted path")
     start_url = page.url
     text_before = bool(CONFIRM_TEXT.search(_body_text(page)))
     unfilled = fill_packet(page, packet)
     _banner(page)
     if on_ready is not None:
         on_ready(page)
-    outcome = wait_for_outcome(page, start_url, text_before, timeout_s)
+    outcome = wait_for_outcome(page, start_url, text_before, timeout_s, packet)
     if outcome != "applied":
+        if outcome == "timeout" and not page.is_closed():
+            page.close()
         return FillResult(outcome, unfilled)
     shot = d / "confirmation.png"
     try:

@@ -1,14 +1,15 @@
 # Form label -> where its value comes from. First match wins; `match` is a regex on the lowercased label.
 # Paths read data/profile.yaml; values starting with "=" are computed (see jobflow/forms/resolver.py).
+# Labels about someone else (referrer, manager, emergency contact, extension) never use these rules.
 - {match: "^(legal )?(first|given) name", value: identity.first_name}
 - {match: "^preferred (first )?name", value: identity.first_name}
 - {match: "^(legal )?(last|family) name|^surname", value: identity.last_name}
 - {match: "^(legal |full )?name$|^full (legal )?name|^your name$", value: "=full_name"}
-- {match: "e-?mail", value: identity.email}
-- {match: "^(phone|mobile|cell|telephone)", value: identity.phone}
-- {match: "linkedin", value: links.linkedin}
-- {match: "github", value: links.github}
-- {match: "portfolio|personal (web)?site|^website", value: links.portfolio}
+- {match: "^(your |personal |preferred )?e-?mail( address)?$", value: identity.email}
+- {match: "^(your )?(phone|mobile|cell|telephone)( number)?$", value: identity.phone}
+- {match: "^(your )?linkedin( profile)?( url)?$", value: links.linkedin}
+- {match: "^(your )?github( profile)?( url)?$", value: links.github}
+- {match: "^(portfolio|personal (web)?site|website)( url)?$", value: links.portfolio}
 - {match: "current or (previous|most recent|last) (job )?title|^(previous|most recent|last) (job )?title", value: "=latest_title"}
 - {match: "current or (previous|most recent|last) (employer|company)|^(previous|most recent|last) (employer|company)", value: "=latest_company"}
 - {match: "country (where )?you (currently )?(reside|live)|country of residence|^(current )?country$", value: "=country_name"}
@@ -18,7 +19,8 @@
 - {match: "^(current|most recent) (job )?title", value: "=current_title"}
 - {match: "^(resume|cv|resume/cv|résumé)", value: "=resume"}
 - {match: "salary expectation|expected (salary|compensation)|desired (salary|compensation)", value: "=salary"}
-- {match: "earliest (you would want to )?start|start date|when can you start|notice period", value: "=start"}
+- {match: "notice period", value: "=notice"}
+- {match: "earliest (you would want to )?start|start date|when can you start", value: "=start"}
 - {match: "open to relocat|willing to relocate|relocate for", value: "=relocate"}
 - {match: "authori[sz]ed to work|legally (able|eligible) to work|right to work|work authori[sz]ation", value: "=work_auth"}
-- {match: "sponsor|visa", value: "=sponsorship"}
+- {match: "sponsor", value: "=sponsorship"}

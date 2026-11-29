@@ -51,13 +51,14 @@ def _resolve(job, fields):
     answers = config.load_answers(d / "answers.yaml")
     resume = _resume_path(profile)
     res = resolver.resolve(fields, profile, answers, job_location=job["location"] or "", company=job["company"],
-                           resume_path=str(resume))
+                           resume_path=str(resume), job_id=job["id"])
     return res, resume
 
 
-def _unresolved_rows(res) -> list[dict]:
+def _unresolved_rows(res, job) -> list[dict]:
     return [{"key": f.key, "label": f.label, "type": f.type, "options": f.options,
-             "kind": resolver.classify(f), "required": f.required} for f in res.unresolved]
+             "kind": resolver.classify(f), "required": f.required,
+             "scope": resolver.scope_for(f, job["company"], job["id"])} for f in res.unresolved]
 
 
 # ---- form ------------------------------------------------------------------
@@ -78,12 +79,13 @@ def cmd_form(a) -> dict:
     except Exception as e:   # network, 404, browser
         raise CommandError(f"could not read the form ({type(e).__name__}: {e}); use the assisted path (/job-apply)")
     if not fields:
-        raise CommandError(f"no form fields found at {job['apply_url']}; use the assisted path (/job-apply)")
+        raise CommandError(f"no form fields found at {job['apply_url'] or job['url']}; use the assisted path "
+                           "(/job-apply)")
     d = _dir(job)
     schema.save(d / "form.json", fields)
     res, resume = _resolve(job, fields)
     return {"job_id": a.id, "dir": _rel(d), "fields": len(fields), "resolved": len(res.resolved),
-            "unresolved": _unresolved_rows(res), "resume_found": resume.exists()}
+            "unresolved": _unresolved_rows(res, job), "resume_found": resume.exists()}
 
 
 # ---- packet ----------------------------------------------------------------
@@ -111,6 +113,10 @@ def cmd_packet(a) -> dict:
     if not_freetext:
         raise CommandError("these are facts about the user, not drafts: " + "; ".join(not_freetext) +
                            ". Ask the user, save with `jobflow answer add`, then run packet again")
+    secret = [f.label for f in res.unresolved if resolver.classify(f) == "secret" and f.required]
+    if secret:
+        raise CommandError("this form asks for a password or other secret (" + "; ".join(secret) +
+                           "); use the assisted path in /job-apply and let the user type it")
     missing = [f.label for f in res.unresolved
                if f.required and resolver.classify(f) in ("factual", "eeo", "file") and f.key not in drafts]
     missing += [f.label for f in res.unresolved
@@ -162,6 +168,9 @@ def cmd_answer(a) -> dict:
     for i, it in enumerate(items, 1):
         if not isinstance(it, dict) or not it.get("q") or it.get("answer") in (None, ""):
             raise CommandError(f"entry {i} needs q and answer")
+        if resolver.SECRET.search(str(it["q"])):
+            raise CommandError(f"entry {i} asks for a password or other secret; those are never saved. "
+                               "Use the assisted path and let the user type it")
         kind = it.get("kind", "factual")
         if kind not in config.ANSWER_KINDS:
             raise CommandError(f"entry {i}: kind must be one of {', '.join(sorted(config.ANSWER_KINDS))}")

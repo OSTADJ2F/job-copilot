@@ -77,9 +77,11 @@ def test_packet_lists_missing_required_facts(home, capsys):
 
 
 def test_packet_after_user_answer_is_saved(home, capsys):
-    run(capsys, "form", "1")
-    bank = write_json(home, "bank.json", [{"q": "Have you ever interviewed at Acme before?", "answer": "No",
-                                           "options": ["Yes", "No"]}])
+    _, form = run(capsys, "form", "1")
+    row = next(u for u in form["unresolved"] if u["label"].startswith("Have you ever interviewed"))
+    assert row["scope"] == "company:acme"
+    bank = write_json(home, "bank.json", [{"q": row["label"], "answer": "No", "options": row["options"],
+                                           "scope": row["scope"]}])
     code, out = run(capsys, "answer", "add", "--from-json", bank)
     assert code == 0 and out["saved"] == 1
     code, out = run(capsys, "packet", "1", "--answers", write_json(home, "a.json", {"q3": "I like rockets."}))

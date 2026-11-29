@@ -19,8 +19,9 @@ You never submit an application, tick a consent box, solve a CAPTCHA, or type a 
    Each form waits up to 15 minutes for them to submit.
 4. When it finishes, read its last line (`results`) and reply with a table
    `# | company | result | left for you`. Results: `applied` (logged), `abandoned` (tab closed;
-   still prepared), `timeout` (still prepared), `closed` (posting gone), `duplicate` (already applied),
-   `error`.
+   still prepared), `timeout` (still prepared), `closed` (posting gone), `no_form` (the page had no
+   form: the posting moved or closed; offer the assisted path), `duplicate` (already applied),
+   `error` (an error saying the packet changed means: run /job-prepare for that job again).
 5. For `timeout` rows, ask once: "Did you submit any of these?" For each they confirm, run
    `jf set-status <id> applied --json`.
 

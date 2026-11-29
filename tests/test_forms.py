@@ -121,7 +121,7 @@ def test_authorization_for_other_country_is_not_guessed():
 
 def test_banked_question_resolves():
     bank = [config.Answer(q=config.normalize_question("Have you ever interviewed at Acme before?"), answer="No",
-                          options_seen=["Yes", "No"])]
+                          options_seen=["Yes", "No"], scope="company:acme")]
     r = resolve([F("Have you ever interviewed at Acme before?", "combobox", ["Yes", "No"])], bank)
     assert r.resolved["Have you ever interviewed at Acme before?"].value == "No"
     assert r.resolved["Have you ever interviewed at Acme before?"].source == "answers"
@@ -134,11 +134,11 @@ def test_near_match_with_different_options_does_not_resolve():
     assert len(r.unresolved) == 1
 
 
-def test_near_match_with_same_options_resolves():
+def test_near_match_with_same_options_does_not_resolve_either():
     bank = [config.Answer(q=config.normalize_question("Have you ever interviewed with us before?"), answer="No",
-                          options_seen=["Yes", "No"])]
+                          options_seen=["Yes", "No"], scope="company:acme")]
     r = resolve([F("Have you interviewed with us before", "select", ["Yes", "No"])], bank)
-    assert r.resolved["Have you interviewed with us before"].value == "No"
+    assert r.resolved == {}
 
 
 def test_company_scoped_answer_only_for_that_company():
@@ -149,7 +149,7 @@ def test_company_scoped_answer_only_for_that_company():
 
 
 @pytest.mark.parametrize("answer,options,expected", [
-    ("Yes", ["Yes, I am authorized", "No"], "Yes, I am authorized"),
+    ("Yes", ["Yes, I am authorized", "No"], None),
     ("Yes", ["Yes - full time", "Yes - part time", "No"], None),
     ("no", ["Yes", "No"], "No"),
     (True, ["Yes", "No"], "Yes"),
@@ -220,3 +220,9 @@ def test_greenhouse_multi_select_selector_and_type():
 def test_eeo_decline_variants(opt):
     q = F("Disability status", "select", ["Yes, I have a disability", "No", opt])
     assert resolve([q]).resolved["Disability status"].value == opt
+
+
+def test_generic_placeholders_are_not_labels(browser):
+    labels = [f.label for f in scan_fixture(browser, "lever_apply.html")]
+    assert "Type your response" not in labels
+    assert any(l.startswith("Preferred Name") for l in labels)
