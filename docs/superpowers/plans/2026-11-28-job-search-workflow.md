@@ -316,22 +316,22 @@ Already confirmed: the three listing feeds respond without login, and Greenhouse
 
 ### Phase 1: Foundation and tracker
 
-**Task 1: Scaffold and config**
+#### Task 1: Scaffold and config
 - Create: `pyproject.toml`, `.gitignore`, `CLAUDE.md`, `.claude/settings.json`, `jobflow/__init__.py`, `jobflow/__main__.py`, `jobflow/config.py`, `jobflow/templates/*.yaml`, `tests/test_config.py`
 - Produces: `load_profile(path) -> Profile`, `load_preferences(path) -> Preferences`, `load_answers(path) -> list[Answer]`; each raises `ConfigError` naming the bad key. `jobflow init` copies templates without overwriting.
 - Tests: valid file loads; missing required key raises with the key name; `init` twice leaves existing files untouched.
 
-**Task 2: Database and status machine**
+#### Task 2: Database and status machine
 - Create: `jobflow/db.py`, `tests/test_db.py`
 - Produces: `connect(path) -> Connection`, `upsert_job(conn, job: Job) -> tuple[int, bool]` (id, was_new), `set_status(conn, job_id, to, reason=None)`, `list_jobs(conn, status, limit) -> list[Row]`, `ALLOWED: dict[str, set[str]]`.
 - Tests: upsert with an existing `dedupe_key` updates `last_seen` and returns `was_new=False`; illegal transition raises `TransitionError`; every transition writes an `events` row; `skipped` without a reason raises.
 
-**Task 3: Tracker commands**
+#### Task 3: Tracker commands
 - Create: `jobflow/cli.py`, `jobflow/export.py`, `tests/test_cli.py`
 - Commands: `list`, `show`, `set-status`, `note`, `add` (manual form), `stats`, `due`, `export`.
 - Tests: each command's `--json` shape; `export` writes one CSV row per job with status and dates; `due` returns applied jobs older than 7 days with no outcome.
 
-**Task 4: Setup, add, and status skills**
+#### Task 4: Setup, add, and status skills
 - Create: `.claude/skills/job-setup/SKILL.md`, `job-add/SKILL.md`, `job-status/SKILL.md`
 - Check: run `/job-setup` on a sample résumé; `load_profile` accepts the result.
 
@@ -339,28 +339,28 @@ Already confirmed: the three listing feeds respond without login, and Greenhouse
 
 ### Phase 2: Search
 
-**Task 5: Source interface and ATS fetchers**
+#### Task 5: Source interface and ATS fetchers
 - Create: `jobflow/sources/base.py`, `greenhouse.py`, `lever.py`, `ashby.py`, `tests/fixtures/*.json`, `tests/test_sources.py`
 - Produces: `class Source(Protocol): name: str; def fetch(self, client: httpx.Client) -> list[RawJob]`; `RawJob(source, ats, company, title, location, remote, salary_min, salary_max, url, apply_url, posted_at, description)`.
 - Endpoints: `boards-api.greenhouse.io/v1/boards/{slug}/jobs?content=true`; `api.lever.co/v0/postings/{slug}?mode=json`; `api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true`.
 - Tests: each fixture parses to the expected count and first-row values; HTML in descriptions becomes plain text.
 
-**Task 6: Pipeline**
+#### Task 6: Pipeline
 - Create: `jobflow/pipeline.py`, `tests/test_pipeline.py`
 - Produces: `dedupe_key(company, title, location) -> str`, `hard_filter(job, prefs) -> str | None` (reason or None), `prescore(job, prefs) -> int` (0 to 100: title match 40, must-have keyword hits 30, location 15, salary 10, recency 5).
 - Tests: "Sr. Engineer (Remote) - R1234" and "Senior Engineer" at the same company and place give the same key; excluded title returns its reason; blocklisted company filtered; posting older than `max_age_days` filtered.
 
-**Task 7: `fetch` and the watchlist**
+#### Task 7: `fetch` and the watchlist
 - Modify: `jobflow/cli.py`. Create: `tests/test_fetch.py`
 - Behavior: sources run in a thread pool of 8; a failing source is reported in `errors` and skipped; description saved to `applications/<job-key>/jd.md`; ATS-hosted apply links add their company to `companies.yaml`.
 - `companies add` detects ATS and slug from a careers URL, or probes the three feeds for a name.
 - Tests: one source raising leaves the others' jobs stored; all sources failing exits non-zero; second run of the same fixture reports `new: 0`.
 
-**Task 8: Aggregator sources**
+#### Task 8: Aggregator sources
 - Create: `jobflow/sources/remotive.py`, `hn.py` (monthly "Who is hiring" via the Algolia API), `arbeitnow.py`, fixtures, tests.
 - Same interface as Task 5. Each can be turned off in `preferences.yaml`.
 
-**Task 9: Scoring and the search skills**
+#### Task 9: Scoring and the search skills
 - Modify: `jobflow/cli.py` (`score --stdin`, `feedback`). Create: `.claude/agents/job-scorer.md`, `.claude/skills/job-search/SKILL.md`, `job-review/SKILL.md`, `tests/test_score.py`
 - Scorer contract: input is job rows with descriptions cut to 3,000 characters, the rubric, and recent decisions; output is JSONL `{"id", "score": 0-100, "verdict": "apply"|"maybe"|"skip", "why": "<=120 chars", "flags": []}` and nothing else.
 - Tests: malformed JSONL line is rejected with its line number and the rest are stored; only jobs at or above `prescore_threshold` are listed for scoring; top `shortlist_size` by score become `shortlisted`.
@@ -369,31 +369,31 @@ Already confirmed: the three listing feeds respond without login, and Greenhouse
 
 ### Phase 3: Apply
 
-**Task 10: Form schema**
+#### Task 10: Form schema
 - Create: `jobflow/forms/schema.py`, `forms/greenhouse.py`, fixture, `tests/test_form_schema.py`
 - Produces: `Field(key, label, type: text|textarea|select|multiselect|file|checkbox, required, options)`, `get_form(job) -> list[Field]`. Greenhouse reads `/jobs/{id}?questions=true`.
 - Tests: fixture yields the expected fields; résumé field has type `file`; select options preserved in order.
 
-**Task 11: Resolver**
+#### Task 11: Resolver
 - Create: `jobflow/forms/resolver.py`, `jobflow/templates/field_map.yaml`, `tests/test_resolver.py`
 - Produces: `resolve(fields, profile, answers) -> Resolution(resolved: dict[key, Value], unresolved: list[Field])`, `classify(field) -> kind`, `match_option(answer, options) -> str | None`.
 - Tests: standard contact labels resolve from the profile; a banked question resolves; a near match with a different option list does not; `match_option("Yes", ["Yes, I am authorized", "No"])` returns the first, and returns `None` when two options start with "Yes"; consent fields are never resolved.
 
-**Task 12: `form`, `packet`, and the prepare skill**
+#### Task 12: `form`, `packet`, and the prepare skill
 - Modify: `jobflow/cli.py`. Create: `.claude/skills/job-prepare/SKILL.md`, `tests/test_packet.py`
 - `packet.json`: `{job_id, apply_url, resume_path, fields: [{key, label, type, value, kind, review: bool}]}`.
 - Tests: `packet` rejects a `factual` value with no profile or bank source; accepted free-text answers are added to the bank as `model-approved` only after the job reaches `applied`.
 
-**Task 13: Fill engine and Greenhouse adapter**
+#### Task 13: Fill engine and Greenhouse adapter
 - Create: `jobflow/fill.py`, adapter half of `forms/greenhouse.py`, saved form HTML fixture, `tests/test_fill.py`
 - Produces: `class Adapter(Protocol): def locate(page, field) -> Locator; def confirmed(page) -> bool`; `fill(job_id) -> FillResult(status: applied|abandoned|closed, unfilled: list[str])`.
 - Behavior: fields found by label, not by generated IDs; colored outlines; never clicks submit; waits up to 15 minutes for confirmation.
 - Tests (against the local fixture page): all packet fields land in the right inputs; file input receives the résumé path; closing the page gives `abandoned` and no status change; a 404 gives `closed`; an already-applied twin is refused.
 
-**Task 14: Lever and Ashby adapters**
+#### Task 14: Lever and Ashby adapters
 - Create: `forms/lever.py`, `forms/ashby.py`, fixtures, tests. Same contracts as Tasks 10 and 13.
 
-**Task 15: Generic fallback and the apply skill**
+#### Task 15: Generic fallback and the apply skill
 - Create: `forms/generic.py` (reads labels and inputs from any page into `Field`s), `.claude/skills/job-apply/SKILL.md`
 - Skill: start `fill --queue` in the terminal; for a job with no adapter, open it in Claude in Chrome, fill from the packet, stop before submit, and after you confirm, run `set-status <id> applied`.
 
