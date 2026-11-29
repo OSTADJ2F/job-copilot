@@ -1,0 +1,155 @@
+import csv
+import json
+
+import pytest
+
+from jobflow import db, pipeline
+from jobflow.cli import main
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("JOBFLOW_HOME", str(tmp_path))
+    assert main(["init"]) == 0
+    return tmp_path
+
+
+def run(capsys, *argv):
+    capsys.readouterr()
+    code = main([*argv, "--json"])
+    out = capsys.readouterr().out.strip().splitlines()
+    return code, json.loads(out[-1])
+
+
+def add(capsys, title="Senior Engineer", company="Acme", location="Remote", url="https://example.test/1"):
+    return run(capsys, "add", url, "--title", title, "--company", company, "--location", location)
+
+
+def test_dedupe_key_ignores_noise():
+    assert pipeline.dedupe_key("Acme", "Sr. Engineer (Remote) - R1234", "Remote") == \
+        pipeline.dedupe_key("Acme Inc.", "Senior Engineer", "remote")
+
+
+def test_dedupe_key_keeps_different_titles_apart():
+    assert pipeline.dedupe_key("Acme", "Senior Engineer", "Remote") != \
+        pipeline.dedupe_key("Acme", "Staff Engineer", "Remote")
+
+
+def test_add_and_list(home, capsys):
+    code, out = add(capsys)
+    assert code == 0 and out["new"] is True
+    code, out = run(capsys, "list", "--status", "new")
+    assert code == 0
+    assert out["jobs"][0] == {"id": 1, "company": "Acme", "title": "Senior Engineer",
+                              "location": "Remote", "status": "new", "score": None, "why": None}
+
+
+def test_add_same_job_twice_is_not_new(home, capsys):
+    add(capsys)
+    code, out = add(capsys, title="Sr. Engineer", url="https://other.test/x")
+    assert code == 0 and out == {"id": 1, "new": False, "status": "new"}
+
+
+def test_add_without_title_errors(home, capsys):
+    code, out = run(capsys, "add", "https://unknown.test/job")
+    assert code == 1 and "--title" in out["error"]
+
+
+def test_add_with_jd_file_saves_posting_text(home, capsys, tmp_path):
+    jd = tmp_path / "jd.txt"
+    jd.write_text("Build things.", encoding="utf-8")
+    _, out = run(capsys, "add", "https://example.test/1", "--title", "Engineer", "--company", "Acme",
+                 "--jd-file", str(jd))
+    _, shown = run(capsys, "show", str(out["id"]))
+    assert shown["description"] == "Build things."
+
+
+def test_show_includes_history_and_notes(home, capsys):
+    add(capsys)
+    run(capsys, "note", "1", "Recruiter is Sam")
+    _, out = run(capsys, "show", "1")
+    assert out["job"]["title"] == "Senior Engineer"
+    assert [n["text"] for n in out["notes"]] == ["Recruiter is Sam"]
+    assert out["events"][0]["to_status"] == "new"
+
+
+def test_set_status_many_ids(home, capsys):
+    add(capsys)
+    add(capsys, title="Data Engineer")
+    code, out = run(capsys, "set-status", "1", "2", "approved")
+    assert code == 0 and out == {"updated": [1, 2], "errors": []}
+
+
+def test_set_status_reports_bad_ids_and_exits_nonzero(home, capsys):
+    add(capsys)
+    code, out = run(capsys, "set-status", "1", "99", "approved")
+    assert code == 1
+    assert out["updated"] == [1]
+    assert out["errors"][0]["id"] == 99
+
+
+def test_skip_needs_reason(home, capsys):
+    add(capsys)
+    code, out = run(capsys, "set-status", "1", "skipped")
+    assert code == 1 and "reason" in out["errors"][0]["error"]
+    code, _ = run(capsys, "set-status", "1", "skipped", "--reason", "too junior")
+    assert code == 0
+
+
+def test_export_writes_one_row_per_job(home, capsys):
+    add(capsys)
+    add(capsys, title="Data Engineer")
+    run(capsys, "set-status", "1", "applied")
+    code, out = run(capsys, "export")
+    rows = list(csv.DictReader(open(home / "tracker.csv", encoding="utf-8")))
+    assert code == 0 and out["rows"] == 2
+    assert {r["title"]: r["status"] for r in rows} == {"Senior Engineer": "applied", "Data Engineer": "new"}
+    assert rows[0]["applied_at"] or rows[1]["applied_at"]
+
+
+def test_tracker_csv_refreshes_after_status_change(home, capsys):
+    add(capsys)
+    run(capsys, "set-status", "1", "applied")
+    rows = list(csv.DictReader(open(home / "tracker.csv", encoding="utf-8")))
+    assert rows[0]["status"] == "applied"
+
+
+def test_due_lists_applied_jobs_past_follow_up(home, capsys, monkeypatch):
+    add(capsys)
+    add(capsys, title="Data Engineer")
+    monkeypatch.setattr(db, "now", lambda: "2026-03-01T09:00:00+00:00")
+    run(capsys, "set-status", "1", "2", "applied")
+    run(capsys, "set-status", "2", "rejected")
+    monkeypatch.setattr(db, "now", lambda: "2026-03-09T09:00:00+00:00")
+    _, out = run(capsys, "due")
+    assert [j["id"] for j in out["due"]] == [1]
+
+
+def test_due_empty_before_follow_up_date(home, capsys, monkeypatch):
+    add(capsys)
+    monkeypatch.setattr(db, "now", lambda: "2026-03-01T09:00:00+00:00")
+    run(capsys, "set-status", "1", "applied")
+    monkeypatch.setattr(db, "now", lambda: "2026-03-05T09:00:00+00:00")
+    _, out = run(capsys, "due")
+    assert out["due"] == []
+
+
+def test_stats_counts_by_status(home, capsys):
+    add(capsys)
+    add(capsys, title="Data Engineer")
+    run(capsys, "set-status", "1", "applied")
+    _, out = run(capsys, "stats")
+    assert out["by_status"] == {"applied": 1, "new": 1}
+    assert out["total"] == 2
+
+
+def test_non_latin_text_prints_through_a_pipe(home):
+    import os, subprocess, sys
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONIOENCODING", "PYTHONUTF8")}
+    cmd = [sys.executable, "-m", "jobflow", "add", "https://example.test/t", "--title", "エンジニア",
+           "--company", "東京 Labs", "--json"]
+    subprocess.run(cmd, cwd=home, env=env, capture_output=True, check=True)
+    out = subprocess.run([sys.executable, "-m", "jobflow", "list", "--json"], cwd=home, env=env,
+                         capture_output=True)
+    assert out.returncode == 0, out.stderr.decode(errors="replace")
+    assert "東京 Labs" in out.stdout.decode("utf-8")

@@ -78,11 +78,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
+    for stream in (sys.stdout, sys.stderr):   # Windows pipes default to cp1252
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     _load_commands()
     args = build_parser().parse_args(argv)
     try:
-        emit(args._fn(args), args.json)
-        return 0
+        result = args._fn(args)
+        code = result.pop("_exit", 0) if isinstance(result, dict) else 0
+        emit(result, args.json)
+        return code
     except (CommandError, config.ConfigError) as e:
         emit({"error": str(e)}, True)
         return 1
