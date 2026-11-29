@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from pathlib import Path
 
 from . import config, db
@@ -171,3 +172,64 @@ def cmd_answer(a) -> dict:
         saved += 1
     config.save_answers(path, bank)
     return {"saved": saved, "total": len(bank)}
+
+
+# ---- fill ------------------------------------------------------------------
+
+@contextmanager
+def browser_session():
+    """The user's own visible Chrome window, with a profile kept in data/ so sign-ins persist."""
+    from playwright.sync_api import sync_playwright
+    with sync_playwright() as pw:
+        ctx = pw.chromium.launch_persistent_context(
+            user_data_dir=str(config.data_dir() / "browser-profile"), channel="chrome", headless=False,
+            no_viewport=True, args=["--start-maximized"])
+        try:
+            yield ctx
+        finally:
+            try:
+                ctx.close()
+            except Exception:
+                pass
+
+
+def _fill_args(p):
+    p.add_argument("id", type=int, nargs="?")
+    p.add_argument("--queue", action="store_true", help="every prepared job, best score first")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--timeout", type=int, default=900, help="seconds to wait for you to submit each form")
+
+
+@command("fill", "Fill application forms in Chrome; you review and submit")
+@args_for(_fill_args)
+def cmd_fill(a) -> dict:
+    import sys
+    from . import fill
+    conn = open_db()
+    if a.queue:
+        ids = [r["id"] for r in conn.execute("SELECT id FROM jobs WHERE status='prepared' "
+                                             "ORDER BY score IS NULL, score DESC, id LIMIT ?", (a.limit,))]
+    elif a.id:
+        ids = [a.id]
+    else:
+        raise CommandError("give a job id or --queue")
+    if not ids:
+        return {"results": [], "note": "nothing prepared; run /job-prepare"}
+    results = []
+    with browser_session() as ctx:
+        if ids:
+            for n, job_id in enumerate(ids, 1):
+                job = _job(conn, job_id)
+                print(f"[{n}/{len(ids)}] #{job_id} {job['company']} - {job['title']}: review and click Submit "
+                      f"in Chrome (close the tab to skip)", file=sys.stderr, flush=True)
+                try:
+                    res = fill.run_fill(conn, job_id, ctx.new_page, timeout_s=a.timeout)
+                except Exception as e:
+                    res = fill.FillResult("error", message=f"{type(e).__name__}: {e}"[:200])
+                print(f"    -> {res.status}" + (f" ({res.message})" if res.message else "") +
+                      (f"; left for you: {', '.join(res.unfilled)}" if res.unfilled else ""),
+                      file=sys.stderr, flush=True)
+                results.append({"id": job_id, "company": job["company"], "status": res.status,
+                                "unfilled": res.unfilled, "message": res.message})
+    refresh_tracker(conn)
+    return {"results": results}

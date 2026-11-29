@@ -1,0 +1,50 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Apply</title></head>
+<body>
+<h1>Apply for Backend Engineer</h1>
+<p>Thank you for your interest in Acme.</p>
+<form id="f">
+  <label for="first_name">First Name*</label><input id="first_name" type="text" required>
+  <label for="email">Email*</label><input id="email" type="text" required>
+  <label for="why">Why Acme?*</label><textarea id="why"></textarea>
+  <label for="heard">How did you hear about us?</label>
+  <select id="heard" name="heard"><option value="">Select...</option><option>LinkedIn</option><option>Company website</option></select>
+
+  <div class="application-question"><div class="application-label">Will you require sponsorship?</div>
+    <ul><li><label><input type="radio" name="spons" value="Yes">Yes</label></li>
+        <li><label><input type="radio" name="spons" value="No">No</label></li></ul></div>
+
+  <div class="application-question"><div class="application-label">Languages</div>
+    <label><input type="checkbox" name="lang" value="en">English</label>
+    <label><input type="checkbox" name="lang" value="es">Spanish</label></div>
+
+  <label for="relocate">Open to relocation?*</label>
+  <div class="select-shell"><input id="relocate" role="combobox" aria-controls="relocate-listbox" readonly>
+    <div id="relocate-shown"></div>
+    <ul id="relocate-listbox" role="listbox" hidden>
+      <li role="option">Yes</li><li role="option">No</li></ul></div>
+
+  <label for="resume">Resume</label><input id="resume" type="file">
+  <label><input type="checkbox" id="agree">I agree to the privacy policy</label>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+  const box = document.getElementById("relocate"), lb = document.getElementById("relocate-listbox");
+  box.addEventListener("click", () => { lb.hidden = false; });
+  lb.querySelectorAll("[role=option]").forEach(o => o.addEventListener("click", () => {
+    document.getElementById("relocate-shown").innerText = o.innerText; box.value = o.innerText; lb.hidden = true; }));
+  document.getElementById("f").addEventListener("submit", (e) => {
+    e.preventDefault();
+    window.__submitted = {
+      first_name: document.getElementById("first_name").value, email: document.getElementById("email").value,
+      why: document.getElementById("why").value, heard: document.getElementById("heard").value,
+      spons: (document.querySelector("input[name=spons]:checked") || {}).value || null,
+      lang: [...document.querySelectorAll("input[name=lang]:checked")].map(x => x.value),
+      relocate: document.getElementById("relocate-shown").innerText,
+      resume: document.getElementById("resume").files.length,
+      agree: document.getElementById("agree").checked };
+    sessionStorage.setItem("submitted", JSON.stringify(window.__submitted));
+    location.href = "/thanks";
+  });
+</script>
+</body></html>

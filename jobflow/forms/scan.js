@@ -12,10 +12,18 @@
     for (const s of HEADS) { const h = box.querySelector(s); if (h && clean(h.innerText)) return clean(h.innerText); }
     return "";
   };
-  const visible = (e) => {
-    if (e.type === "file") return true;              // file inputs are often visually hidden
+  const shown = (e) => {
+    if (!e) return false;
     const r = e.getBoundingClientRect(), s = getComputedStyle(e);
     return s.display !== "none" && s.visibility !== "hidden" && (r.width > 0 || r.height > 0);
+  };
+  const visible = (e) => {
+    if (e.type === "file") return true;              // file inputs are often visually hidden
+    if (shown(e)) return true;
+    // styled radios/checkboxes hide the input and show its label or a sibling instead
+    if (e.type === "radio" || e.type === "checkbox")
+      return shown((e.labels && e.labels[0]) || null) || shown(e.parentElement);
+    return false;
   };
   const css = (e) => {
     if (e.id && document.querySelectorAll("#" + CSS.escape(e.id)).length === 1) return "#" + CSS.escape(e.id);
