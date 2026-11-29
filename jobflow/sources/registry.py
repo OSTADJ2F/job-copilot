@@ -5,9 +5,12 @@ import re
 
 import httpx
 
+from .arbeitnow import ArbeitnowSource
 from .ashby import AshbySource
 from .greenhouse import GreenhouseSource
+from .hn import HNSource
 from .lever import LeverSource
+from .remotive import RemotiveSource
 
 ATS_CLASSES = {"greenhouse": GreenhouseSource, "lever": LeverSource, "ashby": AshbySource}
 
@@ -18,9 +21,13 @@ _ATS_URLS = [
     ("ashby", re.compile(r"jobs\.ashbyhq\.com/([\w.%-]+)", re.I)),
 ]
 
-# name -> factory(prefs) -> Source. Filled in by aggregator modules; each can be turned off
-# with `sources: {name: false}` in preferences.yaml.
-AGGREGATORS: dict = {}
+# name -> (factory(prefs) -> Source, on by default). Override in preferences.yaml, e.g.
+# `sources: {hn: false, arbeitnow: true}`.
+AGGREGATORS: dict = {
+    "remotive": (RemotiveSource, True),
+    "hn": (HNSource, True),
+    "arbeitnow": (ArbeitnowSource, False),
+}
 
 
 def make_client() -> httpx.Client:
@@ -37,8 +44,8 @@ def detect_ats(url: str | None) -> tuple[str, str] | None:
 
 def build_sources(companies: list[dict], prefs) -> list:
     out = [ATS_CLASSES[c["ats"]](c["name"], c["slug"]) for c in companies]
-    for name, factory in AGGREGATORS.items():
-        if prefs.sources.get(name, True) is not False:
+    for name, (factory, default_on) in AGGREGATORS.items():
+        if prefs.sources.get(name, default_on):
             out.append(factory(prefs))
     return out
 
