@@ -265,7 +265,8 @@ def cmd_stats(a) -> dict:
     replied = conn.execute("SELECT count(*) FROM applications WHERE outcome IN "
                            "('interview','offer','rejected')").fetchone()[0]
     return {"total": sum(by.values()), "by_status": by, "applied": applied,
-            "response_rate": round(replied / applied, 2) if applied else None}
+            "response_rate": round(replied / applied, 2) if applied else None,
+            "by_verdict": calibration(conn), "skip_reasons": skip_reasons(conn)}
 
 
 @command("due", "Applications due a follow-up")
@@ -383,12 +384,49 @@ def _scoring_dir() -> Path:
     return d
 
 
+DECISIONS = "('approved','skipped','applied')"     # applying straight from the shortlist is an approval
+
+
+def _decisions(conn):
+    """Each job's latest approve/skip decision: rows of job fields + decision + reason + event id."""
+    return conn.execute(
+        "SELECT j.id, j.company, j.title, j.score, j.verdict, "
+        "CASE e.to_status WHEN 'skipped' THEN 'skipped' ELSE 'approved' END AS decision, "
+        "e.note AS reason, e.id AS event_id FROM events e JOIN jobs j ON j.id = e.job_id "
+        f"WHERE e.id IN (SELECT max(id) FROM events WHERE to_status IN {DECISIONS} GROUP BY job_id) "
+        "ORDER BY e.id DESC").fetchall()
+
+
 def _feedback(conn, n: int) -> list[dict]:
-    rows = conn.execute(
-        "SELECT j.id, j.company, j.title, j.score, e.to_status AS decision, e.note AS reason "
-        "FROM events e JOIN jobs j ON j.id = e.job_id WHERE e.to_status IN ('approved','skipped') "
-        "ORDER BY e.id DESC LIMIT ?", (n,)).fetchall()
-    return [dict(r) for r in rows]
+    """One row per job: its latest decision, with the score and verdict the scorer gave it."""
+    return [{k: r[k] for k in ("id", "company", "title", "score", "verdict", "decision", "reason")}
+            for r in _decisions(conn)[:n]]
+
+
+def calibration(conn) -> dict:
+    """How often you approved jobs the scorer called apply / maybe / skip, and what came of them."""
+    decided = {r["id"]: r["decision"] for r in _decisions(conn)}
+    out = {}
+    for v in ("apply", "maybe", "skip"):
+        rows = conn.execute("SELECT j.id, a.applied_at, a.outcome FROM jobs j LEFT JOIN applications a "
+                            "ON a.job_id = j.id WHERE j.verdict=?", (v,)).fetchall()
+        approved = sum(decided.get(r["id"]) == "approved" for r in rows)
+        skipped = sum(decided.get(r["id"]) == "skipped" for r in rows)
+        out[v] = {"decided": approved + skipped, "approved": approved, "skipped": skipped,
+                  "approval_rate": round(approved / (approved + skipped), 2) if approved + skipped else None,
+                  "applied": sum(bool(r["applied_at"]) for r in rows),
+                  "interviews": sum(r["outcome"] in ("interview", "offer") for r in rows)}
+    return out
+
+
+def skip_reasons(conn, n: int = 5) -> list[dict]:
+    counts: dict[str, int] = {}
+    for r in _decisions(conn):
+        if r["decision"] == "skipped" and r["reason"]:
+            key = " ".join(r["reason"].split()).casefold()
+            counts[key] = counts.get(key, 0) + 1
+    top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
+    return [{"reason": k, "count": c} for k, c in top]
 
 
 def _feedback_args(p):
