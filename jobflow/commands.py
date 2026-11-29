@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import json
 import re
+import sys
+import re
 from pathlib import Path
 
 from . import config, db, export, pipeline
@@ -46,11 +48,12 @@ def dashboard_path() -> Path:
 def refresh_tracker(conn) -> int:
     """Rewrite tracker.csv and dashboard.html. Returns the CSV row count, -1 if the CSV is locked."""
     from . import dashboard
+    n = export.export_csv(conn, tracker_path())
     try:
         dashboard.write(conn, dashboard_path(), db.now()[:10])
-    except OSError:
-        pass        # a locked or unwritable page never fails the command that changed the data
-    return export.export_csv(conn, tracker_path())
+    except Exception as e:     # the change is already saved; a page that can't be written must not fail it
+        print(f"warning: dashboard.html not updated ({type(e).__name__}: {e})", file=sys.stderr)
+    return n
 
 
 def _resolve(path: str) -> Path:
@@ -436,14 +439,16 @@ def calibration(conn) -> dict:
     decided = {r["id"]: r["decision"] for r in _decisions(conn)}
     out = {}
     for v in ("apply", "maybe", "skip"):
-        rows = conn.execute("SELECT j.id, a.applied_at, a.outcome FROM jobs j LEFT JOIN applications a "
-                            "ON a.job_id = j.id WHERE j.verdict=?", (v,)).fetchall()
+        # an interview counts even if it later ended in a rejection: outcome only keeps the latest
+        rows = conn.execute("SELECT j.id, a.applied_at, EXISTS(SELECT 1 FROM events e WHERE e.job_id = j.id "
+                            "AND e.to_status IN ('interview','offer')) AS interviewed FROM jobs j "
+                            "LEFT JOIN applications a ON a.job_id = j.id WHERE j.verdict=?", (v,)).fetchall()
         approved = sum(decided.get(r["id"]) == "approved" for r in rows)
         skipped = sum(decided.get(r["id"]) == "skipped" for r in rows)
         out[v] = {"decided": approved + skipped, "approved": approved, "skipped": skipped,
                   "approval_rate": round(approved / (approved + skipped), 2) if approved + skipped else None,
                   "applied": sum(bool(r["applied_at"]) for r in rows),
-                  "interviews": sum(r["outcome"] in ("interview", "offer") for r in rows)}
+                  "interviews": sum(r["interviewed"] for r in rows)}
     return out
 
 

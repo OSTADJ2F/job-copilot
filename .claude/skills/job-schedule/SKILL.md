@@ -28,11 +28,13 @@ Reply in one line and stop.
      Run the daily job search for the jobflow workspace at <workspace>.
      Work from that folder: if your working folder is different, prefix every Bash command with
      cd "<workspace>" &&.
-     Use the /job-search skill and follow its steps exactly. This run is unattended: ask no
+     Use the /job-search skill and follow its steps exactly. If that skill is not available, Read
+     <workspace>/.claude/skills/job-search/SKILL.md and follow it. If the job-scorer agent is not
+     available, stop after the fetch step and report that scoring was skipped. This run is unattended: ask no
      questions, never open a browser, and if a step fails, note it and carry on.
      Your final reply is the skill's summary line and shortlist table, then one line:
      Dashboard: <workspace>/data/dashboard.html
      ```
 5. Reply in two lines:
    - `Daily search scheduled: <time, days>. It runs while the Claude app is open; a run missed while it was closed happens at the next launch.`
-   - `Click "Run now" on "Daily job search" under Scheduled in the sidebar once, and approve any tool it asks for, so later runs don't stop to ask.`
+   - `Before relying on it: click "Run now" on "Daily job search" under Scheduled in the sidebar, approve any tool it asks for, and check it ends with the shortlist table.`

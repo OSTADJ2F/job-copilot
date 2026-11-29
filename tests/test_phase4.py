@@ -202,3 +202,38 @@ def test_prepared_job_is_not_counted_as_applied(home, conn, capsys):
     recent = page(home)
     recent = recent[recent.index('id="recent"'):]
     assert "Acme" not in recent[:recent.index("</section>")]
+
+
+# ---- Phase 4 review fixes -----------------------------------------------------------------------
+
+def test_interview_later_rejected_still_counts(conn, capsys):
+    a = job(conn, 1, "apply", 85)
+    for s in ("applied", "interview", "rejected"):
+        db.set_status(conn, a, s)
+    _, out = run(capsys, "stats")
+    assert out["by_verdict"]["apply"]["interviews"] == 1
+
+
+def test_form_names_the_chosen_resume(home, conn, capsys, monkeypatch):
+    from jobflow import apply_cmds
+    from jobflow.forms import schema
+    _profile(home, VARIANTS)
+    (home / "data" / "resumes" / "data.pdf").unlink()            # the variant was never copied
+    jid = job(conn, 1, "apply", 90, status="approved", title="Data Engineer")
+    monkeypatch.setattr(apply_cmds, "get_fields", lambda j: [schema.Field(
+        key="resume", label="Resume", type="file", required=True, options=[], selector="#resume")])
+    code, out = run(capsys, "form", str(jid))
+    assert code == 0 and out["resume_found"] is False
+    assert out["resume_path"] == "resumes/data.pdf" and out["resume_variant"] == "data (engineer|scientist)"
+
+
+def test_dashboard_error_does_not_fail_a_committed_change(home, conn, capsys, monkeypatch):
+    import sqlite3
+    from jobflow import dashboard
+    def locked(*a, **k):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(dashboard, "write", locked)
+    a = job(conn, 1, "apply", 90, status="shortlisted")
+    code, _ = run(capsys, "set-status", str(a), "approved")
+    assert code == 0 and db.get_job(conn, a)["status"] == "approved"
+    assert (home / "data" / "tracker.csv").exists()

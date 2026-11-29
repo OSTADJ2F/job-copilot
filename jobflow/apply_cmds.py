@@ -92,8 +92,14 @@ def cmd_form(a) -> dict:
     d = _dir(job)
     schema.save(d / "form.json", fields)
     res, resume = _resolve(job, fields)
+    variant, _ = resume_for(config.load_profile(config.data_dir() / "profile.yaml"), job["title"])
+    try:
+        shown = resume.relative_to(config.data_dir().resolve()).as_posix()
+    except ValueError:
+        shown = str(resume)
     return {"job_id": a.id, "dir": _rel(d), "fields": len(fields), "resolved": len(res.resolved),
-            "unresolved": _unresolved_rows(res, job), "resume_found": resume.exists()}
+            "unresolved": _unresolved_rows(res, job), "resume_found": resume.exists(),
+            "resume_path": shown, "resume_variant": variant}
 
 
 # ---- packet ----------------------------------------------------------------

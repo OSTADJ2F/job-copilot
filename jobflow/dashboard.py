@@ -6,7 +6,9 @@ written. The page's CSP forbids scripts and remote loads even if something slipp
 from __future__ import annotations
 
 import html
+import os
 import sqlite3
+import tempfile
 from pathlib import Path
 
 STAGES = ["shortlisted", "approved", "prepared", "applied", "interview", "offer"]     # drawn as bars
@@ -140,6 +142,14 @@ def render(conn: sqlite3.Connection, today: str) -> str:
 
 
 def write(conn: sqlite3.Connection, path: Path, today: str) -> None:
-    tmp = Path(path).with_suffix(".html.tmp")
-    tmp.write_text(render(conn, today), encoding="utf-8")
-    tmp.replace(path)
+    """Atomic: a unique temp file, then replace (two jobflow processes may write at once)."""
+    path = Path(path)
+    page = render(conn, today)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".dashboard-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(page)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)

@@ -12,7 +12,7 @@ send, forward, label, archive or delete an email.
 1. Run `jf due --all --json`. If `due` is empty, say "No open applications." and stop.
 2. Find a mail search tool in this session (a Gmail or Outlook connector). If there is none, say:
    "Connect Gmail or Outlook in Claude's Connectors settings, then run /job-replies again." and stop.
-3. For each open application (at most 40, oldest first), search mail received on or after its
+3. For each open application (at most 40, newest `applied_at` first), search mail received on or after its
    `applied_at` date that names the company, e.g. Gmail `"<company>" after:<YYYY/MM/DD>`.
    Look at sender, subject, date and snippet; open a message only when those leave it unclear.
 4. Classify each application by its newest relevant email:
