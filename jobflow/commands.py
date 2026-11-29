@@ -43,9 +43,32 @@ def refresh_tracker(conn) -> int:
     return export.export_csv(conn, tracker_path())
 
 
+def _resolve(path: str) -> Path:
+    """Paths printed by jobflow are relative to the workspace root; accept them from any folder."""
+    p = Path(path)
+    if not p.is_absolute() and not p.exists() and (config.home() / p).exists():
+        return config.home() / p
+    return p
+
+
+_REQ_HEADING = re.compile(r"requirements|qualifications|what you.?ll need|what we.?re looking for|you have|"
+                          r"about you|who you are|must have|minimum|experience you", re.I)
+
+
+def excerpt(text: str, limit: int = 3000, head: int = 1000) -> str:
+    """Cut a long posting to `limit` chars, keeping the requirements section when it starts late."""
+    if len(text) <= limit:
+        return text
+    m = _REQ_HEADING.search(text, head)
+    if not m or m.start() < limit - 500:
+        return text[:limit]
+    marker = "\n[...]\n"
+    return text[:head] + marker + text[m.start():m.start() + limit - head - len(marker)]
+
+
 def _read_text(path: str) -> str:
     try:
-        return Path(path).read_text(encoding="utf-8-sig")
+        return _resolve(path).read_text(encoding="utf-8-sig")
     except (OSError, UnicodeDecodeError) as e:
         raise CommandError(f"could not read {path}: {e}")
 
@@ -285,9 +308,10 @@ def cmd_fetch(a) -> dict:
     prefs = _prefs()
     if a.import_file:
         from .sources.importfile import ImportSource
-        if not Path(a.import_file).exists():
+        path = _resolve(a.import_file)
+        if not path.exists():
             raise CommandError(f"{a.import_file} not found")
-        return search.run_fetch(conn, [ImportSource(a.import_file)], prefs, client=None)
+        return search.run_fetch(conn, [ImportSource(path)], prefs, client=None)
     sources = registry.build_sources(config.load_companies(_companies_path()), prefs)
     if a.source:
         sources = [s for s in sources if a.source.lower() in s.name.lower()]
@@ -390,7 +414,7 @@ def cmd_batch(a) -> dict:
         for r in rows[start:start + a.size]:
             desc = ""
             if r["jd_path"] and (config.home() / r["jd_path"]).exists():
-                desc = (config.home() / r["jd_path"]).read_text(encoding="utf-8")[:DESC_LIMIT]
+                desc = excerpt((config.home() / r["jd_path"]).read_text(encoding="utf-8"), DESC_LIMIT)
             jobs.append({k: r[k] for k in ("id", "company", "title", "location", "remote", "salary_min",
                                            "salary_max", "posted_at", "prescore")} | {"description": desc})
         path = d / f"batch-{n}.json"

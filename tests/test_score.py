@@ -133,3 +133,23 @@ def test_fetch_filters_jobs_below_prescore_threshold(home):
     out = search.run_fetch(conn, [Src()], prefs, client=None, today=date(2026, 11, 28))
     assert out["filtered"] == 1
     assert db.get_job(conn, 1)["status_reason"].startswith("low match")
+
+
+def test_score_file_path_relative_to_home(home, capsys, tmp_path, monkeypatch):
+    add_jobs(capsys, 1)
+    (home / "data" / "scoring").mkdir(exist_ok=True)
+    (home / "data" / "scoring" / "s.jsonl").write_text(json.dumps(row(1, 70)) + "\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path.parent)          # somewhere that is not JOBFLOW_HOME
+    code, out = run(capsys, "score", "--file", "data/scoring/s.jsonl")
+    assert code == 0 and out["stored"] == 1
+
+
+def test_batch_excerpt_keeps_requirements_of_long_posting(home, capsys, tmp_path):
+    text = "About us. " * 400 + "\n\nWhat you'll need\n- 3+ years of Python\n- Postgres\n" + "Benefits. " * 200
+    jd = tmp_path / "jd.txt"
+    jd.write_text(text, encoding="utf-8")
+    run(capsys, "add", "https://x.test/req", "--title", "Engineer", "--company", "Acme", "--jd-file", str(jd))
+    _, out = run(capsys, "batch")
+    desc = json.loads((home / out["batches"][0]).read_text(encoding="utf-8"))["jobs"][0]["description"]
+    assert "3+ years of Python" in desc and desc.startswith("About us.")
+    assert len(desc) <= 3010
