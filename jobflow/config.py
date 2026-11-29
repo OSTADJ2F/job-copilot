@@ -98,9 +98,22 @@ def load_preferences(path: Path) -> Preferences:
             continue
         if isinstance(expected, list) and not isinstance(val, list):
             raise ConfigError(f"preferences.yaml: '{key}' must be a list")
-        if isinstance(expected, int) and not isinstance(expected, bool) and not isinstance(val, int):
+        numeric = key == "min_salary" or (isinstance(expected, int) and not isinstance(expected, bool))
+        if numeric and not (isinstance(val, int) and not isinstance(val, bool)):
             raise ConfigError(f"preferences.yaml: '{key}' must be a whole number")
-    return Preferences(**{k: v for k, v in raw.items() if v is not None})
+    prefs = Preferences(**{k: v for k, v in raw.items() if v is not None})
+    for key in ("titles_include", "titles_exclude"):
+        for pat in getattr(prefs, key):
+            try:
+                re.compile(str(pat))
+            except re.error as e:
+                raise ConfigError(f"preferences.yaml: {key} entry '{pat}' is not a valid pattern ({e}); "
+                                  "write it as plain text or escape symbols like ( + .")
+    if prefs.remote not in (True, False, "hybrid"):
+        raise ConfigError("preferences.yaml: 'remote' must be true, false or hybrid")
+    if not isinstance(prefs.sources, dict):
+        raise ConfigError("preferences.yaml: 'sources' must be a mapping like {remotive: false}")
+    return prefs
 
 
 @dataclass
