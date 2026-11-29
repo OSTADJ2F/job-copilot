@@ -147,3 +147,24 @@ def load_answers(path: Path) -> list[Answer]:
 def save_answers(path: Path, answers: list[Answer]) -> None:
     rows = [{k: v for k, v in a.__dict__.items()} for a in answers]
     Path(path).write_text(yaml.safe_dump(rows, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+
+ATS_NAMES = {"greenhouse", "lever", "ashby"}
+
+
+def load_companies(path: Path) -> list[dict]:
+    raw = _read_yaml(path) or []
+    if not isinstance(raw, list):
+        raise ConfigError("companies.yaml: top level must be a list")
+    for i, c in enumerate(raw):
+        if not isinstance(c, dict) or not c.get("slug") or c.get("ats") not in ATS_NAMES:
+            raise ConfigError(f"companies.yaml: entry {i + 1} needs name, ats ({', '.join(sorted(ATS_NAMES))}) "
+                              "and slug")
+        c.setdefault("name", c["slug"])
+    return raw
+
+
+def save_companies(path: Path, companies: list[dict]) -> None:
+    header = "# Watchlist of companies whose job boards are fetched directly.\n"
+    body = yaml.safe_dump(companies, sort_keys=False, allow_unicode=True, default_flow_style=None)
+    Path(path).write_text(header + body, encoding="utf-8")

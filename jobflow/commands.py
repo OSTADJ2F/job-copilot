@@ -240,3 +240,66 @@ def cmd_export(a) -> dict:
     if n < 0:
         raise CommandError("tracker.csv is open in another program; close it and run export again")
     return {"path": str(tracker_path()), "rows": n}
+
+
+# ---- fetch / companies -----------------------------------------------------
+
+def _companies_path() -> Path:
+    return config.data_dir() / "companies.yaml"
+
+
+def _fetch_args(p):
+    p.add_argument("--source", help="only sources whose name contains this text")
+
+
+@command("fetch", "Pull all sources, dedupe, filter, prescore")
+@args_for(_fetch_args)
+def cmd_fetch(a) -> dict:
+    from . import search
+    from .sources import registry
+    conn = open_db()
+    prefs = _prefs()
+    sources = registry.build_sources(config.load_companies(_companies_path()), prefs)
+    if a.source:
+        sources = [s for s in sources if a.source.lower() in s.name.lower()]
+    if not sources:
+        raise CommandError("no sources to fetch: add companies with `jobflow companies add <name or careers URL>` "
+                           "or turn an aggregator on in preferences.yaml `sources`")
+    with registry.make_client() as client:
+        return search.run_fetch(conn, sources, prefs, client)
+
+
+def _companies_args(p):
+    p.add_argument("action", choices=["add", "list"])
+    p.add_argument("target", nargs="?", help="company name or careers-page URL")
+    p.add_argument("--name", help="display name when adding by URL")
+
+
+@command("companies", "Manage the company watchlist")
+@args_for(_companies_args)
+def cmd_companies(a) -> dict:
+    from .sources import registry
+    open_db()
+    path = _companies_path()
+    watch = config.load_companies(path)
+    if a.action == "list":
+        return {"companies": watch}
+    if not a.target:
+        raise CommandError("give a company name or its careers-page URL")
+    hit = registry.detect_ats(a.target)
+    if hit:
+        ats, slug = hit
+        name = a.name or slug
+    else:
+        with registry.make_client() as client:
+            found = registry.probe(a.target, client)
+        if not found:
+            raise CommandError(f"no public Greenhouse, Lever or Ashby board found for '{a.target}'; "
+                               "pass its careers page URL instead")
+        ats, slug, _ = found
+        name = a.name or a.target
+    if any((c["ats"], c["slug"]) == (ats, slug) for c in watch):
+        return {"name": name, "ats": ats, "slug": slug, "added": False}
+    watch.append({"name": name, "ats": ats, "slug": slug})
+    config.save_companies(path, watch)
+    return {"name": name, "ats": ats, "slug": slug, "added": True}
