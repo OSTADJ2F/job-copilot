@@ -214,3 +214,21 @@ def test_ashby_form_round_trip(context):
     assert page.input_value("#_systemfield_name") == "Sam Rivera"
     yes = next(f for f in pk["fields"] if f["label"].startswith("Do you have a minimum of 7 years"))
     assert page.locator(yes["selector"]).is_checked()
+
+
+def test_search_combobox_types_then_picks(context):
+    from jobflow import fill
+    html = """<label for="loc">Location</label><input id="loc" role="combobox" aria-controls="lb">
+      <ul id="lb" role="listbox"></ul><script>
+      const i = document.getElementById('loc'), lb = document.getElementById('lb');
+      i.addEventListener('input', () => { lb.innerHTML = '';
+        ['Chicago, IL, USA', 'Chico, CA, USA'].filter(c => c.toLowerCase().startsWith(i.value.toLowerCase()))
+          .forEach(c => { const li = document.createElement('li'); li.setAttribute('role', 'option'); li.textContent = c;
+            li.onclick = () => { i.value = c; lb.innerHTML = ''; }; lb.appendChild(li); }); });</script>"""
+    context.route("https://search.test/", lambda r: r.fulfill(status=200, content_type="text/html", body=html))
+    page = context.new_page()
+    page.goto("https://search.test/")
+    pk = {"fields": [{"key": "loc", "label": "Location", "type": "combobox", "options": [], "selector": "#loc",
+                      "value": "Chicago, IL, USA", "kind": "factual", "review": False}]}
+    assert fill.fill_packet(page, pk) == []
+    assert page.input_value("#loc") == "Chicago, IL, USA"

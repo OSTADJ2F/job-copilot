@@ -54,7 +54,7 @@
   };
   const skip = /captcha|csrf|token|^origin$|^referer$|^source$|^accountId$|timezone|linkedInData|resumeStorageId|socialReferralKey|socialSource|selectedLocation/i;
 
-  const out = [], groups = {};
+  const out = [], groups = new Map();
   for (const e of document.querySelectorAll("input, select, textarea")) {
     const type = (e.type || e.tagName).toLowerCase();
     if (["hidden", "submit", "button", "reset", "image", "search"].includes(type)) continue;
@@ -64,14 +64,19 @@
     if (type === "radio" || type === "checkbox") {
       const name = e.name || e.id;
       const optLabel = clean(((e.labels && e.labels[0]) || {}).innerText || e.value);
-      const gkey = type + ":" + name;
-      if (!groups[gkey]) {
-        const glabel = headOf(questionBox(e)) || label;
-        groups[gkey] = {key: name, label: glabel, type: type === "radio" ? "radio" : "checkbox",
-                        required: requiredOf(e, glabel), options: [], selector: `input[name="${name}"]`};
-        out.push(groups[gkey]);
+      // one question = one group: by its container (Ashby gives each option its own name), else by name
+      const box = questionBox(e);
+      const gkey = box || (type + ":" + name);
+      const one = e.name ? `input[name="${e.name.replace(/"/g, '\\"')}"]` : css(e);
+      if (!groups.has(gkey)) {
+        const glabel = headOf(box) || label;
+        groups.set(gkey, {key: name, label: glabel, type: type === "radio" ? "radio" : "checkbox",
+                          required: requiredOf(e), options: [], selector: one, _parts: [one]});
+        out.push(groups.get(gkey));
       }
-      groups[gkey].options.push(optLabel);
+      const g = groups.get(gkey);
+      g.options.push(optLabel);
+      if (!g._parts.includes(one)) { g._parts.push(one); g.selector = g._parts.join(", "); }
       continue;
     }
     if (e.getAttribute("role") === "combobox") {
@@ -87,5 +92,6 @@
   }
   // single checkboxes (e.g. "I agree") keep their own label rather than a group heading
   for (const f of out) if (f.type === "checkbox" && f.options.length === 1 && !f.label) f.label = f.options[0];
+  for (const f of out) delete f._parts;
   return out;
 }

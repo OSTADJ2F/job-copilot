@@ -69,6 +69,28 @@ def _tick(el) -> None:
         raise ValueError("could not tick the box")
 
 
+def _options(page, box):
+    ctl = box.get_attribute("aria-controls")
+    return page.locator(f"[id='{ctl}'] [role=option]") if ctl else page.locator("[role=option]:visible")
+
+
+def _choose(page, box, value: str) -> None:
+    """Pick `value` in a custom dropdown; for search-style ones, type it first."""
+    box.click()
+    page.wait_for_timeout(300)
+    exact = re.compile(rf"^\s*{re.escape(value)}\s*$", re.I)
+    match = _options(page, box).filter(has_text=exact)
+    if not match.count():
+        box.fill(value)
+        page.wait_for_timeout(1200)
+        match = _options(page, box).filter(has_text=exact)
+        if not match.count():
+            match = _options(page, box).filter(has_text=re.compile(rf"^\s*{re.escape(value)}", re.I))
+            if match.count() != 1:
+                raise ValueError(f"option '{value}' not offered")
+    match.first.click()
+
+
 def _set(page, loc, f: dict) -> None:
     t, v = f["type"], f["value"]
     first = loc.first
@@ -78,14 +100,7 @@ def _set(page, loc, f: dict) -> None:
         first.select_option(label=v if isinstance(v, list) else str(v))
     elif t == "combobox":
         for one in (v if isinstance(v, list) else [v]):
-            first.click()
-            ctl = first.get_attribute("aria-controls")
-            options = page.locator(f"[id='{ctl}'] [role=option]") if ctl else page.locator("[role=option]:visible")
-            options.first.wait_for(timeout=3000)
-            match = options.filter(has_text=re.compile(rf"^\s*{re.escape(str(one))}\s*$"))
-            if not match.count():
-                raise ValueError(f"option '{one}' not offered")
-            match.first.click()
+            _choose(page, first, str(one))
     elif t in ("radio", "checkbox"):
         wanted = v if isinstance(v, list) else [v]
         boolean = t == "checkbox" and len(f.get("options") or []) <= 1

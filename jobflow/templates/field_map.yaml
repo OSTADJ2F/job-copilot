@@ -9,6 +9,10 @@
 - {match: "linkedin", value: links.linkedin}
 - {match: "github", value: links.github}
 - {match: "portfolio|personal (web)?site|^website", value: links.portfolio}
+- {match: "current or (previous|most recent|last) (job )?title|^(previous|most recent|last) (job )?title", value: "=latest_title"}
+- {match: "current or (previous|most recent|last) (employer|company)|^(previous|most recent|last) (employer|company)", value: "=latest_company"}
+- {match: "country (where )?you (currently )?(reside|live)|country of residence|^(current )?country$", value: "=country_name"}
+- {match: "city and state|city, state|city/state", value: "=city_state"}
 - {match: "^(current )?(location|city)$|where are you (currently )?(located|based)|^current location", value: "=location"}
 - {match: "^(current|most recent) (company|employer|organi[sz]ation)", value: "=current_company"}
 - {match: "^(current|most recent) (job )?title", value: "=current_title"}

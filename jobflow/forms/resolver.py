@@ -18,9 +18,16 @@ FIELD_MAP = yaml.safe_load((Path(__file__).parent.parent / "templates" / "field_
 CONSENT = re.compile(r"consent|i agree|agreement|acknowledg|terms (of|and)|privacy (policy|notice)|attest|"
                      r"certif(y|ication)|arbitrat|ai policy", re.I)
 EEO = re.compile(r"gender|\brace\b|ethnic|veteran|disabilit|hispanic|latin[oax]|sexual orientation|transgender", re.I)
+# only open questions are drafted; a text box asking for a fact ("High School Name") goes to the user
+OPEN_QUESTION = re.compile(r"\b(why|describe|tell us|explain|elaborate|share|anything else|additional information|"
+                           r"cover letter|motivat|proud|excit|interest(s|ed)? you|what (have|has|would|do|does|is|are|"
+                           r"was|were|excites|interests|drew)|how (would|do|did|have|will))\b", re.I)
 DECLINE = re.compile(r"decline|don.?t wish|do not wish|prefer not|not to (say|answer|disclose)|rather not", re.I)
 US_STATES = set("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY "
                 "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC".split())
+COUNTRY_NAMES = {"US": "United States", "USA": "United States", "UK": "United Kingdom", "GB": "United Kingdom",
+                 "CA": "Canada", "DE": "Germany", "IN": "India", "SG": "Singapore", "AU": "Australia",
+                 "IE": "Ireland", "NL": "Netherlands", "FR": "France"}
 COUNTRY_WORDS = {"US": ["united states", "u.s.", "usa", "us", "america"], "UK": ["united kingdom", "uk", "britain", "england"],
                  "CA": ["canada"], "DE": ["germany", "deutschland"], "IN": ["india"], "SG": ["singapore"],
                  "AU": ["australia"], "IE": ["ireland"], "NL": ["netherlands"], "FR": ["france"]}
@@ -48,7 +55,7 @@ def classify(f: Field) -> str:
         return "consent"
     if EEO.search(f.label):
         return "eeo"
-    if f.type == "textarea":
+    if f.type == "textarea" and OPEN_QUESTION.search(f.label):
         return "freetext"
     return "factual"
 
@@ -99,6 +106,15 @@ def _computed(name: str, f: Field, profile: config.Profile, job_location: str, r
         return exp.get("company") if current else None
     if name == "current_title":
         return exp.get("title") if current else None
+    if name == "latest_company":
+        return exp.get("company")
+    if name == "latest_title":
+        return exp.get("title")
+    if name == "country_name":
+        c = str(g("identity.country") or "")
+        return COUNTRY_NAMES.get(c.upper(), c) or None
+    if name == "city_state":
+        return ", ".join(str(x) for x in (g("identity.city"), g("identity.region")) if x) or None
     if name == "resume":
         return resume_path
     if name == "salary":

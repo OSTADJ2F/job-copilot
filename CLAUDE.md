@@ -30,9 +30,13 @@ failure (`{"error": "..."}`). Do not read `data/jobs.db` directly; use the comma
 | `jf batch` → job-scorer agents → `jf score --file F --batch B` | Score new jobs (files in `data/scoring/`); the verdict follows from the score |
 | `jf shortlist` | Move the best scored jobs to the shortlist |
 | `jf feedback [--last N]` | Recent approve/skip decisions |
+| `jf form <id>` | Read a job's application form; returns what the profile and answers bank cannot fill |
+| `jf answer add --from-json F` | Save the user's answers to the answers bank (list of {q, answer, kind, options}) |
+| `jf packet <id> [--answers F]` | Build the fill packet (F holds drafted free-text answers only); job becomes `prepared` |
+| `jf fill <id>` / `jf fill --queue` | Open prepared forms in Chrome, filled; the user reviews and submits; submissions are logged |
 | `jf stats` / `jf due` / `jf export` | Funnel counts, follow-ups due, regenerate `data/tracker.csv` |
 
-Skills: /job-setup, /job-search, /job-review, /job-add, /job-status.
+Skills, in order of use: /job-setup (once), /job-search, /job-review, /job-prepare, /job-apply, /job-status; /job-add for postings found elsewhere.
 
 Statuses: new, filtered, scored, shortlisted, approved, skipped, prepared, applied, interview,
 rejected, offer, ghosted, closed.

@@ -173,3 +173,36 @@ def test_eeo_decline_picks_decline_option():
 def test_freetext_textarea_classified():
     assert resolver.classify(F("Why do you want to work at Palantir?", "textarea")) == "freetext"
     assert resolver.classify(F("Will you now or in the future require sponsorship?", "radio", ["Yes", "No"])) == "factual"
+
+
+# ---- live-form findings ------------------------------------------------------
+
+def test_fact_shaped_textarea_is_not_drafted():
+    assert resolver.classify(F("High School Name", "textarea")) == "factual"
+    assert resolver.classify(F("What have you built recently?", "textarea")) == "freetext"
+    assert resolver.classify(F("Tell us about a project you are proud of", "textarea")) == "freetext"
+
+
+def test_previous_title_employer_country_city_state():
+    r = resolve([F("What is your current or previous job title?"), F("Who is your current or previous employer?"),
+                 F("Please select the country where you currently reside.", "combobox",
+                   ["Canada", "United States", "United Kingdom"]),
+                 F("If located in the US, in what city and state do you reside?")])
+    v = {k: x.value for k, x in r.resolved.items()}
+    assert v["What is your current or previous job title?"] == "Software Engineer"
+    assert v["Who is your current or previous employer?"] == "Shopco"
+    assert v["Please select the country where you currently reside."] == "United States"
+    assert v["If located in the US, in what city and state do you reside?"] == "Chicago, IL"
+
+
+def test_checkboxes_with_own_names_group_by_question(browser):
+    from jobflow.forms.scan import scan_page
+    html = """<div class="_fieldEntry_1"><label class="_label_1">What is your location preference?</label>
+      <label><input type="checkbox" name="a1">NYC</label><label><input type="checkbox" name="a2">SF</label>
+      <label><input type="checkbox" name="a3">Remote - US</label></div>"""
+    page = browser.new_page()
+    page.set_content(html)
+    fields = scan_page(page)
+    page.close()
+    assert len(fields) == 1
+    assert fields[0].label == "What is your location preference?" and fields[0].options == ["NYC", "SF", "Remote - US"]
