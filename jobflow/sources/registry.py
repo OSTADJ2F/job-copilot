@@ -75,3 +75,20 @@ def probe(name: str, client: httpx.Client) -> tuple[str, str, int] | None:
             count, ats = max(hits)
             return ats, slug, count
     return None
+
+
+_ATS_JOB_URLS = [
+    ("greenhouse", re.compile(r"greenhouse\.io/([\w-]+)/jobs/(\d+)", re.I)),
+    ("greenhouse", re.compile(r"greenhouse\.io/embed/job_app\?(?=[^#]*for=([\w-]+))(?=[^#]*token=(\d+))", re.I)),
+    ("lever", re.compile(r"lever\.co/([\w-]+)/([0-9a-f]{8}-[0-9a-f-]{27})", re.I)),
+    ("ashby", re.compile(r"ashbyhq\.com/([\w.%-]+)/([0-9a-f]{8}-[0-9a-f-]{27})", re.I)),
+]
+
+
+def detect_ats_job(url: str | None) -> tuple[str, str, str] | None:
+    """(ats, slug, posting id) for a link to one posting on a public ATS board."""
+    for ats, rx in _ATS_JOB_URLS:
+        m = rx.search(url or "")
+        if m:
+            return ats, m.group(1).lower(), m.group(2).lower()
+    return None

@@ -1,15 +1,16 @@
 # What you want. Filled by /job-setup; edit any time.
 titles_include: []        # regexes matched against job titles, e.g. "software engineer", "data analyst"
-titles_exclude: [intern, director, principal]
+titles_exclude: ["intern(ship)?", director, principal]   # whole words
 locations: []             # e.g. ["New York", "Remote"]
 remote: true              # true | false | hybrid
 min_salary: null
 max_age_days: 14
+keywords: []              # single words/short terms looked for in the posting, e.g. [python, postgres, aws]
 must_have: []             # plain-language rubric items for the scorer
 nice_to_have: []
 dealbreakers: []
 company_blocklist: []
-prescore_threshold: 40    # jobs below this never reach the model
+prescore_threshold: 45    # jobs below this never reach the model (a title match with no keywords scores ~42)
 shortlist_size: 15
 follow_up_days: 7
 sources: {}               # e.g. {remotive: false} to turn a source off

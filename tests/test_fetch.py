@@ -36,6 +36,8 @@ def raw(title="Backend Engineer", company="Acme", url=None, **kw):
 def conn(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBFLOW_HOME", str(tmp_path))
     main(["init"])
+    from tests.test_review2 import _setup
+    _setup(tmp_path)
     c = db.connect(config.data_dir() / "jobs.db")
     yield c
     c.close()

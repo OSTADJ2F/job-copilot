@@ -39,7 +39,7 @@ def test_preferences_fill_defaults(tmp_path):
     prefs = config.load_preferences(write(tmp_path / "preferences.yaml", {"titles_include": ["engineer"]}))
     assert prefs.titles_include == ["engineer"]
     assert prefs.max_age_days == 14
-    assert prefs.prescore_threshold == 40
+    assert prefs.prescore_threshold == 45
     assert prefs.shortlist_size == 15
 
 

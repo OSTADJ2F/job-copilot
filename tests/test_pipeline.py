@@ -69,7 +69,7 @@ def test_salary_below_minimum_filtered_unknown_passes():
 
 def test_prescore_full_match_scores_high():
     s = pipeline.prescore(job(salary_min=130000, salary_max=160000), prefs(), TODAY)
-    assert s == 40 + 20 + 15 + 10 + 5   # 2 of 3 must-haves -> 20
+    assert s == 20 + 25 + 15 + 15   # title, no keywords set (neutral), salary above minimum, posted 2 days ago
 
 
 def test_prescore_weak_match_scores_low():

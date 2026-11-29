@@ -25,14 +25,17 @@ description: One-time setup of the job search tool - builds the user's profile, 
 5. Fill the rest of `data/profile.yaml` (`work_auth`, `compensation`, `availability`, `eeo`).
 6. Edit `data/preferences.yaml`: `titles_include` (one lowercase regex per target title, e.g.
    `"software engineer"`, `"backend (engineer|developer)"`), `titles_exclude`, `locations`,
-   `remote`, `min_salary`, `must_have`, `nice_to_have`, `dealbreakers`.
+   `remote`, `min_salary`, `must_have`, `nice_to_have`, `dealbreakers`, and `keywords`: 3 to 8
+   single words or short terms from their core skills (e.g. `python`, `postgres`, `aws`). Jobs
+   whose posting mentions none of them do not reach scoring.
 7. Write `data/answers.yaml` entries (kind `factual`, source `user`) from their answers for:
    authorized to work in <each country>; require sponsorship now; require sponsorship in future;
    willing to relocate; earliest start date; salary expectations; how did you hear about us
    ("Company careers page").
 8. Seed the watchlist: pick 10 to 20 companies that hire for their target titles in their
    locations (ask them to name any they want included). For each, run
-   `jf companies add '<company name>' --json`; if it errors, skip that company. Report how many
+   `jf companies add '<company name>' --json` (write a `'` in a name as `'\''`, e.g.
+   `'Moody'\''s'`); if it errors, skip that company. Report how many
    were added.
 9. Run `jf check --json`. If it returns an error, fix the named key and run it again.
 10. Reply with one line: "Setup done: <name>, <N> target titles, <N> saved answers, <N> companies, résumé found: yes/no. Run /job-search next."

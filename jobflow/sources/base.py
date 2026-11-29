@@ -44,6 +44,23 @@ class JsonSource:
         return self.parse(r.json())
 
     def parse(self, data) -> list[RawJob]:
+        """One malformed posting is recorded in item_errors and skipped; the rest of the board stays."""
+        self.item_errors: list[dict] = []
+        out = []
+        for i, item in enumerate(self.items(data) or [], 1):
+            try:
+                job = self.one(item)
+            except (KeyError, TypeError, AttributeError, ValueError) as e:
+                self.item_errors.append({"source": self.name, "error": f"item {i}: {type(e).__name__}: {e}"[:200]})
+                continue
+            if job is not None:
+                out.append(job)
+        return out
+
+    def items(self, data) -> list:
+        raise NotImplementedError
+
+    def one(self, item) -> RawJob | None:
         raise NotImplementedError
 
 

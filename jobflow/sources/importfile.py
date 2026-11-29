@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from .base import RawJob, html_to_text, iso_date, remote_kind
+from .base import RawJob, _amount, html_to_text, iso_date, remote_kind
 
 
 def _money(v) -> int | None:
@@ -13,11 +13,8 @@ def _money(v) -> int | None:
         return None
     if isinstance(v, (int, float)):
         return int(v)
-    digits = re.sub(r"[^\d.]", "", str(v))
-    try:
-        return int(float(digits)) if digits else None
-    except ValueError:
-        return None
+    m = re.search(r"(\d{1,3}(?:[,.]\d{3})+|\d+(?:\.\d+)?)\s?([kK])?", str(v))
+    return _amount(m.group(1), m.group(2)) if m else None
 
 
 class ImportSource:

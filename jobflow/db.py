@@ -82,6 +82,8 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
     # SQLite's lower() only folds ASCII; this folds É, Ø, ß ... for company lookups
+    from .pipeline import norm_url
+    conn.create_function("nurl", 1, lambda u: norm_url(u) if isinstance(u, str) else u, deterministic=True)
     conn.create_function("fold", 1, lambda s: s.casefold() if isinstance(s, str) else s, deterministic=True)
     conn.executescript(SCHEMA)
     return conn

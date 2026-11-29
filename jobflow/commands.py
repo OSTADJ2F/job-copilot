@@ -119,7 +119,8 @@ def _fields_from(base: dict, data: dict) -> tuple[dict, str | None]:
 def _add_one(conn, f: dict, desc: str | None, source: str = "manual") -> dict:
     if not f["url"]:
         raise CommandError("give the posting URL")
-    known = conn.execute("SELECT id FROM jobs WHERE url=? OR apply_url=?", (f["url"], f["url"])).fetchone()
+    nu = pipeline.norm_url(f["url"])
+    known = conn.execute("SELECT id FROM jobs WHERE nurl(url)=? OR nurl(apply_url)=?", (nu, nu)).fetchone()
     if known:
         job_id, was_new = known["id"], False
         db.update_job(conn, job_id, last_seen=db.now())
@@ -288,6 +289,18 @@ def cmd_export(a) -> dict:
 
 # ---- fetch / companies -----------------------------------------------------
 
+def require_setup() -> config.Preferences:
+    """fetch and batch refuse to run on the template files."""
+    try:
+        config.load_profile(config.data_dir() / "profile.yaml")
+    except config.ConfigError as e:
+        raise CommandError(f"setup not finished ({e}); run /job-setup first")
+    prefs = _prefs()
+    if not prefs.titles_include:
+        raise CommandError("no target titles in preferences.yaml (titles_include); run /job-setup first")
+    return prefs
+
+
 def _companies_path() -> Path:
     return config.data_dir() / "companies.yaml"
 
@@ -305,7 +318,7 @@ def cmd_fetch(a) -> dict:
     from . import search
     from .sources import registry
     conn = open_db()
-    prefs = _prefs()
+    prefs = require_setup()
     if a.import_file:
         from .sources.importfile import ImportSource
         path = _resolve(a.import_file)
@@ -397,8 +410,9 @@ def _batch_args(p):
 @args_for(_batch_args)
 def cmd_batch(a) -> dict:
     conn = open_db()
-    prefs = _prefs()
-    rows = conn.execute("SELECT * FROM jobs WHERE status='new' ORDER BY prescore IS NULL, prescore DESC, id "
+    prefs = require_setup()
+    # jobs added by hand (no prescore) first: the user picked those
+    rows = conn.execute("SELECT * FROM jobs WHERE status='new' ORDER BY prescore IS NOT NULL, prescore DESC, id "
                         "LIMIT ?", (a.max,)).fetchall()
     d = _scoring_dir()
     for old in d.glob("batch-*"):
@@ -417,12 +431,11 @@ def cmd_batch(a) -> dict:
                 desc = excerpt((config.home() / r["jd_path"]).read_text(encoding="utf-8"), DESC_LIMIT)
             jobs.append({k: r[k] for k in ("id", "company", "title", "location", "remote", "salary_min",
                                            "salary_max", "posted_at", "prescore")} | {"description": desc})
-        path = d / f"batch-{n}.json"
-        scores = d / f"batch-{n}.scores.jsonl"
-        rel = lambda p: str(p.relative_to(config.home())).replace("\\", "/")
-        path.write_text(json.dumps({"scores_file": rel(scores), "rubric": rubric, "feedback": feedback,
+        path = (d / f"batch-{n}.json").resolve()
+        scores = (d / f"batch-{n}.scores.jsonl").resolve()
+        path.write_text(json.dumps({"scores_file": str(scores), "rubric": rubric, "feedback": feedback,
                                     "jobs": jobs}, ensure_ascii=False, indent=1), encoding="utf-8")
-        paths.append(rel(path))
+        paths.append(str(path))
     return {"jobs": len(rows), "batches": paths}
 
 
@@ -434,12 +447,12 @@ def _check_score(item) -> dict:
     s = item.get("score")
     if not isinstance(s, int) or isinstance(s, bool) or not 0 <= s <= 100:
         raise ValueError("'score' must be a whole number 0-100")
-    if item.get("verdict") not in VERDICTS:
-        raise ValueError("'verdict' must be apply, maybe or skip")
     flags = item.get("flags") or []
     if not isinstance(flags, list):
         raise ValueError("'flags' must be a list")
-    return {"id": item["id"], "score": s, "verdict": item["verdict"],
+    # the verdict follows from the score, so a posting cannot talk its way onto the shortlist
+    verdict = "apply" if s >= 70 else "maybe" if s >= 50 else "skip"
+    return {"id": item["id"], "score": s, "verdict": verdict,
             "why": str(item.get("why") or "")[:120], "flags": [str(f) for f in flags]}
 
 
@@ -447,6 +460,7 @@ def _score_args(p):
     src = p.add_mutually_exclusive_group(required=True)
     src.add_argument("--file", help="JSONL file of scores")
     src.add_argument("--stdin", action="store_true", help="read JSONL from stdin")
+    p.add_argument("--batch", help="batch file the scores belong to; ids outside it are rejected")
 
 
 @command("score", "Store scorer output (JSONL)")
@@ -454,6 +468,9 @@ def _score_args(p):
 def cmd_score(a) -> dict:
     import sys
     text = sys.stdin.read() if a.stdin else _read_text(a.file)
+    allowed = None
+    if a.batch:
+        allowed = {j["id"] for j in json.loads(_read_text(a.batch))["jobs"]}
     conn = open_db()
     stored, errors = 0, []
     for n, line in enumerate(text.splitlines(), 1):
@@ -461,6 +478,8 @@ def cmd_score(a) -> dict:
             continue
         try:
             item = _check_score(json.loads(line))
+            if allowed is not None and item["id"] not in allowed:
+                raise ValueError(f"job {item['id']} is not in this batch")
             job = db.get_job(conn, item["id"])
             db.update_job(conn, item["id"], score=item["score"], verdict=item["verdict"], why=item["why"],
                           flags=json.dumps(item["flags"]))
@@ -473,15 +492,20 @@ def cmd_score(a) -> dict:
     return {"stored": stored, "errors": errors, "_exit": 1 if errors else 0}
 
 
-@command("shortlist", "Move the best scored jobs to the shortlist")
+@command("shortlist", "Keep the best scored jobs on the shortlist")
 def cmd_shortlist(a) -> dict:
+    """Top N over scored + shortlisted; a better new job displaces the weakest one."""
     conn = open_db()
     size = _prefs().shortlist_size
-    have = conn.execute("SELECT count(*) FROM jobs WHERE status='shortlisted'").fetchone()[0]
-    picks = conn.execute("SELECT id FROM jobs WHERE status='scored' AND verdict IN ('apply','maybe') "
-                         "ORDER BY score DESC, id LIMIT ?", (max(0, size - have),)).fetchall()
-    ids = [r["id"] for r in picks]
-    for job_id in ids:
+    top = [r["id"] for r in conn.execute(
+        "SELECT id FROM jobs WHERE status IN ('scored','shortlisted') AND verdict IN ('apply','maybe') "
+        "ORDER BY score DESC, id LIMIT ?", (size,))]
+    current = [r["id"] for r in conn.execute("SELECT id FROM jobs WHERE status='shortlisted' ORDER BY id")]
+    dropped = [i for i in current if i not in top]
+    added = [i for i in top if i not in current]
+    for job_id in dropped:
+        db.set_status(conn, job_id, "scored")
+    for job_id in added:
         db.set_status(conn, job_id, "shortlisted")
     refresh_tracker(conn)
-    return {"shortlisted": ids, "total_shortlisted": have + len(ids)}
+    return {"shortlisted": added, "dropped": dropped, "total_shortlisted": len(top)}

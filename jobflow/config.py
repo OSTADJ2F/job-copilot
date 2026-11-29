@@ -74,11 +74,12 @@ class Preferences:
     remote: Any = True
     min_salary: int | None = None
     max_age_days: int = 14
+    keywords: list = field(default_factory=list)
     must_have: list = field(default_factory=list)
     nice_to_have: list = field(default_factory=list)
     dealbreakers: list = field(default_factory=list)
     company_blocklist: list = field(default_factory=list)
-    prescore_threshold: int = 40
+    prescore_threshold: int = 45
     shortlist_size: int = 15
     sources: dict = field(default_factory=dict)
     follow_up_days: int = 7

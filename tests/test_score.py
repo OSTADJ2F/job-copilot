@@ -13,6 +13,8 @@ from jobflow.sources.base import RawJob
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBFLOW_HOME", str(tmp_path))
     main(["init"])
+    from tests.test_review2 import _setup
+    _setup(tmp_path)
     return tmp_path
 
 
@@ -74,7 +76,7 @@ def test_shortlist_takes_top_n_non_skip(home, capsys, tmp_path):
     data["shortlist_size"] = 2
     prefs.write_text(yaml.safe_dump(data), encoding="utf-8")
     add_jobs(capsys, 4)
-    run(capsys, "score", "--file", scores_file(tmp_path, [row(1, 60), row(2, 95, "skip"), row(3, 90),
+    run(capsys, "score", "--file", scores_file(tmp_path, [row(1, 60), row(2, 30), row(3, 90),
                                                          row(4, 70, "maybe")]))
     code, out = run(capsys, "shortlist")
     assert code == 0 and out["shortlisted"] == [3, 4]

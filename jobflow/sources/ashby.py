@@ -9,19 +9,19 @@ class AshbySource(JsonSource):
         self.name = f"ashby:{slug}"
         self.url = f"https://api.ashbyhq.com/posting-api/job-board/{slug}?includeCompensation=true"
 
-    def parse(self, data) -> list[RawJob]:
-        out = []
-        for j in data.get("jobs", []):
-            if j.get("isListed") is False:
-                continue
-            desc = j.get("descriptionPlain") or html_to_text(j.get("descriptionHtml"))
-            comp = j.get("compensation") or {}
-            lo, hi = parse_salary(comp.get("scrapeableCompensationSalarySummary")
-                                  or comp.get("compensationTierSummary"))
-            out.append(RawJob(
-                source=self.name, ats="ashby", ats_job_id=j["id"], company=self.company,
-                title=j["title"].strip(), url=j["jobUrl"], apply_url=j.get("applyUrl") or j["jobUrl"],
-                location=j.get("location"),
-                remote=remote_kind(j.get("workplaceType")) or remote_kind(j.get("isRemote") or None),
-                salary_min=lo, salary_max=hi, posted_at=iso_date(j.get("publishedAt")), description=desc))
-        return out
+    def items(self, data) -> list:
+        return data.get("jobs", [])
+
+    def one(self, j) -> RawJob | None:
+        if j.get("isListed") is False:
+            return None
+        desc = j.get("descriptionPlain") or html_to_text(j.get("descriptionHtml"))
+        comp = j.get("compensation") or {}
+        lo, hi = parse_salary(comp.get("scrapeableCompensationSalarySummary")
+                              or comp.get("compensationTierSummary"))
+        return RawJob(
+            source=self.name, ats="ashby", ats_job_id=j["id"], company=self.company,
+            title=j["title"].strip(), url=j["jobUrl"], apply_url=j.get("applyUrl") or j["jobUrl"],
+            location=j.get("location"),
+            remote=remote_kind(j.get("workplaceType")) or remote_kind(j.get("isRemote") or None),
+            salary_min=lo, salary_max=hi, posted_at=iso_date(j.get("publishedAt")), description=desc)
