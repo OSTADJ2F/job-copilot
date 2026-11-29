@@ -81,6 +81,8 @@ def connect(path: Path) -> sqlite3.Connection:
     conn = sqlite3.connect(path, isolation_level=None)  # autocommit; each write is its own unit
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys=ON")
+    # SQLite's lower() only folds ASCII; this folds É, Ø, ß ... for company lookups
+    conn.create_function("fold", 1, lambda s: s.casefold() if isinstance(s, str) else s, deterministic=True)
     conn.executescript(SCHEMA)
     return conn
 
@@ -161,8 +163,8 @@ def list_jobs(conn: sqlite3.Connection, status: str | None = None, limit: int = 
         conds.append("status=?")
         params.append(status)
     if company:
-        conds.append("lower(company) LIKE ?")
-        params.append(f"%{company.lower()}%")
+        conds.append("instr(fold(company), ?) > 0")
+        params.append(company.casefold())
     where = ("WHERE " + " AND ".join(conds)) if conds else ""
     return conn.execute(
         f"SELECT * FROM jobs {where} ORDER BY score IS NULL, score DESC, prescore DESC, first_seen DESC "

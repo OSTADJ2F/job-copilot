@@ -22,6 +22,7 @@ def export_csv(conn: sqlite3.Connection, path: Path) -> int:
             w.writerow(["" if r[c] is None else r[c] for c in COLUMNS])
     try:
         tmp.replace(path)
-    except PermissionError:   # open in Excel: keep the old file, leave the new one beside it
+    except PermissionError:   # open in Excel: keep the old file, drop the new one
+        tmp.unlink(missing_ok=True)
         return -1
     return len(rows)

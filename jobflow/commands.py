@@ -1,6 +1,7 @@
 """Tracker commands: add, list, show, set-status, note, stats, due, export."""
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -34,8 +35,19 @@ def _prefs() -> config.Preferences:
     return config.load_preferences(p) if p.exists() else config.Preferences()
 
 
+def tracker_path() -> Path:
+    return config.data_dir() / "tracker.csv"
+
+
 def refresh_tracker(conn) -> int:
-    return export.export_csv(conn, config.home() / "tracker.csv")
+    return export.export_csv(conn, tracker_path())
+
+
+def _read_text(path: str) -> str:
+    try:
+        return Path(path).read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeDecodeError) as e:
+        raise CommandError(f"could not read {path}: {e}")
 
 
 def _row(r) -> dict:
@@ -56,25 +68,53 @@ def save_description(conn, job_id: int, text: str) -> str:
 # ---- add -------------------------------------------------------------------
 
 def _add_args(p):
-    p.add_argument("url")
+    p.add_argument("url", nargs="?")
     p.add_argument("--title")
     p.add_argument("--company")
     p.add_argument("--location")
     p.add_argument("--jd-file", help="text file with the posting description")
+    p.add_argument("--from-json", help='JSON file {"url","title","company","location","description"}; '
+                                       "use this for text taken from web pages (no shell quoting)")
+
+
+def _add_fields(a) -> tuple[dict, str | None]:
+    f = {"url": a.url, "title": a.title, "company": a.company, "location": a.location}
+    desc = None
+    if a.from_json:
+        try:
+            data = json.loads(_read_text(a.from_json))
+        except json.JSONDecodeError as e:
+            raise CommandError(f"{a.from_json} is not valid JSON: {e}")
+        if not isinstance(data, dict):
+            raise CommandError(f"{a.from_json} must hold one JSON object")
+        f.update({k: str(data[k]).strip() for k in f if data.get(k)})
+        desc = data.get("description") or None
+    if a.jd_file:
+        desc = _read_text(a.jd_file)
+    if not f["url"]:
+        raise CommandError("give the posting URL")
+    return f, desc
 
 
 @command("add", "Add one posting by URL")
 @args_for(_add_args)
 def cmd_add(a) -> dict:
-    if not (a.title and a.company):
-        raise CommandError("could not read this URL's job board; pass --title and --company "
-                           "(and --jd-file with the posting text if you have it)")
+    f, desc = _add_fields(a)          # read every input before touching the database
     conn = open_db()
-    job = db.Job(dedupe_key=pipeline.dedupe_key(a.company, a.title, a.location), source="manual",
-                 company=a.company, title=a.title, location=a.location, url=a.url, apply_url=a.url)
-    job_id, was_new = db.upsert_job(conn, job)
-    if was_new and a.jd_file:
-        save_description(conn, job_id, Path(a.jd_file).read_text(encoding="utf-8"))
+    known = conn.execute("SELECT id FROM jobs WHERE url=? OR apply_url=?", (f["url"], f["url"])).fetchone()
+    if known:
+        job_id, was_new = known["id"], False
+        db.update_job(conn, job_id, last_seen=db.now())
+    else:
+        if not (f["title"] and f["company"]):
+            raise CommandError("could not read this URL's job board; pass --title and --company "
+                               "(and --jd-file with the posting text if you have it)")
+        job = db.Job(dedupe_key=pipeline.dedupe_key(f["company"], f["title"], f["location"]),
+                     source="manual", company=f["company"], title=f["title"], location=f["location"],
+                     url=f["url"], apply_url=f["url"])
+        job_id, was_new = db.upsert_job(conn, job)
+    if desc and (was_new or not db.get_job(conn, job_id)["jd_path"]):
+        save_description(conn, job_id, desc)
     refresh_tracker(conn)
     return {"id": job_id, "new": was_new, "status": db.get_job(conn, job_id)["status"]}
 
@@ -199,4 +239,4 @@ def cmd_export(a) -> dict:
     n = refresh_tracker(open_db())
     if n < 0:
         raise CommandError("tracker.csv is open in another program; close it and run export again")
-    return {"path": str(config.home() / "tracker.csv"), "rows": n}
+    return {"path": str(tracker_path()), "rows": n}

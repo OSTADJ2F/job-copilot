@@ -21,7 +21,8 @@ def run(capsys, *argv):
     return code, json.loads(out[-1])
 
 
-def add(capsys, title="Senior Engineer", company="Acme", location="Remote", url="https://example.test/1"):
+def add(capsys, title="Senior Engineer", company="Acme", location="Remote", url=None):
+    url = url or f"https://example.test/{company}/{title}".replace(" ", "-")
     return run(capsys, "add", url, "--title", title, "--company", company, "--location", location)
 
 
@@ -101,7 +102,7 @@ def test_export_writes_one_row_per_job(home, capsys):
     add(capsys, title="Data Engineer")
     run(capsys, "set-status", "1", "applied")
     code, out = run(capsys, "export")
-    rows = list(csv.DictReader(open(home / "tracker.csv", encoding="utf-8")))
+    rows = list(csv.DictReader(open(home / "data" / "tracker.csv", encoding="utf-8")))
     assert code == 0 and out["rows"] == 2
     assert {r["title"]: r["status"] for r in rows} == {"Senior Engineer": "applied", "Data Engineer": "new"}
     assert rows[0]["applied_at"] or rows[1]["applied_at"]
@@ -110,7 +111,7 @@ def test_export_writes_one_row_per_job(home, capsys):
 def test_tracker_csv_refreshes_after_status_change(home, capsys):
     add(capsys)
     run(capsys, "set-status", "1", "applied")
-    rows = list(csv.DictReader(open(home / "tracker.csv", encoding="utf-8")))
+    rows = list(csv.DictReader(open(home / "data" / "tracker.csv", encoding="utf-8")))
     assert rows[0]["status"] == "applied"
 
 
@@ -176,3 +177,73 @@ def test_check_ok_after_profile_filled(home, capsys):
     code, out = run(capsys, "check")
     assert code == 0 and out["ok"] is True
     assert out["resume_found"] is False
+
+
+# ---- final review fixes ----------------------------------------------------
+
+def test_add_same_url_with_different_title_is_not_new(home, capsys):
+    run(capsys, "add", "https://x.test/1", "--title", "Engineer", "--company", "Acme", "--location", "Remote")
+    code, out = run(capsys, "add", "https://x.test/1", "--title", "Software Engineer III",
+                    "--company", "Acme", "--location", "Remote (US)")
+    assert code == 0 and out == {"id": 1, "new": False, "status": "new"}
+
+
+def test_add_known_url_needs_no_title(home, capsys):
+    add(capsys, url="https://x.test/2")
+    code, out = run(capsys, "add", "https://x.test/2")
+    assert code == 0 and out["id"] == 1 and out["new"] is False
+
+
+def test_add_with_missing_jd_file_errors_and_adds_nothing(home, capsys):
+    code, out = run(capsys, "add", "https://x.test/3", "--title", "Engineer", "--company", "Acme",
+                    "--jd-file", "nope.txt")
+    assert code == 1 and "nope.txt" in out["error"]
+    _, listed = run(capsys, "list")
+    assert listed["jobs"] == []
+
+
+def test_add_attaches_description_to_existing_job_without_one(home, capsys, tmp_path):
+    add(capsys, url="https://x.test/4")
+    jd = tmp_path / "jd.txt"
+    jd.write_text("Late text.", encoding="utf-8")
+    run(capsys, "add", "https://x.test/4", "--jd-file", str(jd))
+    _, shown = run(capsys, "show", "1")
+    assert shown["description"] == "Late text."
+
+
+def test_add_from_json_file(home, capsys, tmp_path):
+    src = tmp_path / "in.json"
+    src.write_text(json.dumps({"url": "https://x.test/5", "title": "Eng $(whoami) \"q\"",
+                               "company": "Acme", "location": "Berlin",
+                               "description": "Full posting."}), encoding="utf-8")
+    code, out = run(capsys, "add", "--from-json", str(src))
+    assert code == 0 and out["new"] is True
+    _, shown = run(capsys, "show", str(out["id"]))
+    assert shown["job"]["title"] == "Eng $(whoami) \"q\""
+    assert shown["description"] == "Full posting."
+
+
+def test_tracker_csv_lives_in_data(home, capsys):
+    add(capsys)
+    _, out = run(capsys, "export")
+    assert out["path"].endswith(str(home / "data" / "tracker.csv")[-30:])
+    assert not (home / "tracker.csv").exists()
+
+
+def test_list_company_filter_folds_non_ascii_case(home, capsys):
+    add(capsys, company="Émile Co")
+    for q in ("Émile", "émile", "ÉMILE"):
+        _, out = run(capsys, "list", "--company", q)
+        assert [j["company"] for j in out["jobs"]] == ["Émile Co"], q
+
+
+def test_dedupe_keeps_cpp_and_csharp_apart():
+    assert pipeline.dedupe_key("Acme", "C++ Developer", "Berlin") != \
+        pipeline.dedupe_key("Acme", "C# Developer", "Berlin")
+
+
+def test_dedupe_keeps_remote_regions_apart():
+    assert pipeline.dedupe_key("Acme", "Engineer", "Remote - US") != \
+        pipeline.dedupe_key("Acme", "Engineer", "Remote - EU")
+    assert pipeline.dedupe_key("Acme", "Engineer", "Remote (US)") == \
+        pipeline.dedupe_key("Acme", "Engineer", "US - Remote")

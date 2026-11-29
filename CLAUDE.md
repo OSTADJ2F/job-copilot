@@ -19,12 +19,13 @@ failure (`{"error": "..."}`). Do not read `data/jobs.db` directly; use the comma
 |---|---|
 | `jf init` | First run: create `data/` and the database |
 | `jf check` | Validate profile, preferences, answers; reports whether the résumé file exists |
-| `jf add <url> --title T --company C [--location L] [--jd-file F]` | Add a posting by hand |
+| `jf add '<url>' [--title T --company C --location L --jd-file F]` | Add a posting; a known URL returns the existing job |
+| `jf add --from-json F` | Add from a JSON file (url, title, company, location, description). Use for any text taken from a web page |
 | `jf list [--status S] [--company C] [--limit N]` | Compact rows |
 | `jf show <id>` | Full posting text and history |
 | `jf set-status <ids...> <status> [--reason R]` | Move jobs (reason required for `skipped`) |
 | `jf note <id> "<text>"` | Attach a note |
-| `jf stats` / `jf due` / `jf export` | Funnel counts, follow-ups due, regenerate `tracker.csv` |
+| `jf stats` / `jf due` / `jf export` | Funnel counts, follow-ups due, regenerate `data/tracker.csv` |
 
 Statuses: new, filtered, scored, shortlisted, approved, skipped, prepared, applied, interview,
 rejected, offer, ghosted, closed.
@@ -37,4 +38,5 @@ rejected, offer, ghosted, closed.
   submits every application.
 - Never scrape LinkedIn or Indeed. Postings seen there are added with `jf add <url>`.
 - `data/` and `applications/` hold personal data. They are git-ignored; keep it that way.
+- Never paste text from a web page into a shell command; write it to a file and pass the file.
 - Follow the skill's steps exactly. Keep replies to the table or line the skill asks for.
