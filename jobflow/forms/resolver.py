@@ -22,7 +22,8 @@ EEO = re.compile(r"gender|\brace\b|ethnic|veteran|disabilit|hispanic|latin[oax]|
 OPEN_QUESTION = re.compile(r"\b(why|describe|tell us|explain|elaborate|share|anything else|additional information|"
                            r"cover letter|motivat|proud|excit|interest(s|ed)? you|what (have|has|would|do|does|is|are|"
                            r"was|were|excites|interests|drew)|how (would|do|did|have|will))\b", re.I)
-DECLINE = re.compile(r"decline|don.?t wish|do not wish|prefer not|not to (say|answer|disclose)|rather not", re.I)
+DECLINE = re.compile(r"decline|don.?t (wish|want)|do not (wish|want)|prefer not|not to (say|answer|disclose)|"
+                     r"rather not", re.I)
 US_STATES = set("AL AK AZ AR CA CO CT DE FL GA HI ID IL IN IA KS KY LA ME MD MA MI MN MS MO MT NE NV NH NJ NM NY "
                 "NC ND OH OK OR PA RI SC SD TN TX UT VT VA WA WV WI WY DC".split())
 COUNTRY_NAMES = {"US": "United States", "USA": "United States", "UK": "United Kingdom", "GB": "United Kingdom",

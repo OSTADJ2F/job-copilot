@@ -206,3 +206,17 @@ def test_checkboxes_with_own_names_group_by_question(browser):
     page.close()
     assert len(fields) == 1
     assert fields[0].label == "What is your location preference?" and fields[0].options == ["NYC", "SF", "Remote - US"]
+
+
+def test_greenhouse_multi_select_selector_and_type():
+    data = {"questions": [{"label": "Countries you would work in", "required": True, "fields": [
+        {"name": "question_48620090[]", "type": "multi_value_multi_select",
+         "values": [{"label": "US", "value": 1}, {"label": "Canada", "value": 2}]}]}]}
+    f = greenhouse.fields_from_api(data)[0]
+    assert f.type == "combobox" and f.selector == '[id="question_48620090"]'
+
+
+@pytest.mark.parametrize("opt", ["I do not want to answer", "I don't want to answer", "Decline to self-identify"])
+def test_eeo_decline_variants(opt):
+    q = F("Disability status", "select", ["Yes, I have a disability", "No", opt])
+    assert resolve([q]).resolved["Disability status"].value == opt

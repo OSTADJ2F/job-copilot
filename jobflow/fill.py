@@ -44,9 +44,13 @@ def _mark(loc, color: str) -> None:
 
 def _locate(page, f: dict):
     if f.get("selector"):
-        loc = page.locator(f["selector"])
-        if loc.count():
-            return loc
+        try:
+            loc = page.locator(f["selector"])
+            # a valid selector that matches nothing means the field is not on this page; guessing by
+            # label could type into an unrelated box (a newsletter "Email"), so stop here
+            return loc if loc.count() else None
+        except Exception:
+            pass   # selector the page rejects: find the field by its label instead
     if f.get("label"):
         loc = page.get_by_label(f["label"], exact=False)
         if loc.count():
@@ -96,6 +100,10 @@ def _set(page, loc, f: dict) -> None:
     first = loc.first
     if t in ("text", "textarea"):
         first.fill(str(v))
+        first.evaluate("e => e.blur()")
+        page.wait_for_timeout(150)
+        if first.input_value().strip() != str(v).strip():
+            raise ValueError("the page did not keep the value")
     elif t in ("select", "multiselect"):
         first.select_option(label=v if isinstance(v, list) else str(v))
     elif t == "combobox":
@@ -210,6 +218,17 @@ def _bank_drafts(packet: dict, company: str) -> None:
     config.save_answers(path, bank)
 
 
+def apply_url_for(job) -> str:
+    """Greenhouse jobs often link to the company's own careers site, which wraps the form in a frame;
+    Greenhouse's hosted form page always has the form itself."""
+    if job["ats"] == "greenhouse" and job["ats_job_id"]:
+        from .sources import registry
+        slug = (job["source"] or "").partition(":")[2] or (registry.detect_ats(job["url"]) or ("", ""))[1]
+        if slug:
+            return f"https://job-boards.greenhouse.io/embed/job_app?for={slug}&token={job['ats_job_id']}"
+    return job["apply_url"] or job["url"]
+
+
 def run_fill(conn, job_id: int, new_page, on_ready=None, timeout_s: float = 900) -> FillResult:
     """`new_page()` returns a fresh Playwright page. `on_ready(page)` runs after filling (tests use it
     to play the user's part); in real use the user reviews and submits in the visible browser."""
@@ -221,7 +240,7 @@ def run_fill(conn, job_id: int, new_page, on_ready=None, timeout_s: float = 900)
     if not (d / "packet.json").exists():
         return FillResult("error", message=f"no packet for #{job_id}; run /job-prepare first")
     packet = json.loads((d / "packet.json").read_text(encoding="utf-8"))
-    url = job["apply_url"] or packet["apply_url"]
+    url = apply_url_for(job) or packet["apply_url"]
     page = new_page()
     resp = page.goto(url, wait_until="domcontentloaded", timeout=60000)
     try:

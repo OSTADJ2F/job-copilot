@@ -232,3 +232,48 @@ def test_search_combobox_types_then_picks(context):
                       "value": "Chicago, IL, USA", "kind": "factual", "review": False}]}
     assert fill.fill_packet(page, pk) == []
     assert page.input_value("#loc") == "Chicago, IL, USA"
+
+
+def test_bad_selector_falls_back_to_label(context):
+    from jobflow import fill
+    context.route("https://sel.test/", lambda r: r.fulfill(status=200, content_type="text/html",
+                                                           body='<label for="n">Nickname</label><input id="n">'))
+    page = context.new_page()
+    page.goto("https://sel.test/")
+    pk = {"fields": [{"key": "n", "label": "Nickname", "type": "text", "options": [], "selector": "#bad[]",
+                      "value": "Sam", "kind": "factual", "review": False}]}
+    assert fill.fill_packet(page, pk) == []
+    assert page.input_value("#n") == "Sam"
+
+
+def test_greenhouse_jobs_open_greenhouse_hosted_form():
+    from jobflow import fill
+    job = {"ats": "greenhouse", "ats_job_id": "7532733", "source": "greenhouse:stripe",
+           "url": "https://stripe.com/jobs/listing/x/7532733", "apply_url": "https://stripe.com/jobs/listing/x/7532733"}
+    assert fill.apply_url_for(job) == "https://job-boards.greenhouse.io/embed/job_app?for=stripe&token=7532733"
+    other = {"ats": "lever", "ats_job_id": "a", "source": "lever:x", "url": "https://jobs.lever.co/x/a",
+             "apply_url": "https://jobs.lever.co/x/a/apply"}
+    assert fill.apply_url_for(other) == "https://jobs.lever.co/x/a/apply"
+
+
+def test_missing_selector_target_does_not_fill_a_lookalike_field(context):
+    from jobflow import fill
+    context.route("https://look.test/", lambda r: r.fulfill(status=200, content_type="text/html",
+                                                            body='<label for="nl">Email</label><input id="nl">'))
+    page = context.new_page()
+    page.goto("https://look.test/")
+    pk = {"fields": [{"key": "email", "label": "Email", "type": "text", "options": [], "selector": "#email",
+                      "value": "sam@example.test", "kind": "factual", "review": False}]}
+    assert fill.fill_packet(page, pk) == ["Email"]
+    assert page.input_value("#nl") == ""
+
+
+def test_value_cleared_by_page_counts_as_unfilled(context):
+    from jobflow import fill
+    html = '<label for="loc">Current location</label><input id="loc" onblur="this.value=\'\'">'
+    context.route("https://clear.test/", lambda r: r.fulfill(status=200, content_type="text/html", body=html))
+    page = context.new_page()
+    page.goto("https://clear.test/")
+    pk = {"fields": [{"key": "loc", "label": "Current location", "type": "text", "options": [], "selector": "#loc",
+                      "value": "Chicago", "kind": "factual", "review": False}]}
+    assert fill.fill_packet(page, pk) == ["Current location"]

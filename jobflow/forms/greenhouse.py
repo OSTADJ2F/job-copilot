@@ -6,7 +6,7 @@ import httpx
 from .schema import Field
 
 _TYPES = {"input_text": "text", "textarea": "textarea", "input_file": "file",
-          "multi_value_single_select": "combobox", "multi_value_multi_select": "multiselect",
+          "multi_value_single_select": "combobox", "multi_value_multi_select": "combobox",
           "input_hidden": None}
 # Greenhouse offers "paste your résumé" next to the upload; the upload is enough
 _SKIP = {"resume_text", "cover_letter_text"}
@@ -29,7 +29,9 @@ def fields_from_api(data: dict) -> list[Field]:
             out.append(Field(key=f["name"], label=(q.get("label") or "").strip(), type=t,
                              required=bool(q.get("required")),
                              options=[v.get("label", "") for v in f.get("values") or []],
-                             selector=f"#{f['name']}"))
+                             # multi-selects are named "question_1[]" but the input's id has no brackets
+                             selector=f'[id="{f["name"].removesuffix("[]")}"]' if f["name"].endswith("[]")
+                             else f"#{f['name']}"))
     return out
 
 
