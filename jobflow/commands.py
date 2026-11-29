@@ -197,8 +197,9 @@ def cmd_check(a) -> dict:
     prefs = config.load_preferences(d / "preferences.yaml")
     answers = config.load_answers(d / "answers.yaml")
     resume = prof.get("resumes.default")
+    missing = [p for p, rel in (prof.get("resumes.variants") or {}).items() if not (d / rel).exists()]
     return {"ok": True, "answers": len(answers), "titles": len(prefs.titles_include),
-            "resume_found": bool(resume) and (d / resume).exists()}
+            "resume_found": bool(resume) and (d / resume).exists(), "variants_missing": missing}
 
 
 def _id_arg(p):
@@ -271,7 +272,7 @@ def cmd_note(a) -> dict:
 def cmd_stats(a) -> dict:
     conn = open_db()
     by = {r[0]: r[1] for r in conn.execute("SELECT status, count(*) FROM jobs GROUP BY status ORDER BY status")}
-    applied = conn.execute("SELECT count(*) FROM applications").fetchone()[0]
+    applied = conn.execute("SELECT count(*) FROM applications WHERE applied_at IS NOT NULL").fetchone()[0]
     replied = conn.execute("SELECT count(*) FROM applications WHERE outcome IN "
                            "('interview','offer','rejected')").fetchone()[0]
     return {"total": sum(by.values()), "by_status": by, "applied": applied,
@@ -279,9 +280,19 @@ def cmd_stats(a) -> dict:
             "by_verdict": calibration(conn), "skip_reasons": skip_reasons(conn)}
 
 
+def _due_args(p):
+    p.add_argument("--all", action="store_true", help="every open application, due or not")
+
+
 @command("due", "Applications due a follow-up")
+@args_for(_due_args)
 def cmd_due(a) -> dict:
     conn = open_db()
+    if a.all:
+        return {"due": [dict(r) for r in conn.execute(
+            "SELECT j.id, j.company, j.title, j.status, j.url, a.applied_at, a.follow_up_on FROM applications a "
+            "JOIN jobs j ON j.id = a.job_id WHERE a.applied_at IS NOT NULL "
+            "AND j.status IN ('applied','interview','ghosted') ORDER BY a.applied_at")]}
     today = db.now()[:10]
     rows = conn.execute(
         "SELECT j.id, j.company, j.title, a.applied_at, a.follow_up_on FROM applications a "

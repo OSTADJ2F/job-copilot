@@ -40,3 +40,6 @@ eeo:
   disability: decline
 resumes:
   default: resumes/resume.pdf
+  # variants: one résumé per role family; the first title pattern that matches a job wins
+  # variants:
+  #   "data (engineer|scientist)": resumes/resume-data.pdf

@@ -63,6 +63,17 @@ def load_profile(path: Path) -> Profile:
         val = prof.get(key)
         if val is None or (isinstance(val, str) and not val.strip()):
             raise ConfigError(f"profile.yaml: required key '{key}' is missing or empty")
+    variants = prof.get("resumes.variants")
+    if variants is not None:
+        if not isinstance(variants, dict):
+            raise ConfigError("profile.yaml: resumes.variants must map a title pattern to a file")
+        for pattern, rel in variants.items():
+            try:
+                re.compile(str(pattern))
+            except re.error as e:
+                raise ConfigError(f"profile.yaml: resumes.variants pattern '{pattern}' is not valid ({e})")
+            if not isinstance(rel, str) or not rel.strip():
+                raise ConfigError(f"profile.yaml: resumes.variants '{pattern}' needs a file path")
     return prof
 
 

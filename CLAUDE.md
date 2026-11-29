@@ -37,7 +37,7 @@ failure (`{"error": "..."}`). Do not read `data/jobs.db` directly; use the comma
 | `jf stats` / `jf due [--all]` / `jf export` | Funnel counts and scorer calibration, follow-ups due (`--all`: every open application), regenerate `data/tracker.csv` |
 | `jf dashboard` | Regenerate `data/dashboard.html` (also rewritten after every change) |
 
-Skills, in order of use: /job-setup (once), /job-search, /job-review, /job-prepare, /job-apply, /job-status; /job-add for postings found elsewhere.
+Skills, in order of use: /job-setup (once), /job-schedule (once), /job-search, /job-review, /job-prepare, /job-apply, /job-status, /job-replies; /job-add for postings found elsewhere.
 
 Statuses: new, filtered, scored, shortlisted, approved, skipped, prepared, applied, interview,
 rejected, offer, ghosted, closed.

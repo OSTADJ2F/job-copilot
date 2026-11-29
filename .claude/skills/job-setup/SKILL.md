@@ -38,6 +38,11 @@ description: One-time setup of the job search tool - builds the user's profile, 
    `'Moody'\''s'`); if it errors, skip that company. Report how many
    were added.
 9. Run `jf check --json`. If it returns an error, fix the named key and run it again.
-10. Reply with one line: "Setup done: <name>, <N> target titles, <N> saved answers, <N> companies, résumé found: yes/no. Run /job-search next."
+10. Reply with one line: "Setup done: <name>, <N> target titles, <N> saved answers, <N> companies, résumé found: yes/no. Run /job-search next, or /job-schedule to run it every morning."
+
+If the user has more than one résumé (e.g. one for data roles, one for backend roles), copy each to
+`data/resumes/` and add it under `resumes.variants` in `data/profile.yaml`: a lowercase title pattern
+(like `titles_include`) mapped to the file path relative to `data/`. The first matching pattern wins;
+other jobs use `default`. `jf check` lists variant files it cannot find in `variants_missing`.
 
 Never write passwords, government ID numbers, or bank details into any file.

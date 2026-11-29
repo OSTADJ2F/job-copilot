@@ -75,7 +75,7 @@ def render(conn: sqlite3.Connection, today: str) -> str:
     from .commands import calibration, skip_reasons      # avoid import cycle
     by = {r[0]: r[1] for r in conn.execute("SELECT status, count(*) FROM jobs GROUP BY status")}
     total = sum(by.values())
-    applied = conn.execute("SELECT count(*) FROM applications").fetchone()[0]
+    applied = conn.execute("SELECT count(*) FROM applications WHERE applied_at IS NOT NULL").fetchone()[0]
     replied = conn.execute("SELECT count(*) FROM applications WHERE outcome IN "
                            "('interview','offer','rejected')").fetchone()[0]
     due = conn.execute(
@@ -89,7 +89,7 @@ def render(conn: sqlite3.Connection, today: str) -> str:
         f"WHEN 'approved' THEN 3 ELSE 4 END, score IS NULL, score DESC LIMIT 200", OPEN).fetchall()
     recent = conn.execute(
         "SELECT j.id, j.company, j.title, j.url, a.applied_at, a.outcome FROM applications a "
-        "JOIN jobs j ON j.id = a.job_id ORDER BY a.applied_at DESC LIMIT 25").fetchall()
+        "JOIN jobs j ON j.id = a.job_id WHERE a.applied_at IS NOT NULL ORDER BY a.applied_at DESC LIMIT 25").fetchall()
     cal, reasons = calibration(conn), skip_reasons(conn)
 
     tiles = "".join(f'<div class="tile"><div class="v">{esc(v)}</div><div class="k">{esc(k)}</div></div>' for k, v in [

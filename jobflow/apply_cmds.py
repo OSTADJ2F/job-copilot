@@ -5,7 +5,7 @@ import json
 from contextlib import contextmanager
 from pathlib import Path
 
-from . import config, db
+from . import config, db, pipeline
 from .cli import CommandError, args_for, command
 from .commands import _read_text, job_dir, open_db, refresh_tracker
 from .forms import greenhouse, resolver, schema
@@ -45,11 +45,19 @@ def _resume_path(profile: config.Profile) -> Path:
     return (config.data_dir() / (profile.get("resumes.default") or "resumes/resume.pdf")).resolve()
 
 
+def resume_for(profile: config.Profile, title: str) -> tuple[str, Path]:
+    """The résumé for a job: the first `resumes.variants` pattern matching its title, else the default."""
+    for pattern, rel in (profile.get("resumes.variants") or {}).items():
+        if pipeline.title_matches(pattern, title or ""):
+            return pattern, (config.data_dir() / rel).resolve()
+    return "default", _resume_path(profile)
+
+
 def _resolve(job, fields):
     d = config.data_dir()
     profile = config.load_profile(d / "profile.yaml")
     answers = config.load_answers(d / "answers.yaml")
-    resume = _resume_path(profile)
+    _, resume = resume_for(profile, job["title"])
     res = resolver.resolve(fields, profile, answers, job_location=job["location"] or "", company=job["company"],
                            resume_path=str(resume), job_id=job["id"])
     return res, resume
@@ -139,8 +147,10 @@ def cmd_packet(a) -> dict:
     (d / "packet.json").write_text(json.dumps(packet, ensure_ascii=False, indent=1), encoding="utf-8")
     if job["status"] != "prepared":
         db.set_status(conn, a.id, "prepared")
-    conn.execute("INSERT INTO applications(job_id, packet_path) VALUES(?, ?) ON CONFLICT(job_id) "
-                 "DO UPDATE SET packet_path=excluded.packet_path", (a.id, _rel(d / "packet.json")))
+    variant, _ = resume_for(config.load_profile(config.data_dir() / "profile.yaml"), job["title"])
+    conn.execute("INSERT INTO applications(job_id, packet_path, resume_variant) VALUES(?, ?, ?) "
+                 "ON CONFLICT(job_id) DO UPDATE SET packet_path=excluded.packet_path, "
+                 "resume_variant=excluded.resume_variant", (a.id, _rel(d / "packet.json"), variant))
     refresh_tracker(conn)
     return {"packet": _rel(d / "packet.json"), "filled": len(rows) - len(blank), "review": review, "blank": blank}
 

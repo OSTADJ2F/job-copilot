@@ -121,3 +121,84 @@ def test_status_change_refreshes_dashboard(home, conn, capsys):
     conn.commit()
     assert main(["set-status", str(a), "approved", "--json"]) == 0
     assert 'data-stage="approved">1<' in page(home)
+
+
+# ---- Task 19: résumé variants, open applications ------------------------------------------------
+
+def _profile(home, variants=None):
+    d = home / "data"
+    p = yaml.safe_load((d / "profile.yaml").read_text(encoding="utf-8"))
+    p["identity"].update(first_name="Sam", last_name="Rivera", email="sam@example.test")
+    if variants is not None:
+        p["resumes"]["variants"] = variants
+    (d / "profile.yaml").write_text(yaml.safe_dump(p), encoding="utf-8")
+    (d / "resumes" / "resume.pdf").write_bytes(b"%PDF-1.4\n")
+    (d / "resumes" / "data.pdf").write_bytes(b"%PDF-1.4\n")
+
+
+VARIANTS = {"data (engineer|scientist)": "resumes/data.pdf"}
+
+
+def test_resume_variant_chosen_by_title(home):
+    from jobflow import config
+    from jobflow.apply_cmds import resume_for
+    _profile(home, VARIANTS)
+    prof = config.load_profile(home / "data" / "profile.yaml")
+    name, path = resume_for(prof, "Senior Data Engineer")
+    assert name == "data (engineer|scientist)" and path == (home / "data" / "resumes" / "data.pdf").resolve()
+
+
+def test_default_resume_when_no_variant_matches(home):
+    from jobflow import config
+    from jobflow.apply_cmds import resume_for
+    _profile(home, VARIANTS)
+    prof = config.load_profile(home / "data" / "profile.yaml")
+    assert resume_for(prof, "Backend Engineer") == ("default", (home / "data" / "resumes" / "resume.pdf").resolve())
+
+
+def test_packet_records_resume_variant(home, conn, capsys):
+    from jobflow.commands import job_dir
+    _profile(home, VARIANTS)
+    jid = job(conn, 1, "apply", 90, status="approved", company="Acme", title="Data Engineer")
+    d = job_dir(jid, "Acme", "Data Engineer")
+    d.mkdir(parents=True)
+    (d / "form.json").write_text(json.dumps([
+        {"key": "first_name", "label": "First Name", "type": "text", "required": True, "selector": "#first_name"},
+        {"key": "resume", "label": "Resume", "type": "file", "selector": "#resume"}]), encoding="utf-8")
+    code, out = run(capsys, "packet", str(jid))
+    assert code == 0, out
+    assert db.get_application(conn, jid)["resume_variant"] == "data (engineer|scientist)"
+    pk = json.loads((d / "packet.json").read_text(encoding="utf-8"))
+    assert pk["resume_path"].endswith("data.pdf")
+    assert [f["value"] for f in pk["fields"] if f["key"] == "resume"][0].endswith("data.pdf")
+
+
+def test_check_rejects_bad_variant_pattern(home, capsys):
+    _profile(home, {"data (": "resumes/data.pdf"})
+    code, out = run(capsys, "check")
+    assert code != 0 and "variants" in out["error"]
+
+
+def test_due_all_lists_open_applications(conn, capsys):
+    a, b, c, d = (job(conn, i, "apply", 80, status="shortlisted", company=f"Co{i}") for i in (1, 2, 3, 4))
+    for j in (a, b, c, d):
+        db.set_status(conn, j, "applied")
+    db.set_status(conn, b, "interview")
+    db.set_status(conn, c, "rejected")
+    _, out = run(capsys, "due", "--all")
+    got = {r["id"]: r["status"] for r in out["due"]}
+    assert got == {a: "applied", b: "interview", d: "applied"}
+    assert all(r["applied_at"] for r in out["due"])
+
+
+def test_prepared_job_is_not_counted_as_applied(home, conn, capsys):
+    """A packet creates the applications row before the user applies; it is not an application yet."""
+    a = job(conn, 1, "apply", 90, status="approved", company="Acme")
+    conn.execute("INSERT INTO applications(job_id, packet_path) VALUES(?, 'x/packet.json')", (a,))
+    db.set_status(conn, a, "prepared")
+    _, out = run(capsys, "stats")
+    assert out["applied"] == 0
+    run(capsys, "dashboard")
+    recent = page(home)
+    recent = recent[recent.index('id="recent"'):]
+    assert "Acme" not in recent[:recent.index("</section>")]
