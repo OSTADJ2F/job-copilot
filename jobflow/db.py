@@ -154,8 +154,16 @@ def get_application(conn: sqlite3.Connection, job_id: int) -> sqlite3.Row | None
     return conn.execute("SELECT * FROM applications WHERE job_id=?", (job_id,)).fetchone()
 
 
-def list_jobs(conn: sqlite3.Connection, status: str | None = None, limit: int = 50) -> list[sqlite3.Row]:
-    where, params = ("WHERE status=?", [status]) if status else ("", [])
+def list_jobs(conn: sqlite3.Connection, status: str | None = None, limit: int = 50,
+              company: str | None = None) -> list[sqlite3.Row]:
+    conds, params = [], []
+    if status:
+        conds.append("status=?")
+        params.append(status)
+    if company:
+        conds.append("lower(company) LIKE ?")
+        params.append(f"%{company.lower()}%")
+    where = ("WHERE " + " AND ".join(conds)) if conds else ""
     return conn.execute(
         f"SELECT * FROM jobs {where} ORDER BY score IS NULL, score DESC, prescore DESC, first_seen DESC "
         f"LIMIT ?", (*params, limit)).fetchall()

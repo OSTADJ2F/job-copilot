@@ -18,8 +18,9 @@ failure (`{"error": "..."}`). Do not read `data/jobs.db` directly; use the comma
 | Command | Use |
 |---|---|
 | `jf init` | First run: create `data/` and the database |
+| `jf check` | Validate profile, preferences, answers; reports whether the résumé file exists |
 | `jf add <url> --title T --company C [--location L] [--jd-file F]` | Add a posting by hand |
-| `jf list --status S [--limit N]` | Compact rows for one status |
+| `jf list [--status S] [--company C] [--limit N]` | Compact rows |
 | `jf show <id>` | Full posting text and history |
 | `jf set-status <ids...> <status> [--reason R]` | Move jobs (reason required for `skipped`) |
 | `jf note <id> "<text>"` | Attach a note |

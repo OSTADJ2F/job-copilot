@@ -83,6 +83,7 @@ def cmd_add(a) -> dict:
 
 def _list_args(p):
     p.add_argument("--status")
+    p.add_argument("--company", help="part of the company name")
     p.add_argument("--limit", type=int, default=50)
 
 
@@ -91,7 +92,18 @@ def _list_args(p):
 def cmd_list(a) -> dict:
     if a.status and a.status not in db.ALLOWED:
         raise CommandError(f"unknown status '{a.status}'; one of: {', '.join(db.ALLOWED)}")
-    return {"jobs": [_row(r) for r in db.list_jobs(open_db(), a.status, a.limit)]}
+    return {"jobs": [_row(r) for r in db.list_jobs(open_db(), a.status, a.limit, company=a.company)]}
+
+
+@command("check", "Validate profile, preferences and answers")
+def cmd_check(a) -> dict:
+    d = config.data_dir()
+    prof = config.load_profile(d / "profile.yaml")
+    prefs = config.load_preferences(d / "preferences.yaml")
+    answers = config.load_answers(d / "answers.yaml")
+    resume = prof.get("resumes.default")
+    return {"ok": True, "answers": len(answers), "titles": len(prefs.titles_include),
+            "resume_found": bool(resume) and (d / resume).exists()}
 
 
 def _id_arg(p):

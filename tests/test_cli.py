@@ -153,3 +153,26 @@ def test_non_latin_text_prints_through_a_pipe(home):
                          capture_output=True)
     assert out.returncode == 0, out.stderr.decode(errors="replace")
     assert "東京 Labs" in out.stdout.decode("utf-8")
+
+
+def test_list_filters_by_company(home, capsys):
+    add(capsys)
+    add(capsys, title="Analyst", company="Beta Corp")
+    _, out = run(capsys, "list", "--company", "beta")
+    assert [j["company"] for j in out["jobs"]] == ["Beta Corp"]
+
+
+def test_check_reports_template_profile_as_incomplete(home, capsys):
+    code, out = run(capsys, "check")
+    assert code == 1 and "identity.first_name" in out["error"]
+
+
+def test_check_ok_after_profile_filled(home, capsys):
+    import yaml
+    prof = home / "data" / "profile.yaml"
+    data = yaml.safe_load(prof.read_text(encoding="utf-8"))
+    data["identity"].update(first_name="Ada", last_name="Lovelace", email="ada@example.test")
+    prof.write_text(yaml.safe_dump(data), encoding="utf-8")
+    code, out = run(capsys, "check")
+    assert code == 0 and out["ok"] is True
+    assert out["resume_found"] is False
