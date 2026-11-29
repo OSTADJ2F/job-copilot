@@ -11,7 +11,9 @@
       "Edit(applications/**)",
       "Write(data/scoring/**)",
       "Edit(data/scoring/**)",
-      "Write(applications/_incoming.json)"
+      "Write(applications/_incoming.json)",
+      "Write(applications/**)",
+      "Write(data/answers_incoming.json)"
     ]
   }
 }

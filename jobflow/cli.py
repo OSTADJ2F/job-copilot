@@ -96,7 +96,7 @@ def main(argv=None) -> int:
 def _load_commands() -> None:
     """Import modules that register commands. Kept lazy so `init` works with no DB."""
     import importlib
-    for mod in ("jobflow.commands",):
+    for mod in ("jobflow.commands", "jobflow.apply_cmds"):
         try:
             importlib.import_module(mod)
         except ModuleNotFoundError as e:
