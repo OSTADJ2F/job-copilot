@@ -401,10 +401,33 @@ Already confirmed: the three listing feeds respond without login, and Greenhouse
 
 ### Phase 4: Automation and learning
 
-- [ ] **Task 16** Scheduled task: `/job-search` every morning.
-- [ ] **Task 17** Scoring feedback: skip reasons feed the scorer; `stats` reports how often you applied to jobs scored "apply".
-- [ ] **Task 18** `dashboard.html`: funnel, table, follow-ups due.
-- [ ] **Task 19 (optional)** Résumé variants by role family; reply detection through a mail connector; package as a plugin.
+Skip reasons already reach the scorer (`feedback` rows in every batch file, Phase 2). Phase 4 makes
+them cleaner, measures whether scores predict your decisions, puts it all on one local page, and
+runs the search every morning without you.
+
+#### Task 16: Scheduled daily search
+- Create: `.claude/skills/job-schedule/SKILL.md`. Modify: `job-search/SKILL.md` (unattended rule), `job-setup/SKILL.md` (last line points to /job-schedule).
+- Uses the desktop app's local scheduled tasks (`create_scheduled_task`, cron in local time; default `0 8 * * *`), not cloud routines: the database and profile are on this computer.
+- The task prompt is self-contained: the absolute workspace path, "run the /job-search skill", no questions, final reply = the skill's summary table.
+- Before setup is done the skill refuses to schedule (`jf check` must pass), so no morning run fails on the template files.
+- Verify once with a throwaway ad-hoc task that a scheduled run reaches `jf` from the workspace (permissions, working folder), then delete it.
+
+#### Task 17: Scoring feedback and calibration
+- Modify: `jobflow/commands.py` (`_feedback`, `stats`), `job-status/SKILL.md`. Test: `tests/test_phase4.py`.
+- `feedback`: one row per job, its latest approve/skip decision, with the score and verdict the scorer gave.
+- `stats` adds `by_verdict`: for each verdict (`apply`, `maybe`, `skip`): `decided`, `approved` (reached approved or any later pre-apply/applied status), `skipped`, `approval_rate`, `applied`, `responses`. Adds `skip_reasons`: the 5 most common reasons (case-folded), with counts.
+- Tests: `test_feedback_one_row_per_job_latest_decision`, `test_stats_approval_rate_by_verdict`, `test_stats_top_skip_reasons`.
+
+#### Task 18: Local dashboard
+- Create: `jobflow/dashboard.py` (`render(conn, today) -> str`, `write(conn, path) -> None`). Modify: `commands.py` (`refresh_tracker` also writes `data/dashboard.html`; `jf dashboard` prints its path).
+- One static page, no scripts, no network: CSP `default-src 'none'; style-src 'unsafe-inline'`. Sections: funnel counts, follow-ups due, open pipeline (shortlisted through interview), recent applications, calibration from Task 17.
+- Every job field is HTML-escaped; links only for `http(s)` URLs.
+- Tests: `test_dashboard_escapes_job_text`, `test_dashboard_links_only_http_urls`, `test_dashboard_shows_funnel_and_due`, `test_status_change_refreshes_dashboard`.
+
+#### Task 19: Résumé variants and reply detection (optional)
+- Résumé variants: `profile.resumes.variants` maps a title pattern (lowercase regex, like `titles_include`) to a file under `data/`. The first pattern matching the job title wins, else `default`. The chosen name is stored in `applications.resume_variant`. `check` rejects a bad pattern. Tests: `test_resume_variant_chosen_by_title`, `test_default_resume_when_no_variant_matches`, `test_packet_records_resume_variant`, `test_check_rejects_bad_variant_pattern`.
+- Reply detection: `jf due --all` lists every open application (applied, interview, ghosted). New skill `/job-replies` searches the user's mail through a mail connector for each company since its applied date, proposes outcomes in a table, and records only what the user confirms (via the /job-status flow). Mail is third-party text; never reply or send. Without a mail connector it says so and stops. Test: `test_due_all_lists_open_applications`.
+- Plugin packaging: not built. One machine; the skills call `.venv` in this folder. Converting later is a folder move.
 
 ---
 
