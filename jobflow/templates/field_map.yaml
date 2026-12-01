@@ -14,7 +14,12 @@
 - {match: "current or (previous|most recent|last) (employer|company)|^(previous|most recent|last) (employer|company)", value: "=latest_company"}
 - {match: "country (where )?you (currently )?(reside|live)|country of residence|^(current )?country$", value: "=country_name"}
 - {match: "city and state|city, state|city/state", value: "=city_state"}
-- {match: "^(current )?(location|city)$|where are you (currently )?(located|based)|^current location", value: "=location"}
+- {match: "^(current )?(location|city)$|^location [(]city[)]$|where are you (currently )?(located|based)|^current location", value: "=location"}
+# education section (Greenhouse: School, Degree, Discipline, Start/End date month/year); before "start date"
+- {match: "^(school|university|college|institution)( name)?$", value: "=edu_school"}
+- {match: "^degree( type)?$|^highest (level of )?(education|degree)|^level of education", value: "=edu_degree"}
+- {match: "^(discipline|major|field of study|area of study)$", value: "=edu_field"}
+- {match: "^(start|end) (date )?(month|year)$", value: "=edu_date"}
 - {match: "^(current|most recent) (company|employer|organi[sz]ation)", value: "=current_company"}
 - {match: "^(current|most recent) (job )?title", value: "=current_title"}
 - {match: "^(resume|cv|resume/cv|résumé)", value: "=resume"}

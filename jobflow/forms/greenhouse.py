@@ -35,6 +35,13 @@ def fields_from_api(data: dict) -> list[Field]:
     return out
 
 
+def merge_page_fields(api: list[Field], page: list[Field], absent: set[str]) -> list[Field]:
+    """The hosted form shows fields the API leaves out (phone country, city, education) and drops some
+    it lists (a plain "location" box). Keep the API fields that are on the page, then add the rest."""
+    known = {f.selector for f in api}
+    return [f for f in api if f.selector not in absent] + [f for f in page if f.selector not in known]
+
+
 def fetch_fields(slug: str, job_id: str, client: httpx.Client) -> list[Field]:
     r = client.get(questions_url(slug, job_id))
     r.raise_for_status()

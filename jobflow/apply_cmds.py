@@ -31,12 +31,19 @@ def _rel(p: Path) -> str:
 
 
 def get_fields(job) -> list[schema.Field]:
-    """Greenhouse: its questions API. Anything else: scan the application page in a browser."""
+    """Greenhouse: its questions API plus what its hosted form adds. Anything else: scan the page."""
     from .sources import registry
     if job["ats"] == "greenhouse" and job["ats_job_id"]:
         slug = (job["source"] or "").partition(":")[2] or (registry.detect_ats(job["url"]) or ("", ""))[1]
         with registry.make_client() as client:
-            return greenhouse.fetch_fields(slug, job["ats_job_id"], client)
+            api = greenhouse.fetch_fields(slug, job["ats_job_id"], client)
+        try:                     # the hosted form adds fields the API leaves out
+            from .fill import apply_url_for
+            from .forms.scan import inspect_url
+            page, absent = inspect_url(apply_url_for(job), [f.selector for f in api])
+        except Exception:
+            return api
+        return greenhouse.merge_page_fields(api, page, absent) if page else api
     from .forms.scan import scan_url
     return scan_url(job["apply_url"] or job["url"])
 

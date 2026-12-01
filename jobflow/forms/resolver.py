@@ -143,8 +143,57 @@ def scope_for(f: Field, company: str, job_id: int | None = None) -> str:
     return "global"
 
 
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October",
+          "November", "December"]
+DEGREE_LEVELS = [(r"ph\.?\s?d|doctor of philosophy|doctorate", "Doctor of Philosophy (Ph.D.)", "PhD"),
+                 (r"m\.?b\.?a", "Master of Business Administration (M.B.A.)", "MBA"),
+                 (r"master|^m\.?s|^m\.?a|^msc|^m\.?eng", "Master's Degree", "Master's"),
+                 (r"bachelor|^b\.?s|^b\.?a|^bsc|^b\.?eng|^b\.?comm?", "Bachelor's Degree", "Bachelor's"),
+                 (r"associate", "Associate's Degree", "Associate's")]
+
+
+def _education(f: Field, profile: config.Profile) -> dict | None:
+    """The education entry a field belongs to ("school--1" -> the second); None for employment fields."""
+    if re.search(r"employ|company|job|work|position", f.key or "", re.I):
+        return None
+    m = re.search(r"--(\d+)$", f.key or "")
+    entries = profile.get("education") or []
+    i = int(m.group(1)) if m else 0
+    return entries[i] if i < len(entries) and isinstance(entries[i], dict) else None
+
+
+def _edu_value(name: str, f: Field, profile: config.Profile):
+    e = _education(f, profile)
+    if e is None:
+        return None
+    if name == "edu_school":
+        return e.get("school")
+    if name == "edu_field":
+        return e.get("field")
+    if name == "edu_degree":
+        raw = str(e.get("degree") or "")
+        for pattern, long, short in DEGREE_LEVELS:
+            if re.search(pattern, raw, re.I):
+                if not f.options:
+                    return long
+                return next((o for o in (match_option(c, f.options) for c in (long, short, raw)) if o), None)
+        return raw or None
+    if name == "edu_date":
+        label = f.label.lower()
+        date = str(e.get("start" if label.startswith("start") else "end") or "")
+        m = re.match(r"(\d{4})(?:-(\d{1,2}))?", date)
+        if not m:
+            return None
+        if label.endswith("year"):
+            return m.group(1)
+        return MONTHS[int(m.group(2)) - 1] if m.group(2) and 1 <= int(m.group(2)) <= 12 else None
+    return None
+
+
 def _computed(name: str, f: Field, profile: config.Profile, job_location: str, resume_path: str | None):
     g = profile.get
+    if name.startswith("edu_"):
+        return _edu_value(name, f, profile)
     if name == "full_name":
         return " ".join(x for x in (g("identity.first_name"), g("identity.last_name")) if x)
     if name == "location":
