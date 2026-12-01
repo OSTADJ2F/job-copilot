@@ -63,3 +63,10 @@ def test_canadian_province_means_canada(loc):
 def test_us_states_are_unchanged():
     assert resolver.countries_in("Austin, TX") == {"US"}
     assert resolver.countries_in("Toronto, CA") == {"US", "CA"}       # still ambiguous
+
+
+def test_lgbtq_question_is_eeo_and_declined():
+    f = Field(key="k", label="Do you identify as a member of the LGBTQ+ Community?", type="select",
+              required=False, options=["Yes", "No", "Prefer not to disclose"], selector="#k")
+    assert resolver.classify(f) == "eeo"
+    assert value(f.label, f.options) == "Prefer not to disclose"

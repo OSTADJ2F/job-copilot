@@ -21,7 +21,7 @@ SECRET = re.compile(r"passw(or)?d|passcode|\bpin\b|security (code|question|answe
 CONSENT = re.compile(r"consent|i agree|agreement|acknowledg|terms (of|and)|privacy (policy|notice|statement)|"
                      r"attest|certif(y|ication)|arbitrat|ai policy|\baccept\b|i confirm|i understand|have read|"
                      r"permission|personal data|gdpr|data protection|retain my", re.I)
-EEO = re.compile(r"gender|\brace\b|ethnic|veteran|disabilit|hispanic|latin[oax]|sexual orientation|transgender", re.I)
+EEO = re.compile(r"gender|\brace\b|ethnic|veteran|disabilit|hispanic|latin[oax]|sexual orientation|transgender|lgbt", re.I)
 DECLINE = re.compile(r"decline|don.?t (wish|want)|do not (wish|want)|prefer not|not to (say|answer|disclose)|"
                      r"rather not", re.I)
 # drafted by the model only when the box asks an open question and no fact is being asked for
