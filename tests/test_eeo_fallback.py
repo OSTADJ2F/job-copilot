@@ -70,3 +70,16 @@ def test_lgbtq_question_is_eeo_and_declined():
               required=False, options=["Yes", "No", "Prefer not to disclose"], selector="#k")
     assert resolver.classify(f) == "eeo"
     assert value(f.label, f.options) == "Prefer not to disclose"
+
+
+def test_saved_answers_with_different_wordings_pick_the_one_the_form_offers():
+    answers = [config.Answer(q="pronouns", answer="He/him/his", kind="factual", options_seen=[], scope="global",
+                             source="user"),
+               config.Answer(q="pronouns", answer="He/him", kind="factual", options_seen=[],
+                             scope="company:pointclickcare", source="user")]
+    def pick(company, options):
+        f = Field(key="p", label="Pronouns", type="select", required=False, options=options, selector="#p")
+        r = resolver.resolve([f], profile(), answers, company=company)
+        return r.resolved["p"].value if "p" in r.resolved else None
+    assert pick("PointClickCare", ["He/him", "She/her", "They/them"]) == "He/him"
+    assert pick("Affirm", ["He/him/his", "She/her/hers"]) == "He/him/his"

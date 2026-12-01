@@ -261,10 +261,13 @@ def _from_bank(f: Field, answers: list, company: str, job_id):
     allowed = {own} if own.startswith("job:") else \
         {own, f"job:{job_id}"} if own.startswith("company:") else \
         {"global", f"company:{pipeline.norm_company(company)}", f"job:{job_id}"}
-    for a in answers:
-        if a.q == q and a.scope in allowed:
-            return a
-    return None
+    rank = lambda a: 0 if a.scope.startswith("job:") else 1 if a.scope.startswith("company:") else 2
+    hits = sorted((a for a in answers if a.q == q and a.scope in allowed), key=rank)
+    if f.options:   # the same question saved in different wordings ("He/him/his", "He/him"): use one on offer
+        for a in hits:
+            if match_option(str(a.answer), f.options) is not None:
+                return a
+    return hits[0] if hits else None
 
 
 def _eeo_fallback(f: Field, profile: config.Profile) -> str | None:
