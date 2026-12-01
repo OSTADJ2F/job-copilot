@@ -47,3 +47,19 @@ def test_bad_fallback_is_rejected_by_check(tmp_path):
                                  "eeo_if_no_decline": {"gender": "Male"}}), encoding="utf-8")
     with pytest.raises(config.ConfigError, match="eeo_if_no_decline"):
         config.load_profile(p)
+
+
+# ---- Canadian provinces name the country -------------------------------------------------------
+
+import pytest
+
+
+@pytest.mark.parametrize("loc", ["Toronto, ON", "Vancouver, BC", "Halifax, NS", "Montreal, QC", "Calgary, AB",
+                                 "Halifax, Nova Scotia", "Toronto, Ontario", "Remote (British Columbia)"])
+def test_canadian_province_means_canada(loc):
+    assert resolver.countries_in(loc) == {"CA"}
+
+
+def test_us_states_are_unchanged():
+    assert resolver.countries_in("Austin, TX") == {"US"}
+    assert resolver.countries_in("Toronto, CA") == {"US", "CA"}       # still ambiguous

@@ -49,9 +49,13 @@ COUNTRY_NAMES = {"US": "United States", "USA": "United States", "UK": "United Ki
                  "CA": "Canada", "DE": "Germany", "IN": "India", "SG": "Singapore", "AU": "Australia",
                  "IE": "Ireland", "NL": "Netherlands", "FR": "France", "IL": "Israel"}
 COUNTRY_WORDS = {"US": ["united states", "u.s.", "u.s.a.", "usa"], "UK": ["united kingdom", "britain", "england"],
-                 "CA": ["canada"], "DE": ["germany", "deutschland"], "IN": ["india"], "SG": ["singapore"],
+                 "CA": ["canada", "ontario", "quebec", "british columbia", "alberta", "manitoba", "saskatchewan",
+                        "nova scotia", "new brunswick", "newfoundland", "prince edward island", "yukon", "nunavut",
+                        "northwest territories"], "DE": ["germany", "deutschland"], "IN": ["india"], "SG": ["singapore"],
                  "AU": ["australia"], "IE": ["ireland"], "NL": ["netherlands"], "FR": ["france"], "IL": ["israel"]}
 COUNTRY_CODES_AFTER_COMMA = {"UK", "GB", "SG", "AU", "IE", "NL", "FR"}
+# Canadian province codes ("Toronto, ON"); none is also a US state code
+PROVINCES = set("ON QC BC AB MB SK NS NB NL PE YT NT NU".split())
 
 
 @dataclass
@@ -108,6 +112,8 @@ def countries_in(text: str | None) -> set[str]:
         found.add("US")
     codes = re.findall(r",\s*([A-Z]{2})(?![A-Za-z])", text)
     found |= {c for c in codes if c in COUNTRY_CODES_AFTER_COMMA}
+    if any(c in PROVINCES for c in codes):
+        found.add("CA")
     states = [c for c in codes if c in US_STATES]
     if any(s not in AMBIGUOUS_STATES for s in states):
         found.add("US")
