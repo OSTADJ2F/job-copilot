@@ -87,7 +87,8 @@ def _location_ok(job, prefs) -> bool:
     places = [str(l) for l in prefs.locations if not countries_in(str(l))]
     if any(p.casefold() in loc for p in places):
         return True
-    found = countries_in(job.location)
+    # ", CA" / ", DE" / ", IN" alone are US states as often as countries: they don't count as evidence here
+    found = countries_in(re.sub(r",\s*(CA|DE|IN)(?![A-Za-z])", ",", job.location or ""))
     if wanted and found & wanted:
         return True
     if prefs.remote is True and job.remote == "remote":

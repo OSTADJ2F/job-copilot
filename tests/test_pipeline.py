@@ -135,3 +135,9 @@ def test_remote_with_no_country_passes():
 def test_remote_in_canada_or_us_passes():
     j = job(location="Remote, Canada; Remote, United States", remote="remote")
     assert pipeline.hard_filter(j, prefs(locations=["Canada"]), TODAY) is None
+
+
+def test_us_city_with_state_ca_is_not_canada():
+    j = job(location="San Diego, CA", remote="onsite")
+    assert pipeline.hard_filter(j, prefs(locations=["Canada"]), TODAY) == "location not in targets"
+    assert pipeline.hard_filter(job(location="Toronto, CA", remote="onsite"), prefs(locations=["Canada"]), TODAY) is None
