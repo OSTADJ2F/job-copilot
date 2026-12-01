@@ -1,0 +1,49 @@
+"""EEO: decline when the form allows it; otherwise the user's own fallback answers, if they gave any."""
+from jobflow import config
+from jobflow.forms import resolver
+from jobflow.forms.schema import Field
+
+FALLBACK = {"gender": ["Male", "Man"], "race": ["Middle Eastern or North African", "Middle Eastern"],
+            "hispanic": ["No"], "orientation": ["Heterosexual", "Straight"],
+            "veteran": ["I am not a protected veteran", "No"], "disability": ["No"]}
+
+
+def profile(fallback=FALLBACK):
+    return config.Profile({"identity": {"first_name": "A", "last_name": "B", "email": "a@x.test"},
+                           "eeo": {"gender": "decline", "race": "decline", "veteran": "decline",
+                                   "disability": "decline"},
+                           "eeo_if_no_decline": fallback})
+
+
+def value(label, options, prof=None):
+    f = Field(key="k", label=label, type="select", required=True, options=options, selector="#k")
+    r = resolver.resolve([f], prof or profile(), [])
+    return r.resolved["k"].value if "k" in r.resolved else None
+
+
+def test_decline_option_still_wins():
+    assert value("Gender", ["Male", "Female", "I don't wish to answer"]) == "I don't wish to answer"
+
+
+def test_fallback_used_when_no_decline_option():
+    assert value("Gender", ["Man", "Woman", "Non-binary"]) == "Man"
+    assert value("Race / ethnicity", ["White", "Middle Eastern", "Asian"]) == "Middle Eastern"
+    assert value("Are you Hispanic or Latino?", ["Yes", "No"]) == "No"
+    assert value("Sexual orientation", ["Gay", "Heterosexual", "Bisexual"]) == "Heterosexual"
+    assert value("Veteran status", ["I am a protected veteran", "I am not a protected veteran"]) == \
+        "I am not a protected veteran"
+    assert value("Do you have a disability?", ["Yes", "No"]) == "No"
+
+
+def test_no_fallback_match_goes_to_the_user():
+    assert value("Race", ["White", "Black", "Asian"]) is None
+    assert value("Gender", ["Man", "Woman"], profile(fallback={})) is None
+
+
+def test_bad_fallback_is_rejected_by_check(tmp_path):
+    import pytest, yaml
+    p = tmp_path / "profile.yaml"
+    p.write_text(yaml.safe_dump({"identity": {"first_name": "A", "last_name": "B", "email": "a@x.test"},
+                                 "eeo_if_no_decline": {"gender": "Male"}}), encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="eeo_if_no_decline"):
+        config.load_profile(p)

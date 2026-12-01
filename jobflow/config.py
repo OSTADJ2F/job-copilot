@@ -63,6 +63,10 @@ def load_profile(path: Path) -> Profile:
         val = prof.get(key)
         if val is None or (isinstance(val, str) and not val.strip()):
             raise ConfigError(f"profile.yaml: required key '{key}' is missing or empty")
+    fallback = prof.get("eeo_if_no_decline")
+    if fallback is not None:
+        if not isinstance(fallback, dict) or not all(isinstance(v, list) for v in fallback.values()):
+            raise ConfigError("profile.yaml: eeo_if_no_decline must map a topic to a list of option texts")
     variants = prof.get("resumes.variants")
     if variants is not None:
         if not isinstance(variants, dict):

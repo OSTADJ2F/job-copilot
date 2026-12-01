@@ -38,6 +38,10 @@ eeo:
   race: decline
   veteran: decline
   disability: decline
+# When a form has no way to decline: option texts you accept, per topic, tried in order.
+# Topics: gender, race, hispanic, orientation, veteran, disability. Leave out to be asked instead.
+# eeo_if_no_decline:
+#   veteran: ["I am not a protected veteran", "No"]
 resumes:
   default: resumes/resume.pdf
   # variants: one résumé per role family; the first title pattern that matches a job wins

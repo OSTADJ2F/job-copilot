@@ -208,6 +208,22 @@ def _from_bank(f: Field, answers: list, company: str, job_id):
     return None
 
 
+def _eeo_fallback(f: Field, profile: config.Profile) -> str | None:
+    """`eeo_if_no_decline` in the profile: per topic, the option texts the user accepts, in order."""
+    label = f.label.lower()
+    topic = ("orientation" if "orientation" in label else
+             "hispanic" if ("hispanic" in label or "latin" in label) else
+             "gender" if "gender" in label else
+             "race" if ("race" in label or "ethnic" in label) else
+             "veteran" if "veteran" in label else
+             "disability" if "disabilit" in label else None)
+    for candidate in (profile.get(f"eeo_if_no_decline.{topic}") or []) if topic else []:
+        hit = match_option(str(candidate), f.options)
+        if hit is not None:
+            return hit
+    return None
+
+
 def resolve(fields: list[Field], profile: config.Profile, answers: list, job_location: str = "",
             company: str = "", resume_path: str | None = None, job_id: int | None = None) -> Resolution:
     out = Resolution()
@@ -224,6 +240,8 @@ def resolve(fields: list[Field], profile: config.Profile, answers: list, job_loc
             pref = profile.get(f"eeo.{key}", "decline") if key else "decline"
             if str(pref).lower() == "decline":
                 value = next((o for o in f.options if DECLINE.search(o)), None)
+                if value is None:             # no way to decline: the user's own fallback answers, if any
+                    value = _eeo_fallback(f, profile)
             else:
                 value = match_option(pref, f.options)
             source = "eeo"
