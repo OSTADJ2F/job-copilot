@@ -138,9 +138,10 @@ def prescore(job, prefs, today: date | None = None) -> int:
         kw = round(50 * hits / len(prefs.keywords))
     else:
         kw = 25
-    known = job.salary_max and job.salary_max >= PLAUSIBLE_SALARY
+    top = job.salary_max or job.salary_min          # "from $65,000" gives only a floor
+    known = top and top >= PLAUSIBLE_SALARY
     if known and prefs.min_salary:
-        salary = 15 if job.salary_max >= prefs.min_salary else 0
+        salary = 15 if top >= prefs.min_salary else 0
     else:
         salary = 15 if known else 7
     if getattr(job, "ats", None):

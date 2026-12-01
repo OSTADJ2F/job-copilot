@@ -141,3 +141,10 @@ def test_us_city_with_state_ca_is_not_canada():
     j = job(location="San Diego, CA", remote="onsite")
     assert pipeline.hard_filter(j, prefs(locations=["Canada"]), TODAY) == "location not in targets"
     assert pipeline.hard_filter(job(location="Toronto, CA", remote="onsite"), prefs(locations=["Canada"]), TODAY) is None
+
+
+def test_salary_floor_alone_counts_in_prescore():
+    p = prefs(min_salary=55000, locations=["Canada"])
+    with_floor = pipeline.prescore(job(salary_min=65000, salary_max=None), p, TODAY)
+    unknown = pipeline.prescore(job(salary_min=None, salary_max=None), p, TODAY)
+    assert with_floor - unknown == 8          # 15 (meets the minimum) instead of 7 (unknown)
