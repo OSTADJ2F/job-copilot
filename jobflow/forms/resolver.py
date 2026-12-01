@@ -51,7 +51,9 @@ COUNTRY_NAMES = {"US": "United States", "USA": "United States", "UK": "United Ki
 COUNTRY_WORDS = {"US": ["united states", "u.s.", "u.s.a.", "usa"], "UK": ["united kingdom", "britain", "england"],
                  "CA": ["canada", "ontario", "quebec", "british columbia", "alberta", "manitoba", "saskatchewan",
                         "nova scotia", "new brunswick", "newfoundland", "prince edward island", "yukon", "nunavut",
-                        "northwest territories"], "DE": ["germany", "deutschland"], "IN": ["india"], "SG": ["singapore"],
+                        "northwest territories", "toronto", "vancouver", "montreal", "montréal", "ottawa",
+                        "calgary", "edmonton", "kitchener", "halifax", "winnipeg", "mississauga", "markham",
+                        "burnaby", "saskatoon", "regina", "gatineau", "quebec city"], "DE": ["germany", "deutschland"], "IN": ["india"], "SG": ["singapore"],
                  "AU": ["australia"], "IE": ["ireland"], "NL": ["netherlands"], "FR": ["france"], "IL": ["israel"]}
 COUNTRY_CODES_AFTER_COMMA = {"UK", "GB", "SG", "AU", "IE", "NL", "FR"}
 # Canadian province codes ("Toronto, ON"); none is also a US state code
@@ -110,6 +112,8 @@ def countries_in(text: str | None) -> set[str]:
              if any(re.search(rf"(?<![a-z]){re.escape(w)}(?![a-z])", low) for w in words)}
     if re.search(r"(?<![A-Za-z])US(?![A-Za-z])", text):         # "US", never the pronoun "us"
         found.add("US")
+    if re.search(r"(?<![A-Za-z])UK(?![A-Za-z])", text):
+        found.add("UK")
     codes = re.findall(r",\s*([A-Z]{2})(?![A-Za-z])", text)
     found |= {c for c in codes if c in COUNTRY_CODES_AFTER_COMMA}
     if any(c in PROVINCES for c in codes):

@@ -111,3 +111,27 @@ def test_age_limit_ignored_for_ats_boards_which_list_only_open_jobs():
     old_on_board = job(posted_at="2026-01-01", ats="greenhouse")
     assert pipeline.hard_filter(old_on_board, prefs(), TODAY) is None
     assert pipeline.hard_filter(job(posted_at="2026-01-01"), prefs(), TODAY) == "posted 331 days ago"
+
+
+# ---- country-aware locations: "Canada" covers its provinces and cities; remote elsewhere is out ----
+
+@pytest.mark.parametrize("loc", ["Toronto, ON", "Vancouver, British Columbia", "Montréal", "Ottawa",
+                                 "Halifax, Nova Scotia", "Remote - Canada", "Calgary, AB, Canada"])
+def test_country_preference_covers_its_provinces_and_cities(loc):
+    j = job(location=loc, remote="onsite")
+    assert pipeline.hard_filter(j, prefs(locations=["Canada"]), TODAY) is None
+
+
+@pytest.mark.parametrize("loc", ["Remote, USA", "Remote - US", "Remote UK", "New York, NY"])
+def test_remote_or_onsite_in_another_country_is_out(loc):
+    j = job(location=loc, remote="remote" if "Remote" in loc else "onsite")
+    assert pipeline.hard_filter(j, prefs(locations=["Canada"]), TODAY) == "location not in targets"
+
+
+def test_remote_with_no_country_passes():
+    assert pipeline.hard_filter(job(location="Remote", remote="remote"), prefs(locations=["Canada"]), TODAY) is None
+
+
+def test_remote_in_canada_or_us_passes():
+    j = job(location="Remote, Canada; Remote, United States", remote="remote")
+    assert pipeline.hard_filter(j, prefs(locations=["Canada"]), TODAY) is None

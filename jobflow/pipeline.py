@@ -77,12 +77,22 @@ def _age_days(posted_at: str | None, today: date) -> int | None:
 
 
 def _location_ok(job, prefs) -> bool:
+    """Places (cities) match by name. A country ("Canada") also matches its provinces and main cities.
+    Remote jobs pass when remote is allowed, unless they name only countries outside the wanted ones."""
     if not prefs.locations:
         return True
+    from .forms.resolver import countries_in       # lazy: resolver imports this module
     loc = (job.location or "").casefold()
-    if any(l.casefold() in loc for l in prefs.locations):
+    wanted = set().union(*(countries_in(str(l)) for l in prefs.locations))
+    places = [str(l) for l in prefs.locations if not countries_in(str(l))]
+    if any(p.casefold() in loc for p in places):
         return True
-    return prefs.remote is True and job.remote == "remote"
+    found = countries_in(job.location)
+    if wanted and found & wanted:
+        return True
+    if prefs.remote is True and job.remote == "remote":
+        return not wanted or not found
+    return False
 
 
 def hard_filter(job, prefs, today: date | None = None) -> str | None:
