@@ -504,6 +504,8 @@ def cmd_feedback(a) -> dict:
 def _batch_args(p):
     p.add_argument("--size", type=int, default=15, help="jobs per batch file")
     p.add_argument("--max", type=int, default=60, help="jobs in total")
+    p.add_argument("--rescore", action="store_true",
+                   help="also re-score undecided jobs (scored, shortlisted) after a profile or preference change")
 
 
 @command("batch", "Write scoring batches for new jobs")
@@ -512,8 +514,9 @@ def cmd_batch(a) -> dict:
     conn = open_db()
     prefs = require_setup()
     # jobs added by hand (no prescore) first: the user picked those
-    rows = conn.execute("SELECT * FROM jobs WHERE status='new' ORDER BY prescore IS NOT NULL, prescore DESC, id "
-                        "LIMIT ?", (a.max,)).fetchall()
+    statuses = "('new','scored','shortlisted')" if a.rescore else "('new')"
+    rows = conn.execute(f"SELECT * FROM jobs WHERE status IN {statuses} "
+                        "ORDER BY prescore IS NOT NULL, prescore DESC, id LIMIT ?", (a.max,)).fetchall()
     d = _scoring_dir()
     for old in d.glob("batch-*"):
         old.unlink()

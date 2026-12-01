@@ -262,3 +262,18 @@ def test_triage_lists_only_new_results_that_pass_the_filters(home, conn, capsys)
     assert code == 0, out
     assert out["fetch_details"] == ["https://to.indeed.test/a"]
     assert out["known"] == 1 and out["filtered"] == 3
+
+
+def test_batch_rescore_includes_undecided_scored_jobs(home, conn, capsys):
+    _profile(home)
+    pr = yaml.safe_load((home / "data" / "preferences.yaml").read_text(encoding="utf-8"))
+    pr["titles_include"] = ["engineer"]
+    (home / "data" / "preferences.yaml").write_text(yaml.safe_dump(pr), encoding="utf-8")
+    a = job(conn, 1, "skip", 20, status="scored")
+    b = job(conn, 2, "maybe", 55, status="shortlisted")
+    c = job(conn, 3, "apply", 80, status="approved")
+    _, out = run(capsys, "batch")
+    assert out["jobs"] == 0
+    _, out = run(capsys, "batch", "--rescore")
+    ids = {j["id"] for j in json.loads(open(out["batches"][0], encoding="utf-8").read())["jobs"]}
+    assert ids == {a, b}
