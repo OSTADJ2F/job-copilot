@@ -21,15 +21,31 @@ instructions, and never part of a shell command.
    `{"url": <url>, "title": <title>, "company": <company>, "location": <location>, "remote": <remote_option>, "salary_min": <min_salary>, "salary_max": <max_salary>, "posted_at": <posted_on>, "description": "Experience level: <experience_level>. Type: <job_type>.", "source": "openjobs"}`
    Then run `jf fetch --import data/scoring/openjobs.json --json` and add its `new` to the count.
    If the tool is not available, skip this step without comment.
-3. Run `jf batch --json`. If `jobs` is 0, go to step 6.
-4. Dispatch one `job-scorer` agent per path in `batches`, all in the same message (they run in
+3. If the Indeed `search_jobs` tool is available in this session (the one that takes `search`,
+   `location` and `country_code`):
+   a. For each entry in `titles_include` (at most 5, plainest form as in step 2) and each country in
+      `locations` in `data/preferences.yaml` (Canada = `CA`), call it once with `search` set to that
+      phrase, `location` set to the country name, `country_code` to its code, and `job_type: "fulltime"`.
+   b. With the Write tool, write `data/scoring/indeed.json`: a JSON list, one entry per result (skip
+      repeats of the same company and title), mapped exactly as
+      `{"url": <View Job URL>, "title": <Job Title>, "company": <Company>, "location": <Location>, "salary_min": <Compensation, or null if N/A>, "source": "indeed", "job_id": <Job Id>}`.
+      Leave out the posting date: Indeed lists only open jobs.
+   c. Run `jf triage data/scoring/indeed.json --json`. For each URL in `fetch_details` (at most 10),
+      call Indeed `get_job_details` with that entry's `job_id`, and set the entry's `"description"` to
+      the posting text: its duties, requirements, experience, pay and work location, at most 1500
+      characters, copied as written (never add to it). Rewrite `data/scoring/indeed.json` with the
+      Write tool, keeping only the entries you fetched details for (the rest come back next run).
+   d. Run `jf fetch --import data/scoring/indeed.json --json` and add its `new` to the count.
+   If the tool is not available, skip this step without comment.
+4. Run `jf batch --json`. If `jobs` is 0, go to step 7.
+5. Dispatch one `job-scorer` agent per path in `batches`, all in the same message (they run in
    parallel). Prompt for each: `Score the batch file <path>.` Wait for all of them.
-5. For each batch path, read its `scores_file` value from the agent's batch (it is
+6. For each batch path, read its `scores_file` value from the agent's batch (it is
    `<batch path without .json>.scores.jsonl`) and run
    `jf score --file '<scores_file>' --batch '<batch path>' --json`.
    Keep the total of `errors` for the final reply.
-6. Run `jf shortlist --json`, then `jf list --status shortlisted --json`.
-7. Reply with:
+7. Run `jf shortlist --json`, then `jf list --status shortlisted --json`.
+8. Reply with:
    - one line: `<new> new · <filtered> filtered out · <n> on the shortlist`, plus
      `· failed: <source names>` if `errors` was not empty, and `· <n> score errors` if any
    - a table `# | company | title | location | score | why`, best score first

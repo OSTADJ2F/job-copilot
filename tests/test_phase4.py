@@ -237,3 +237,28 @@ def test_dashboard_error_does_not_fail_a_committed_change(home, conn, capsys, mo
     code, _ = run(capsys, "set-status", str(a), "approved")
     assert code == 0 and db.get_job(conn, a)["status"] == "approved"
     assert (home / "data" / "tracker.csv").exists()
+
+
+# ---- triage: which connector results deserve a details call -------------------------------------
+
+def test_triage_lists_only_new_results_that_pass_the_filters(home, conn, capsys):
+    pr = yaml.safe_load((home / "data" / "preferences.yaml").read_text(encoding="utf-8"))
+    pr.update(titles_include=["software developer"], titles_exclude=["senior"], locations=["Canada"])
+    (home / "data" / "preferences.yaml").write_text(yaml.safe_dump(pr), encoding="utf-8")
+    _profile(home)
+    job(conn, 9, company="Known Co", title="Software Developer", url="https://jobs.test/known")
+    db.update_job(conn, 1, location="Toronto, ON")
+    items = [
+        {"url": "https://to.indeed.test/a", "title": "Junior Software Developer", "company": "PK", "location": "Calgary, AB"},
+        {"url": "https://to.indeed.test/b", "title": "Senior Software Developer", "company": "X", "location": "Toronto, ON"},
+        {"url": "https://to.indeed.test/c", "title": "Software Developer", "company": "Y", "location": "Austin, TX"},
+        {"url": "https://to.indeed.test/d", "title": "Software Developer", "company": "Known Co", "location": "Toronto, ON"},
+        {"url": "https://to.indeed.test/e", "title": "Accountant", "company": "Z", "location": "Halifax, NS"},
+    ]
+    f = home / "data" / "scoring" / "indeed.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.write_text(json.dumps(items), encoding="utf-8")
+    code, out = run(capsys, "triage", str(f))
+    assert code == 0, out
+    assert out["fetch_details"] == ["https://to.indeed.test/a"]
+    assert out["known"] == 1 and out["filtered"] == 3

@@ -27,6 +27,7 @@ failure (`{"error": "..."}`). Do not read `data/jobs.db` directly; use the comma
 | `jf note <id> "<text>"` | Attach a note |
 | `jf companies add <name or careers URL> [--name N]` / `jf companies list` | Company watchlist (Greenhouse, Lever, Ashby boards) |
 | `jf fetch [--source S]` | Pull every source, dedupe, filter, prescore. `--import F` runs a JSON list of postings through the same pipeline |
+| `jf triage F` | Which connector results (e.g. Indeed) are new and pass the filters, so only those get a details call |
 | `jf batch` → job-scorer agents → `jf score --file F --batch B` | Score new jobs (files in `data/scoring/`); the verdict follows from the score |
 | `jf shortlist` | Move the best scored jobs to the shortlist |
 | `jf feedback [--last N]` | Recent approve/skip decisions |

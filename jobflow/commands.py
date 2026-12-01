@@ -366,6 +366,36 @@ def cmd_fetch(a) -> dict:
         return search.run_fetch(conn, sources, prefs, client)
 
 
+def _triage_args(p):
+    p.add_argument("file", help="JSON list of connector search results (url, title, company, location)")
+
+
+@command("triage", "Which connector results are new and pass the filters (worth a details call)")
+@args_for(_triage_args)
+def cmd_triage(a) -> dict:
+    """Connector searches return titles only; full descriptions cost one call each. Fetch details only
+    for results that are not already tracked and pass the title/location filters."""
+    from . import search
+    from .sources.importfile import ImportSource
+    conn = open_db()
+    prefs = require_setup()
+    path = _resolve(a.file)
+    if not path.exists():
+        raise CommandError(f"{a.file} not found")
+    src = ImportSource(path)
+    index = search.JobIndex(conn)
+    worth, known, filtered = [], 0, 0
+    for raw in src.fetch():
+        row, _ = index.find(raw, pipeline.dedupe_key(raw.company, raw.title, raw.location))
+        if row:
+            known += 1
+        elif pipeline.hard_filter(raw, prefs):
+            filtered += 1
+        else:
+            worth.append(raw.url)
+    return {"fetch_details": worth, "known": known, "filtered": filtered, "errors": src.item_errors}
+
+
 def _companies_args(p):
     p.add_argument("action", choices=["add", "list"])
     p.add_argument("target", nargs="?", help="company name or careers-page URL")
