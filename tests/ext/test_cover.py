@@ -196,6 +196,22 @@ def test_a_cover_field_holding_something_is_not_asked_for(page_for):
     assert asks(p, "cover_letter") == [] and cover_fills(p) == []
 
 
+def test_automatic_delivery_fills_only_the_cover_fields_that_were_empty(page_for):
+    # saved progress restored a letter into the textarea; the empty file field starts the letter: only it gets one
+    ok = {"ok": True, "name": "Sam Rivera - Cover Letter.pdf", "restored": []}
+    mine = fld("0:2", "Cover Letter", "textarea", "My own words")
+    p = harness(page_for, attach=ok)
+    on_form(p, form([NAME, mine, fld("0:3", "Cover Letter", "file", accept=".pdf")]))
+    settle(p)
+    assert asks(p, "cover_letter") == [{"job_id": 42, "mode": "file"}]
+    assert cover_fills(p) == []                                              # the filled textarea is never written
+    assert [c["id"] for _, _, c in p.evaluate("window.__log.attaches") if c.get("which") == "cover"] == ["0:3"]
+    assert p.evaluate("window.__view(7).cover.delivered") == "Attached Sam Rivera - Cover Letter.pdf"
+    p.evaluate("window.__covers.write(7)")                                   # the panel's Write: every cover field
+    p.evaluate("(c) => __until(() => eval(c))", "window.__log.fills.some(([, , items]) => items.some((i) => i.id === '0:2'))")
+    assert cover_fills(p)[-1]["value"] == LETTER
+
+
 def test_the_users_own_text_in_the_field_is_left_alone(page_for):
     p = harness(page_for, states={"0:2": "user"})
     on_form(p, form([NAME, COVER_AREA]))

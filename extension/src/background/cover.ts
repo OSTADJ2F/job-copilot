@@ -9,7 +9,8 @@ export { coverFieldOf, coverFieldsOf, isCoverField } from "./cover-fields";
  * and what the tab's cover letter field got. The cover flow owns that field: the fill plan's own item for it is
  * dropped (session.ts), and
  * - when a plan is about to be made for a form with a cover letter field that holds nothing, the letter is asked for
- *   (once per field of a document) in the background, without holding the plan up: a textarea gets it as a plan item
+ *   (once per field of a document) in the background, without holding the plan up, and goes only into the fields that
+ *   held nothing then and still hold nothing (or the letter written before): a textarea gets it as a plan item
  *   (`drafted`: it goes through the frame's applyItems, so the user's edits are respected and the field is outlined
  *   amber), a file field gets the PDF through the résumé's attach path (with `which: "cover"`; a file the user chose
  *   is kept);
@@ -30,8 +31,11 @@ export interface CoverDeps {
   changed(): void;
 }
 
-/** What is asked of the helper: the saved letter (nothing), a new one, or the user's own text. */
-interface Request { regenerate?: boolean; text?: string }
+/** What is asked of the helper: the saved letter (nothing), a new one, or the user's own text. `empty`: an automatic
+ *  request, for these fields only ("<frame>:<doc>:<id>"), the ones that held nothing when it was made. */
+interface Request { regenerate?: boolean; text?: string; empty?: Set<string> }
+
+const fieldKey = (f: Field, doc: string): string => `${f.frame}:${doc}:${f.id}`;
 
 interface TabPart {
   job: number;
@@ -91,10 +95,11 @@ export class Covers {
       const fields = coverFieldsOf(unionFields(frames)).filter((f) => !f.value && frames.get(f.frame)?.doc !== undefined);
       if (!fields.length) return;
       const part = this.part(tabId, job.job_id);
-      const key = `${job.job_id}:${fields.map((f) => `${f.frame}:${frames.get(f.frame)?.doc}:${f.id}`).join(",")}`;
+      const empty = fields.map((f) => fieldKey(f, frames.get(f.frame)!.doc));
+      const key = `${job.job_id}:${empty.join(",")}`;
       if (part.busy || part.requested === key) return;
       part.requested = key;
-      void this.run(tabId, {});
+      void this.run(tabId, { empty: new Set(empty) });
     } catch (e) {
       console.debug("Job Copilot: starting the cover letter failed", e);
     }
@@ -144,7 +149,7 @@ export class Covers {
   }
 
   private async once(tabId: number, jobId: number, part: TabPart, o: Request): Promise<void> {
-    const mode = this.modeOf(tabId);
+    const mode = this.modeOf(tabId), before = part.text;
     Object.assign(part, { state: "writing", error: undefined, code: undefined, reset_at: undefined,
       delivered: undefined, deliveredAs: undefined, deliverError: undefined });
     this.deps.changed();
@@ -154,7 +159,10 @@ export class Covers {
       if (typeof r?.text !== "string") throw new Error("internal: the helper sent no letter");
       Object.assign(part, { state: "ready", text: r.text, words: typeof r.words === "number" ? r.words : undefined });
       this.deps.changed();
-      await this.deliver(tabId, jobId, part, mode);
+      // automatic: only a field that held nothing at the request and holds nothing, or a letter of ours, now
+      const mayFill = (f: Field, doc: string): boolean => !o.empty
+        || (o.empty.has(fieldKey(f, doc)) && (!f.value || f.value === before || f.value === part.text));
+      await this.deliver(tabId, jobId, part, mode, mayFill);
     } catch (e) {
       const t = toTabError(e);
       Object.assign(part, { state: "failed", error: message(e), code: t.code, reset_at: t.reset_at });
@@ -173,16 +181,17 @@ export class Covers {
     return coverFieldsOf(unionFields(this.deps.frames(tabId) ?? new Map())).some((f) => f.kind === "file") ? "file" : "text";
   }
 
-  /** Puts the letter in each of the form's cover letter fields as they are now: a text field gets the text, a file
-   *  field the PDF (both, when the form has both). The form may have changed since the request: a file field that
-   *  appeared after a text request is left for the next Write. */
-  private async deliver(tabId: number, jobId: number, part: TabPart, mode: "text" | "file"): Promise<void> {
+  /** Puts the letter in each of the form's cover letter fields as they are now (those `mayFill` allows): a text field
+   *  gets the text, a file field the PDF (both, when the form has both). The form may have changed since the request:
+   *  a file field that appeared after a text request is left for the next Write. */
+  private async deliver(tabId: number, jobId: number, part: TabPart, mode: "text" | "file",
+    mayFill: (f: Field, doc: string) => boolean): Promise<void> {
     const frames = this.deps.frames(tabId);
     if (!frames || this.deps.job(tabId)?.job_id !== jobId || part.text === undefined) return;
     const done: string[] = [], failed: string[] = [];
     for (const field of coverFieldsOf(unionFields(frames))) {
       const doc = frames.get(field.frame)?.doc;
-      if (doc === undefined) continue;
+      if (doc === undefined || !mayFill(field, doc)) continue;
       if (field.kind === "file" && mode !== "file") {
         failed.push("The form changed; press Write cover letter again");
       } else if (field.kind === "file") {
