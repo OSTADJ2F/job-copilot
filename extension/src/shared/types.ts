@@ -8,3 +8,24 @@ export interface FillResult { id: string; ok: boolean; got?: unknown; error?: st
 export interface FixAction { do: "click"|"type"|"key"|"wait_for"|"choose"; selector: string; text?: string; key?: string; timeout_ms?: number; }
 export interface HelperRequest { id: number; type: string; [k: string]: unknown; }
 export interface HelperResponse { id: number; ok: boolean; result?: unknown; error?: string; code?: string; reset_at?: string; }
+
+export interface Digest {
+  title?: string; company?: string; one_liner?: string; location?: string; work_mode?: string; salary?: string;
+  seniority?: string; years_required?: string | number; stack?: string[]; must_have?: string[];
+  nice_to_have?: string[]; restrictions?: string[]; flags?: string[]; apply_type?: string;
+}
+export interface DigestResult { key: string; cached: boolean; found: boolean; digest: Digest | null; }
+export interface PageMessage { kind: "page"; url: string; text: string; jsonld: object[]; hint: string | null; }
+export interface TabError { code: string; message: string; reset_at?: string; }
+export interface TabState {
+  url: string;
+  status: "reading" | "ready" | "error";
+  result?: DigestResult;
+  error?: TabError;
+  saved?: boolean;
+  saving?: boolean;
+}
+/** Background to panel, over the port named "panel". */
+export interface PanelPush { state: TabState | null; connected: boolean; }
+/** Panel to background. */
+export interface PanelCommand { kind: "save"; }

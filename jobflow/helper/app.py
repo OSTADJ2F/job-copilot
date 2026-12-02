@@ -1,4 +1,5 @@
 """Message dispatcher: handler registry and the Ctx handed to every handler."""
+import asyncio
 import logging
 import sqlite3
 from dataclasses import dataclass
@@ -60,6 +61,20 @@ async def dispatch(ctx: Ctx, msg: dict) -> dict:
         return {"id": mid, "ok": False, "error": str(e) or type(e).__name__, "code": "internal"}
 
 
+_BACKGROUND: set[asyncio.Task] = set()   # strong refs so tasks are not garbage-collected
+
+
+async def _prewarm(runner: Any) -> None:
+    try:
+        runner.prewarm()
+    except Exception:
+        log.exception("runner prewarm failed")
+
+
 @handler("ping")
 async def ping(ctx: Ctx, msg: dict) -> dict:
+    if callable(getattr(ctx.runner, "prewarm", None)):
+        task = asyncio.create_task(_prewarm(ctx.runner))
+        _BACKGROUND.add(task)
+        task.add_done_callback(_BACKGROUND.discard)
     return {"version": jobflow.__version__}
