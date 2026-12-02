@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 ANSWER_KINDS = {"factual", "freetext", "eeo", "consent"}
-ANSWER_SOURCES = {"user", "profile", "model-approved"}
+ANSWER_SOURCES = {"user", "profile", "model-approved", "inferred"}
 PROFILE_REQUIRED = ("identity.first_name", "identity.last_name", "identity.email")
 
 

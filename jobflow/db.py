@@ -24,14 +24,17 @@ CREATE TABLE IF NOT EXISTS notes(
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 """
 
-PRE_APPLY = {"new", "filtered", "scored", "shortlisted", "approved", "skipped", "prepared"}
+PRE_APPLY = {"new", "filtered", "scored", "shortlisted", "approved", "skipped", "prepared",
+             "saved", "applying"}
 ALLOWED: dict[str, set[str]] = {
     "new": {"scored", "filtered", "shortlisted", "approved", "skipped", "closed", "applied"},
     "filtered": {"new", "approved", "skipped", "applied"},
     "scored": {"shortlisted", "approved", "skipped", "closed", "applied"},
     "shortlisted": {"approved", "skipped", "scored", "closed", "applied"},
     "approved": {"prepared", "skipped", "closed", "applied"},
-    "skipped": {"approved", "new", "applied"},
+    "skipped": {"approved", "new", "applied", "saved"},
+    "saved": {"applying", "skipped", "applied", "closed"},
+    "applying": {"applied", "saved", "skipped", "closed"},
     "prepared": {"applied", "approved", "skipped", "closed"},
     "applied": {"interview", "rejected", "offer", "ghosted"},
     "interview": {"offer", "rejected", "ghosted"},
@@ -86,7 +89,22 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.create_function("nurl", 1, lambda u: norm_url(u) if isinstance(u, str) else u, deterministic=True)
     conn.create_function("fold", 1, lambda s: s.casefold() if isinstance(s, str) else s, deterministic=True)
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
+
+
+def _add_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    if column not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Idempotent upgrade of an existing database for the browser extension."""
+    _add_column(conn, "jobs", "digest", "TEXT")
+    _add_column(conn, "jobs", "board_job_id", "TEXT")
+    _add_column(conn, "applications", "cover_letter_path", "TEXT")
+    conn.execute("CREATE TABLE IF NOT EXISTS digests("
+                 "key TEXT PRIMARY KEY, url TEXT, digest TEXT, posting TEXT, created TEXT)")
 
 
 def upsert_job(conn: sqlite3.Connection, job: Job) -> tuple[int, bool]:
