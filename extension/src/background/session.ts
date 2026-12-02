@@ -221,38 +221,46 @@ export class AppSessions {
     const app = this.apps.get(tabId);
     const job = app?.job;
     if (!app || !job) return { saved: false, filled: false, error: "this tab has no application" };
+    if (app.view.answering?.includes(a.field_id)) return { saved: false, filled: false, error: "already answering" };
     let frame: number | undefined;
     for (const [n, m] of app.frames) if (m.fields.some((f) => f.id === a.field_id)) frame = n;
     const doc = frame === undefined ? undefined : app.frames.get(frame)?.doc;
+    const answering = (on: boolean): void => {
+      const ids = (app.view.answering ?? []).filter((id) => id !== a.field_id);
+      this.set(tabId, app, { answering: on ? [...ids, a.field_id] : ids });
+    };
+    answering(true);
     try {
       await this.deps.ask("answer", { job_id: job.job_id, ...a });
     } catch (e) {
       const error = toTabError(e).message;
+      answering(false);
       this.set(tabId, app, { notice: `Couldn't save: ${error}` });
       return { saved: false, filled: false, error };
     }
     const item: PlanItem = { id: a.field_id, action: "fill", value: a.answer, source: "answers" };
     const result = frame !== undefined && app.frames.get(frame)?.doc === doc
       ? ((await this.deps.fill(tabId, frame, doc!, [item]).catch(() => null)) ?? [])[0] : undefined;
+    const ok = result?.state === "filled" || result?.state === "same";
+    // Counts change only while the question is still listed, so one answer is never counted twice.
     const q = app.view.questions.find((x) => x.id === a.field_id);
-    const view: AppView = { ...app.view, questions: app.view.questions.filter((x) => x.id !== a.field_id) };
+    const view: AppView = { ...app.view, questions: app.view.questions.filter((x) => x.id !== a.field_id),
+      answering: (app.view.answering ?? []).filter((id) => id !== a.field_id) };
     const counts = view.counts && { ...view.counts };
-    if (counts && q) counts.red = Math.max(0, counts.red - 1);   // it was one of the questions "for you"
-    if (result?.state === "filled" || result?.state === "same") {
-      if (counts) counts.filled++;
-      delete view.notice;
-    } else if (result) {   // the frame was there but the answer did not go in (or the user already edited the field)
-      delete view.notice;
-      if (result.state === "failed" && q) {
-        view.red = [...view.red, { id: q.id, frame: q.frame, label: q.question, why: result.error || "value did not stick" }];
-        if (counts) counts.red++;
-      }
-    } else {
+    if (counts && q) {
+      counts.red = Math.max(0, counts.red - 1);   // it was one of the questions "for you"
+      if (ok) counts.filled++;
+    }
+    delete view.notice;
+    if (result && result.state === "failed" && q) {   // the frame was there but the answer did not go in
+      view.red = [...view.red, { id: q.id, frame: q.frame, label: q.question, why: result.error || "value did not stick" }];
+      if (counts) counts.red++;
+    } else if (!result) {
       view.notice = "Saved — the form changed, so it wasn't filled";
     }
     if (counts) view.counts = counts;
     this.set(tabId, app, view);
-    return { saved: true, filled: result?.state === "filled" || result?.state === "same" };
+    return { saved: true, filled: ok };
   }
 
   /** Links the tab: one link per relink generation, shared by the pump, relink and field fix. "dropped": a

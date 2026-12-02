@@ -45,7 +45,7 @@ guess, not a fact: use it with source inferred and a reason that says so, such a
 answer".
   - eeo: the user's own answer to an EEO question (source answers).
   - freetext: an answer written for an earlier application. Use it as context for similar \
-questions, not word for word.
+questions, not word for word. One scoped to another company is only context about the user's voice, never an answer to copy.
   - consent: never use it.
 - "resume": the user's master résumé. "tailored_resume", when present: the résumé tailored for this \
 job.

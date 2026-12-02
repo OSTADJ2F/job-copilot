@@ -181,7 +181,7 @@ def cmd_answer(a) -> dict:
     path = config.data_dir() / "answers.yaml"
     bank = config.load_answers(path)
     if a.action == "list":
-        return {"answers": [x.__dict__ for x in bank]}
+        return {"answers": [{k: v for k, v in x.__dict__.items() if k != "extra"} for x in bank]}
     if not a.from_json:
         raise CommandError("give --from-json with a list of answers")
     items = json.loads(_read_text(a.from_json))

@@ -180,8 +180,8 @@ async function onAnswer(p: chrome.runtime.Port, c: Extract<PanelCommand, { kind:
     if (windowId !== undefined) tabId = (await chrome.tabs.query({ active: true, windowId }))[0]?.id;
   }
   if (tabId === undefined) return;
-  const { field_id, question, answer, options } = c;
-  await apps.answer(tabId, { field_id, question, answer, options });
+  const { field_id, field_kind, question, answer, options } = c;
+  await apps.answer(tabId, { field_id, field_kind, question, answer, options });
 }
 
 // ---- wiring ---------------------------------------------------------------

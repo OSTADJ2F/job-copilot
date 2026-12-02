@@ -445,3 +445,7 @@ async def test_field_fix_rejects_bad_requests(ctx_job):
         reply = await app.dispatch(ctx_job, fix_msg(ctx_job, **kw))
         assert reply["ok"] is False and reply["code"] == "bad_request", kw
         assert not ctx_job.runner.calls
+
+
+async def test_prompt_says_another_companys_free_text_is_context_only(ctx_job):
+    assert "scoped to another company is only context" in await prompt_of(ctx_job)

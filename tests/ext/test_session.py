@@ -347,7 +347,7 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
   window.__on = {}; window.__posted = []; window.__toFrames = []; window.__pushes = [];
   // a reply by type; {byUrl: {...}} picks one by the request's url; {delay} holds it; {error, code} fails it
   const answer = (m) => { let r = replies[m.type]; if (r && r.byUrl) r = r.byUrl[m.url]; if (r === undefined) return;
-    const result = m.type === 'fill_plan' ? {items: m.fields.map((f) => ({id: f.id, action: 'fill', value: 'v', source: 'profile'})), counts: {}} : r;
+    const result = m.type === 'fill_plan' && r === 'computed' ? {items: m.fields.map((f) => ({id: f.id, action: 'fill', value: 'v', source: 'profile'})), counts: {}} : r;
     const reply = r.error ? {id: m.id, ok: false, error: r.error, code: r.code} : {id: m.id, ok: true, result};
     setTimeout(() => helperListeners.forEach((f) => f(reply)), r.delay || 0); };
   window.chrome = {
@@ -409,6 +409,50 @@ def test_background_wiring(page_for, dom_bundle):
     p.wait_for_function("window.__toFrames.at(-1)[1] === 0")
     assert [m["type"] for m in p.evaluate("window.__posted")].count("start_application") == 1
     assert p.evaluate("window.__posted.at(-1)")["job_id"] == 42
+
+
+def test_the_panels_answer_is_saved_and_filled_through_the_real_background(page_for, dom_bundle):
+    url = "https://jobs.lever.co/acme/1234/apply"
+    items = [{"id": "3:0", "action": "fill", "value": "Sam", "source": "profile"},
+             {"id": "3:1", "action": "ask_user", "question": "Authorized to work?"}]
+    replies = {"ping": {}, "start_application": STARTED, "answer": {"ok": True}, "fill_plan": {"items": items, "counts": {}},
+               "digest": {"key": "url:jobs.lever.co/acme/1234", "cached": False, "found": True,
+                          "digest": {"title": "Backend Developer", "company": "Acme"}}}
+    p = page_for("plain_article.html")
+    p.evaluate(FAKE_BACKGROUND_CHROME, replies)
+    p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
+    p.evaluate(PANEL)
+    p.evaluate(SAY, [{"kind": "page", "url": url, "text": "Backend Developer at Acme", "jsonld": [], "hint": None}, 0])
+    p.evaluate(SAY, [{"kind": "frame"}, 3])
+    p.evaluate(SAY, [form(3, [fld("3:0", "Full name"), fld("3:1", "Authorized to work?", "radio", ["Yes", "No"])], doc="dX")
+                     | {"url": url}, 3])
+    p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'done'")
+    assert p.evaluate("window.__pushes.at(-1).app.questions") == [
+        {"id": "3:1", "frame": 3, "kind": "radio", "question": "Authorized to work?", "options": ["Yes", "No"]}]
+    ans = {"kind": "answer", "tabId": 7, "field_id": "3:1", "field_kind": "radio", "question": "Authorized to work?",
+           "answer": "Yes", "options": ["Yes", "No"]}
+    p.evaluate("(m) => window.__panelSays(m)", ans)
+    p.wait_for_function("window.__toFrames.some(([, , c]) => c.items && c.items[0].id === '3:1')")
+    saved = p.evaluate("window.__posted.filter((m) => m.type === 'answer')")
+    assert [{k: v for k, v in m.items() if k != "id"} for m in saved] == [
+        {"type": "answer", "job_id": 42, "field_id": "3:1", "field_kind": "radio", "question": "Authorized to work?",
+         "answer": "Yes", "options": ["Yes", "No"]}]
+    tab, frame, cmd = p.evaluate("window.__toFrames.at(-1)")
+    assert (tab, frame, cmd) == (7, 3, {"kind": "fill", "doc": "dX", "items": [
+        {"id": "3:1", "action": "fill", "value": "Yes", "source": "answers"}]})
+    p.wait_for_function("window.__pushes.at(-1).app.questions.length === 0")
+    assert p.evaluate("window.__pushes.at(-1).app.counts") == {"filled": 2, "amber": 0, "red": 0}
+    # a panel that names no tab answers for the active tab of its window (tab 7)
+    p.evaluate("(m) => window.__panelSays(m)", {k: v for k, v in ans.items() if k != "tabId"} | {"answer": "No"})
+    p.wait_for_function("window.__posted.filter((m) => m.type === 'answer').length === 2")
+    assert p.evaluate("window.__posted.filter((m) => m.type === 'answer')[1].answer") == "No"
+    # a document change before the save returns: saved, not filled (the frame shows another document)
+    n = p.evaluate("window.__toFrames.length")
+    p.evaluate("() => window.__on.committed[0]({tabId: 7, frameId: 3})")
+    p.evaluate("(m) => window.__panelSays(m)", ans)
+    p.wait_for_function("window.__posted.filter((m) => m.type === 'answer').length === 3")
+    p.wait_for_timeout(100)
+    assert p.evaluate("window.__toFrames.length") == n
 
 
 def digest_of(key, delay=0):
@@ -826,7 +870,7 @@ def test_helper_error_while_linking_shows_and_retries(page_for):
 
 # ---- answering a question
 
-ANSWER = {"field_id": "0:1", "question": "Authorized?", "answer": "Yes", "options": ["Yes", "No"]}
+ANSWER = {"field_id": "0:1", "field_kind": "radio", "question": "Authorized?", "answer": "Yes", "options": ["Yes", "No"]}
 SAVED_NOT_FILLED = "Saved — the form changed, so it wasn't filled"
 
 
@@ -902,3 +946,20 @@ def test_answer_that_does_not_stick_moves_to_left_for_you(page_for):
     assert [q["id"] for q in view["questions"]] == ["3:0"]
     assert view["red"] == [{"id": "0:1", "frame": 0, "label": "Authorized?", "why": "value did not stick"}]
     assert view["counts"] == {"filled": 1, "amber": 0, "red": 2}
+
+
+def test_answering_twice_answers_once_and_counts_once(page_for):
+    p = answering(page_for)
+    got = p.evaluate("""async ([a]) => { let open; window.__cfg.gates = {answer: new Promise((r) => { open = r; })};
+      const first = window.__apps.answer(7, a);
+      await window.__until(() => window.__log.asks.some(([t]) => t === 'answer'));
+      const during = window.__apps.view(7).answering;
+      const second = await window.__apps.answer(7, a);                       // a double click while the first is saving
+      window.__cfg.gates = {}; open(); const done = await first;
+      const third = await window.__apps.answer(7, a);                       // and one more after it finished
+      return {during, second, done, third, answering: window.__apps.view(7).answering}; }""", [ANSWER])
+    assert got["during"] == ["0:1"] and got["answering"] == []
+    assert got["second"]["saved"] is False and got["done"] == {"saved": True, "filled": True}
+    assert got["third"] == {"saved": True, "filled": True}                   # a late repeat is saved again, never counted
+    assert [a[0] for a in asks(p)].count("answer") == 2
+    assert p.evaluate("window.__apps.view(7).counts") == {"filled": 2, "amber": 0, "red": 1}

@@ -54,7 +54,7 @@ export interface AppJob { job_id: number; key: string; title?: string; company?:
 /** A question the plan could not answer: the field's id and kind, and its options when it has them. */
 export interface AppQuestion { id: string; frame: number; kind: FieldKind; question: string; options?: string[]; }
 /** The user's answer to a question: the exact option text, or a list of them for a checkbox group. */
-export interface AnswerRequest { field_id: string; question: string; answer: string | string[]; options: string[]; }
+export interface AnswerRequest { field_id: string; field_kind: FieldKind; question: string; answer: string | string[]; options: string[]; }
 /** What answering did: saved to the answers bank, and filled into the form right away (or why not). */
 export interface AnswerOutcome { saved: boolean; filled: boolean; error?: string; }
 /** The panel's application view of one tab. idle: linked, nothing running; ready: auto-fill is off. */
@@ -69,6 +69,8 @@ export interface AppView {
   questions: AppQuestion[];
   /** A line of feedback on the last answer ("Saved — the form changed, so it wasn't filled"). */
   notice?: string;
+  /** Field IDs whose answers are being saved: their controls stay disabled. */
+  answering?: string[];
   error?: TabError;
   autoFill: boolean;
 }

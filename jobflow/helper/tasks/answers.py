@@ -1,8 +1,11 @@
 """The user's answers to questions the fill plan could not answer, saved to the answers bank."""
 from pathlib import Path
 
-from jobflow import config
+from jobflow import config, db, pipeline
 from jobflow.helper.app import Ctx, HelperError, handler
+
+
+FREE_TEXT = {"textarea", "contenteditable"}
 
 
 def _blank(answer) -> bool:
@@ -13,9 +16,10 @@ def _blank(answer) -> bool:
     return answer is None
 
 
-def save_answer(home: Path, q: str, answer, kind: str, source: str, options: list[str] | None) -> None:
-    """Saves one answer to the global scope of data/answers.yaml: replaces the entry with the same normalized
-    question (merging the options seen), else appends one. Entries of other scopes are left alone.
+def save_answer(home: Path, q: str, answer, kind: str, source: str, options: list[str] | None,
+                scope: str = "global") -> None:
+    """Saves one answer to data/answers.yaml: replaces the entry with the same normalized question and scope
+    (merging the options seen), else appends one. Entries of other scopes are left alone.
 
     Atomic with respect to other requests: the helper handles them on one event loop thread, and this is
     synchronous (no `await` between load and save), so no other handler can run in between. Keep it that way."""
@@ -32,12 +36,12 @@ def save_answer(home: Path, q: str, answer, kind: str, source: str, options: lis
     rows = config.load_answers(path)
     seen = list(options or [])
     for row in rows:
-        if row.scope == "global" and row.q == key:
+        if row.scope == scope and row.q == key:
             row.answer, row.source = answer, source
             row.options_seen = list(row.options_seen) + [o for o in seen if o not in row.options_seen]
             break
     else:
-        rows.append(config.Answer(q=key, answer=answer, kind=kind, options_seen=seen, scope="global", source=source))
+        rows.append(config.Answer(q=key, answer=answer, kind=kind, options_seen=seen, scope=scope, source=source))
     config.save_answers(path, rows)
 
 
@@ -50,5 +54,16 @@ async def answer(ctx: Ctx, msg: dict) -> dict:
         raise HelperError("answer must be text or a list of texts", "bad_request")
     if options is not None and not (isinstance(options, list) and all(isinstance(o, str) for o in options)):
         raise HelperError("options must be a list of texts", "bad_request")
-    save_answer(ctx.home, q, a, "factual", "user", options)
+    kind, scope = "factual", "global"
+    if msg.get("field_kind") in FREE_TEXT:
+        # Written for this job's company: another company's "Why us?" must never be filled from it.
+        job_id = msg.get("job_id")
+        if not isinstance(job_id, int) or isinstance(job_id, bool):
+            raise HelperError("a free-text answer needs job_id", "bad_request")
+        try:
+            company = db.get_job(ctx.conn, job_id)["company"]
+        except db.NotFound as e:
+            raise HelperError(str(e), "bad_request")
+        kind, scope = "freetext", f"company:{pipeline.norm_company(company or '')}"
+    save_answer(ctx.home, q, a, kind, "user", options, scope)
     return {"ok": True}

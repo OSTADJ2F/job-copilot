@@ -140,6 +140,10 @@ class Answer:
     options_seen: list = field(default_factory=list)
     scope: str = "global"
     source: str = "user"
+    extra: dict = field(default_factory=dict, repr=False)   # keys of the YAML entry this tool does not know: kept
+
+
+_ANSWER_KEYS = tuple(f.name for f in fields(Answer) if f.name != "extra")   # in file order
 
 
 def load_answers(path: Path) -> list[Answer]:
@@ -150,7 +154,8 @@ def load_answers(path: Path) -> list[Answer]:
     for i, item in enumerate(raw):
         if not isinstance(item, dict) or "q" not in item or "answer" not in item:
             raise ConfigError(f"answers.yaml: entry {i + 1} needs 'q' and 'answer'")
-        a = Answer(**{k: v for k, v in item.items() if k in {f.name for f in fields(Answer)}})
+        a = Answer(**{k: v for k, v in item.items() if k in _ANSWER_KEYS},
+                   extra={k: v for k, v in item.items() if k not in _ANSWER_KEYS})
         if a.kind not in ANSWER_KINDS:
             raise ConfigError(f"answers.yaml: entry {i + 1} has bad kind '{a.kind}'")
         if a.source not in ANSWER_SOURCES:
@@ -161,8 +166,17 @@ def load_answers(path: Path) -> list[Answer]:
 
 
 def save_answers(path: Path, answers: list[Answer]) -> None:
-    rows = [{k: v for k, v in a.__dict__.items()} for a in answers]
-    Path(path).write_text(yaml.safe_dump(rows, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    """Writes the bank through a temp file in the same folder and a rename, so a crash never leaves it half
+    written. Unknown keys of an entry are written back; YAML comments and formatting are not kept."""
+    rows = [{**{k: getattr(a, k) for k in _ANSWER_KEYS}, **{k: v for k, v in a.extra.items() if k not in _ANSWER_KEYS}}
+            for a in answers]
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(yaml.safe_dump(rows, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 
 ATS_NAMES = {"greenhouse", "lever", "ashby"}

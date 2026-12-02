@@ -81,3 +81,44 @@ def test_init_twice_leaves_existing_files_untouched(tmp_path, monkeypatch):
     prof.write_text("mine: true\n", encoding="utf-8")
     main(["init"])
     assert prof.read_text(encoding="utf-8") == "mine: true\n"
+
+
+def test_save_answers_round_trips_unknown_keys_and_non_string_answers(tmp_path):
+    path = tmp_path / "answers.yaml"
+    data = [{"q": "a", "answer": True, "kind": "factual", "options_seen": [], "scope": "global", "source": "user",
+             "note": "keep me", "added": "2026-01-02"},
+            {"q": "b", "answer": ["x", "y"], "kind": "factual", "options_seen": ["x", "y", "z"], "scope": "job:7",
+             "source": "profile"},
+            {"q": "c", "answer": 3, "kind": "eeo"}]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    config.save_answers(path, config.load_answers(path))
+    got = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert got[0] == data[0] and got[1] == data[1]
+    assert got[2] == {"q": "c", "answer": 3, "kind": "eeo", "options_seen": [], "scope": "global", "source": "user"}
+    assert list(got[0]) == ["q", "answer", "kind", "options_seen", "scope", "source", "note", "added"]
+    assert [a.answer for a in config.load_answers(path)] == [True, ["x", "y"], 3]
+
+
+def test_a_failed_write_leaves_the_bank_intact(tmp_path, monkeypatch):
+    path = tmp_path / "answers.yaml"
+    config.save_answers(path, [config.Answer(q="a", answer="Yes")])
+    before = path.read_bytes()
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config.yaml, "safe_dump", boom)
+    with pytest.raises(OSError):
+        config.save_answers(path, [config.Answer(q="a", answer="No"), config.Answer(q="b", answer="x")])
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["answers.yaml"]   # no temp file left behind
+    # a crash between writing the temp file and the rename keeps the old bank too
+    monkeypatch.undo()
+
+    def no_replace(*a, **k):
+        raise OSError("killed")
+
+    monkeypatch.setattr(config.os, "replace", no_replace)
+    with pytest.raises(OSError):
+        config.save_answers(path, [config.Answer(q="a", answer="No")])
+    assert path.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == ["answers.yaml"]
