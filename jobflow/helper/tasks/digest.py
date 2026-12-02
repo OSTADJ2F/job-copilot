@@ -1,12 +1,15 @@
 """Digest of the job posting on the open page, cached per posting."""
 import json
+import logging
 import re
 
-from jobflow import db
+from jobflow import commands, db
 from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.helper.claude import data_block
 from jobflow.helper.tasks import documents
+
+log = logging.getLogger("jobflow.helper")
 
 MAX_TEXT = 60_000
 MAX_URL = 2_000
@@ -126,10 +129,18 @@ def _key(msg: dict, task: str) -> str:
 
 
 def _job_for(ctx: Ctx, key: str, status: str) -> int:
+    """The job for `key` (see store.ensure_job). A job created or moved rewrites tracker.csv and dashboard.html."""
+    before = ctx.conn.execute("SELECT status FROM jobs WHERE dedupe_key=?", (key,)).fetchone()
     try:
-        return store.ensure_job(ctx.conn, key, status)
+        job_id = store.ensure_job(ctx.conn, key, status)
     except KeyError:
         raise HelperError(f"no job or cached digest for {key}", "bad_request") from None
+    if before is None or before["status"] != db.get_job(ctx.conn, job_id)["status"]:
+        try:
+            commands.refresh_tracker(ctx.conn)
+        except Exception:   # the job is saved; a tracker file that can't be written must not undo that
+            log.warning("tracker not refreshed", exc_info=True)
+    return job_id
 
 
 @handler("save")

@@ -54,6 +54,25 @@ async def test_save_creates_saved_job_once(ctx):
     assert row["status"] == "saved"
 
 
+async def test_save_and_start_application_refresh_the_tracker_when_they_change_a_job(ctx, monkeypatch):
+    from jobflow import commands
+    refreshed = []
+    real = commands.refresh_tracker
+    monkeypatch.setattr(commands, "refresh_tracker", lambda conn: refreshed.append(1) or real(conn))
+    ctx.runner = FakeRunner({"digest": [FOUND]})
+    r = await digest.digest(ctx, URL, "page", [], None)
+    page = ctx.home / "data" / "dashboard.html"
+    await app.dispatch(ctx, {"id": 1, "type": "save", "key": r["key"]})
+    assert len(refreshed) == 1 and 'data-stage="saved">1<' in page.read_text(encoding="utf-8")
+    assert "Acme" in (ctx.home / "data" / "tracker.csv").read_text(encoding="utf-8")
+    await app.dispatch(ctx, {"id": 2, "type": "save", "key": r["key"]})                   # nothing changed
+    assert len(refreshed) == 1
+    await app.dispatch(ctx, {"id": 3, "type": "start_application", "key": r["key"]})      # saved -> applying
+    assert len(refreshed) == 2 and 'data-stage="applying">1<' in page.read_text(encoding="utf-8")
+    await app.dispatch(ctx, {"id": 4, "type": "start_application", "key": r["key"]})
+    assert len(refreshed) == 2
+
+
 async def test_save_without_cached_digest_is_bad_request(ctx):
     reply = await app.dispatch(ctx, {"id": 1, "type": "save", "key": "linkedin:1"})
     assert reply["ok"] is False and reply["code"] == "bad_request"

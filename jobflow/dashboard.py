@@ -11,9 +11,11 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-STAGES = ["shortlisted", "approved", "prepared", "applied", "interview", "offer"]     # drawn as bars
-OTHER = ["new", "scored", "rejected", "ghosted", "skipped", "filtered", "closed"]       # one line of counts
-OPEN = ("shortlisted", "approved", "prepared", "applied", "interview")
+STAGES = ["saved", "applying", "applied", "interview", "offer"]                         # drawn as bars
+# One line of counts; shortlisted, approved and prepared come from the retired feed search and script filler.
+OTHER = ["rejected", "ghosted", "skipped", "closed", "shortlisted", "approved", "prepared", "new", "scored",
+         "filtered"]
+OPEN = ("saved", "applying", "shortlisted", "approved", "prepared", "applied", "interview")
 
 CSS = """
 :root{--surface:#fcfcfb;--panel:#ffffff;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--grid:#e1e0d9;
@@ -86,8 +88,9 @@ def render(conn: sqlite3.Connection, today: str) -> str:
     marks = ",".join("?" * len(OPEN))
     open_rows = conn.execute(
         f"SELECT * FROM jobs WHERE status IN ({marks}) ORDER BY "
-        f"CASE status WHEN 'interview' THEN 0 WHEN 'applied' THEN 1 WHEN 'prepared' THEN 2 "
-        f"WHEN 'approved' THEN 3 ELSE 4 END, score IS NULL, score DESC LIMIT 200", OPEN).fetchall()
+        f"CASE status WHEN 'interview' THEN 0 WHEN 'applied' THEN 1 WHEN 'applying' THEN 2 WHEN 'saved' THEN 3 "
+        f"WHEN 'prepared' THEN 4 WHEN 'approved' THEN 5 ELSE 6 END, score IS NULL, score DESC, id DESC LIMIT 200",
+        OPEN).fetchall()
     recent = conn.execute(
         "SELECT j.id, j.company, j.title, j.url, a.applied_at, a.outcome FROM applications a "
         "JOIN jobs j ON j.id = a.job_id WHERE a.applied_at IS NOT NULL ORDER BY a.applied_at DESC LIMIT 25").fetchall()

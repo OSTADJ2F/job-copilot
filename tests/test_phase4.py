@@ -76,6 +76,20 @@ def test_dashboard_shows_funnel_and_due(home, conn, capsys):
     assert "Acme" in due and "Beta" not in due
 
 
+def test_dashboard_counts_and_lists_saved_and_applying_jobs(home, conn, capsys):
+    job(conn, 1, status="saved", company="Acme")
+    job(conn, 2, status="applying", company="Beta")
+    conn.commit()
+    run(capsys, "dashboard")
+    html = page(home)
+    bars = html[html.index('class="bars"'):html.index('class="other"')]
+    assert 'data-stage="saved">1<' in bars and 'data-stage="applying">1<' in bars
+    open_ = html[html.index('id="open"'):]
+    open_ = open_[:open_.index("</section>")]
+    assert "Acme" in open_ and "Beta" in open_ and "Nothing in progress" not in open_
+    assert open_.index("Beta") < open_.index("Acme")   # applying before saved
+
+
 def test_status_change_refreshes_dashboard(home, conn, capsys):
     a = job(conn, 1, "apply", 90, status="shortlisted", company="Acme")
     conn.commit()
