@@ -112,6 +112,7 @@ def fake(monkeypatch, resume):
 
     def make(_home, **kw):
         runners.append(CloseableRunner({"resume_map": [everything_editable(resume)]}, validate=True))
+        runners[-1].kw = kw
         return runners[-1]
 
     monkeypatch.setattr(claude, "SdkRunner", make)
@@ -134,6 +135,11 @@ def test_cli_builds_writes_and_lists_editable(home, resume, fake, capsys):
     assert fake[0].closed
     saved = yaml.safe_load((home / "data" / "resume-map.yaml").read_text(encoding="utf-8"))
     assert saved["sha256"] and saved["blocks"]["p5.r0-0"]["editable"] is True
+
+
+def test_cli_keeps_no_spare_claude_client_warm(home, resume, fake, capsys):
+    run(capsys)
+    assert fake[0].kw.get("warm") == 0   # one call, then the command exits
 
 
 def test_cli_truncates_text_to_120(home, resume, fake, capsys):

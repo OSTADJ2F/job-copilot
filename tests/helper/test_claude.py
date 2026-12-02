@@ -404,6 +404,7 @@ def test_selftest_reports_model_tools_and_latency(tmp_path, monkeypatch, capsys)
     assert out["api_key_source"] == "none"
     assert isinstance(out["latency_ms"], int)
     assert not any(c.connected for c in backend.clients)
+    assert len(backend.clients) == 1 and backend.clients[0].queried   # warmed once, no replacement started
 
 
 def test_selftest_fails_when_an_api_key_is_used(tmp_path, monkeypatch, capsys):

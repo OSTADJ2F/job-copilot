@@ -13,9 +13,11 @@ SELFTEST_SCHEMA = {"type": "object", "properties": {"ok": {"const": True}},
 
 
 async def _selftest(runner) -> dict:
+    """`runner` warms one client; the run takes it, and no replacement is started (the command then exits)."""
     start = time.perf_counter()
     runner.prewarm()
     await runner.settle()
+    runner.warm = 0
     warm = time.perf_counter()
     try:
         await runner.run("selftest", "This is a connection check. Set ok to true.", SELFTEST_SCHEMA)
@@ -82,7 +84,7 @@ def _listing(resume_map: dict) -> dict:
 async def _build_map(resume: Path) -> dict:
     from .helper import claude
     from .resume import resume_map
-    runner = claude.SdkRunner(config.home())
+    runner = claude.SdkRunner(config.home(), warm=0)   # one call, then the command exits: no client kept warm
     try:
         return await resume_map.build_map(runner, resume)
     finally:
