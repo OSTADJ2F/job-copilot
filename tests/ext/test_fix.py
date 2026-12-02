@@ -1,0 +1,140 @@
+"""fixField: the driver around runActions: container choice, refusals, read-back parity with fillField, rounds."""
+
+GREEN, AMBER, RED = "rgb(22, 163, 74)", "rgb(245, 158, 11)", "rgb(220, 38, 38)"
+TRIGGER = "button[aria-haspopup=listbox]"
+OPEN_AND_CHOOSE = [{"do": "click", "selector": TRIGGER},
+                   {"do": "wait_for", "selector": "[role=option]", "timeout_ms": 1000},
+                   {"do": "choose", "selector": "[role=listbox]", "text": "canada"}]
+
+
+def field(fid, kind="text", label="x"):
+    return {"id": fid, "frame": 0, "kind": kind, "label": label, "required": False, "value": ""}
+
+
+def workday_country(page):
+    return next(f for f in page.evaluate("__jc.snapshot.snapshotFields(document, 0)") if f["label"] == "Country")
+
+
+class Asker:
+    """A scripted `ask`: replies with the next list of actions and remembers every request."""
+
+    def __init__(self, page, *replies):
+        self.replies, self.requests = list(replies), []
+        page.expose_function("ask", self)
+
+    def __call__(self, req):
+        self.requests.append(req)
+        return self.replies.pop(0) if self.replies else []
+
+
+def fix(page, f, target, options=None):
+    return page.evaluate("([f, t, o]) => __jc.fill.fixField(f, t, (r) => window.ask(r), o ?? {})", [f, target, options])
+
+
+def outline_of(page, selector):
+    return page.evaluate("(s) => getComputedStyle(document.querySelector(s)).outlineColor", selector)
+
+
+def test_fix_field_runs_actions_and_outlines(page_for):
+    p = page_for("workday_step.html")
+    f = workday_country(p)
+    ask = Asker(p, OPEN_AND_CHOOSE)
+    res = fix(p, f, "Canada", {"attempts": ["generic fill: nope"]})
+    assert res == {"id": f["id"], "ok": True, "got": "Canada"}
+    assert len(ask.requests) == 1 and ask.requests[0]["attempts"] == ["generic fill: nope"]
+    assert ask.requests[0]["target"] == "Canada" and "aria-haspopup" in ask.requests[0]["html"]
+    assert outline_of(p, "#input-4") == AMBER
+
+
+def test_fix_field_uses_the_given_ok_colour(page_for):
+    p = page_for("workday_step.html")
+    Asker(p, OPEN_AND_CHOOSE)
+    assert fix(p, workday_country(p), "Canada", {"onOk": "green"})["ok"] is True
+    assert outline_of(p, "#input-4") == GREEN
+
+
+def test_fix_field_gives_up_after_two_rounds_and_reports_skips(page_for):
+    p = page_for("workday_step.html")
+    f = workday_country(p)
+    ask = Asker(p, [{"do": "click", "selector": "#input-5"}, {"do": "click", "selector": TRIGGER}],
+                [{"do": "key", "selector": TRIGGER, "key": "Escape"}], [{"do": "click", "selector": TRIGGER}])
+    res = fix(p, f, "Canada")
+    assert res["ok"] is False and res["error"] == "value did not stick"
+    assert len(ask.requests) == 2
+    second = " ".join(ask.requests[1]["attempts"])
+    assert "round 1" in second and "skipped" in second and "#input-5" in second
+    assert outline_of(p, "#input-4") == RED
+
+
+def test_fix_field_refuses_consent_without_asking(page_for):
+    p = page_for("fix_widgets.html")
+    ask = Asker(p, [{"do": "click", "selector": "#ag"}])
+    res = fix(p, field("0:5", "checkbox", "I agree to the terms"), True)
+    assert res == {"id": "0:5", "ok": False, "error": "refused"} and ask.requests == []
+    p2 = page_for("workday_step.html")
+    ask2 = Asker(p2)
+    assert fix(p2, workday_country(p2), "I agree")["error"] == "refused" and ask2.requests == []
+    p3 = page_for("fix_widgets.html")
+    ask3 = Asker(p3)
+    assert fix(p3, field("0:3", "checkbox_group", "Languages"), ["Python", "I agree to the terms"])["error"] == "refused"
+    assert fix(p3, field("0:1"), "  ")["error"] == "no value" and ask3.requests == []
+
+
+def test_text_readback_is_exact_like_fill_field(page_for):
+    p = page_for("fix_widgets.html")
+    Asker(p, [{"do": "type", "selector": "#txt", "text": "Ada"}], [{"do": "type", "selector": "#txt", "text": "Ada"}])
+    assert fix(p, field("0:1"), "ada")["ok"] is False          # fillField needs the exact text, case included
+    p2 = page_for("fix_widgets.html")
+    Asker(p2, [{"do": "type", "selector": "#txt", "text": "Ada"}])
+    assert fix(p2, field("0:1"), "Ada")["ok"] is True
+
+
+def test_contenteditable_readback_is_exact_like_fill_field(page_for):
+    p = page_for("fix_widgets.html")
+    Asker(p, [{"do": "type", "selector": "#ce", "text": "Hello"}], [])
+    assert fix(p, field("0:2", "contenteditable"), "hello")["ok"] is False
+    p2 = page_for("fix_widgets.html")
+    Asker(p2, [{"do": "type", "selector": "#ce", "text": "Hello"}])
+    assert fix(p2, field("0:2", "contenteditable"), "Hello")["ok"] is True
+
+
+def test_checkbox_group_readback_ignores_consent_options_like_fill_field(page_for):
+    p = page_for("fix_widgets.html")          # the consent box starts ticked; it is the user's, so it doesn't count
+    Asker(p, [{"do": "click", "selector": "#g1"}])
+    res = fix(p, field("0:3", "checkbox_group", "Languages"), ["Python"])
+    assert res["ok"] is True
+    assert p.evaluate("document.getElementById('g2').checked") is True      # never unticked either
+
+
+def test_custom_checkbox_is_read_from_aria_checked(page_for):
+    p = page_for("fix_widgets.html")
+    Asker(p, [{"do": "click", "selector": "#cc"}])
+    assert fix(p, field("0:4", "checkbox", "Open to remote work"), True) == {"id": "0:4", "ok": True, "got": True}
+    p2 = page_for("fix_widgets.html")
+    Asker(p2, [{"do": "click", "selector": "#cc"}])
+    assert fix(p2, field("0:4", "checkbox", "Open to remote work"), False)["ok"] is False   # the click turned it on
+
+
+def test_container_in_a_plain_form_excludes_the_rest_of_the_form(page_for):
+    p = page_for("fix_widgets.html")
+    ask = Asker(p, [])
+    fix(p, field("0:6"), "Ada")
+    html = ask.requests[0]["html"]
+    assert 'data-jc-id="0:6"' in html and "OTHER" not in html and "Send" not in html and "<form" not in html
+
+
+def test_oversize_container_still_contains_the_field(page_for):
+    p = page_for("fix_widgets.html")
+    ask = Asker(p, [])
+    fix(p, field("0:7", "contenteditable", "Story"), "x")
+    html = ask.requests[0]["html"]
+    assert len(html) == 8000 and 'data-jc-id="0:7"' in html
+
+
+def test_oversize_wrapper_falls_back_to_the_widget(page_for):
+    p = page_for("fix_widgets.html")
+    p.evaluate("document.getElementById('ta').insertAdjacentHTML('beforeend', '<p>' + 'filler '.repeat(3000) + '</p>')")
+    ask = Asker(p, [])
+    fix(p, field("0:1"), "Ada")
+    html = ask.requests[0]["html"]
+    assert 'data-jc-id="0:1"' in html and len(html) <= 8000 and "filler" not in html

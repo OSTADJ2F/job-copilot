@@ -1,10 +1,12 @@
-import type { Field, FillResult, FixAction, FixRequest, PlanItem } from "../shared/types";
+import type { Field, FillResult, FixAction, FixRequest } from "../shared/types";
 import { runActions } from "./actions";
-import { clean, norm, optionLabel, singleLabel } from "./labels";
+import { norm, optionLabel } from "./labels";
 import { outline, type OutlineColor } from "./mark";
+import { containerOf, htmlOf } from "./scope";
 import { afterFrames, comboValue, deepAll, listboxOf } from "./snapshot";
+import { checkValue, list, refusal, text, truthy, type Value } from "./verify";
 import {
-  CONSENT, choices, fieldElement, fold, forbidden, groupMembers, inOurClick, matchText, readSelect, setChecked, setCombo,
+  CONSENT, choices, fieldElement, fold, groupMembers, inOurClick, matchText, setChecked, setCombo,
   setEditable, setSelect, setText,
 } from "./widgets";
 
@@ -19,21 +21,12 @@ import {
  * leave them alone.
  */
 
-type Value = PlanItem["value"];
-
 const TEXT_KINDS = new Set(["text", "textarea", "email", "tel", "number", "date"]);
 const NOT_EDITS = new Set(["Tab", "Shift", "Control", "Alt", "Meta", "Escape"]);   // moving around, not answering
 const edited = new Set<string>();
 let queue: Promise<unknown> = Promise.resolve();
 let tracking = false;
 
-const text = (v: Value): string => (Array.isArray(v) ? v.join(", ") : String(v));
-const list = (v: Value): string[] => (Array.isArray(v) ? v : [String(v)]);
-const truthy = (v: Value): boolean => v === true || /^(true|yes|on|checked)$/i.test(String(v));
-/** No value to write: missing, blank, or (for a single-value field) an empty list. [] for a multi-value
- *  field means "none of them". */
-const empty = (v: Value, multi: boolean): boolean => v === undefined || v === null
-  || (Array.isArray(v) ? !multi && !v.some((s) => norm(s)) : typeof v === "string" && !norm(v));
 const refused = (id: string): FillResult => ({ id, ok: false, error: "refused" });
 const readBack = (id: string, got: unknown, ok: boolean): FillResult =>
   ok ? { id, ok, got } : { id, ok, got, error: "value did not stick" };
@@ -50,9 +43,8 @@ async function fillOne(field: Field, value: Value): Promise<FillResult> {
   try {
     const el = fieldElement(id);
     if (!el) return { id, ok: false, error: "not found" };
-    if ((el instanceof HTMLInputElement && el.type === "password") || forbidden(el)) return refused(id);
-    const multi = field.kind === "checkbox_group" || (el instanceof HTMLSelectElement && el.multiple);
-    if (empty(value, multi)) return { id, ok: false, error: "no value" };
+    const no = refusal(field, el, value);
+    if (no) return no === "refused" ? refused(id) : { id, ok: false, error: no };
     return await byKind(field, el, value);
   } catch (e) {
     return { id, ok: false, error: String(e) };
@@ -65,71 +57,66 @@ async function byKind(field: Field, el: HTMLElement, value: Value): Promise<Fill
   if (TEXT_KINDS.has(kind) && (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)) {
     setText(el, text(value));
     await settle();
-    return readBack(id, el.value, el.value === text(value));
+    const r = checkValue(field, el, value);
+    return readBack(id, r.got, r.ok);
   }
   if (kind === "select" && el instanceof HTMLSelectElement) {
     const wanted = el.multiple ? list(value) : [text(value)];
-    const read = (): string | string[] => (el.multiple ? readSelect(el) : readSelect(el)[0] ?? "");
     const opts = choices(el);
     const picks = wanted.map((w) => matchText(opts.map((o) => o.text), w));
-    if (picks.includes(-1)) return { id, ok: false, got: read(), error: "no matching option" };
-    const chosen = picks.map((i) => opts[i]);
-    if (chosen.some((o) => CONSENT.test(o.text))) return refused(id);
-    setSelect(el, chosen);
+    if (picks.includes(-1)) return { id, ok: false, got: checkValue(field, el, value).got, error: "no matching option" };
+    setSelect(el, picks.map((i) => opts[i]));
     await settle();
-    const got = readSelect(el);
-    return readBack(id, read(), got.length === wanted.length && wanted.every((w) => got.some((g) => fold(g) === fold(w))));
+    const r = checkValue(field, el, value);
+    return readBack(id, r.got, r.ok);
   }
   if (kind === "radio") {
     const members = groupMembers(el, id);
-    const labels = members.map(optionLabel);
-    const read = (): string | null => labels[members.findIndex((m) => m.checked)] ?? null;
-    const i = matchText(labels, text(value));
-    if (i < 0) return { id, ok: false, got: read(), error: "no matching option" };
-    if (CONSENT.test(labels[i])) return refused(id);
+    const i = matchText(members.map(optionLabel), text(value));
+    if (i < 0) return { id, ok: false, got: checkValue(field, el, value).got, error: "no matching option" };
     setChecked(members[i], true);
     await settle();
-    return readBack(id, read(), members[i].checked);
+    const r = checkValue(field, el, value);
+    return readBack(id, r.got, r.ok);
   }
-  if (kind === "checkbox_group") return fillGroup(id, el, list(value), settle);
+  if (kind === "checkbox_group") return fillGroup(field, el, list(value), settle);
   if (kind === "checkbox" && el instanceof HTMLInputElement) {
-    if (CONSENT.test(field.label) || CONSENT.test(clean(singleLabel(el)))) return refused(id);
-    const on = truthy(value);
-    setChecked(el, on);
+    setChecked(el, truthy(value));
     await settle();
-    return readBack(id, el.checked, el.checked === on);
+    const r = checkValue(field, el, value);
+    return readBack(id, r.got, r.ok);
   }
   if (kind === "combobox") return fillCombo(id, el, text(value), settle);
   if (kind === "contenteditable") {
     setEditable(el, text(value));
     await settle();
-    const got = norm(el.innerText);
-    return readBack(id, got, got === norm(text(value)));
+    const r = checkValue(field, el, value);
+    return readBack(id, r.got, r.ok);
   }
   return { id, ok: false, error: `cannot fill a ${kind} field here` };
 }
 
 /** Ticks exactly the wanted options, after checking every one exists (else nothing changes). A consent
  *  option is the user's alone: never ticked or unticked, and asking for it is refused. */
-async function fillGroup(id: string, el: HTMLElement, wanted: string[], settle: () => Promise<void>): Promise<FillResult> {
+async function fillGroup(field: Field, el: HTMLElement, wanted: string[], settle: () => Promise<void>): Promise<FillResult> {
+  const { id } = field;
   const members = groupMembers(el, id);
   const labels = members.map(optionLabel);
-  const got = (): string[] => labels.filter((_, j) => members[j].checked);
   const missing = wanted.find((w) => matchText(labels, w) < 0);
-  if (missing !== undefined) return { id, ok: false, got: got(), error: `option not found: ${missing}` };
+  if (missing !== undefined) return { id, ok: false, got: checkValue(field, el, wanted).got, error: `option not found: ${missing}` };
   const asked = new Set(wanted.map((w) => matchText(labels, w)));
   const consent = labels.map((l) => CONSENT.test(l));
   members.forEach((m, j) => { if (!consent[j]) setChecked(m, asked.has(j)); });
   await settle();
-  if (consent.some((c, j) => c && asked.has(j))) return { id, ok: false, got: got(), error: "refused" };
-  return readBack(id, got(), members.every((m, j) => consent[j] || m.checked === asked.has(j)));
+  const r = checkValue(field, el, wanted);
+  if (consent.some((c, j) => c && asked.has(j))) return { id, ok: false, got: r.got, error: "refused" };
+  return readBack(id, r.got, r.ok);
 }
 
 /** Picks an option, then reads what the combobox shows. ok only when it shows exactly the value; an
  *  option that merely starts like it is an "inexact pick". A combobox already showing the value is left alone. */
 async function fillCombo(id: string, el: HTMLElement, want: string, settle: () => Promise<void>): Promise<FillResult> {
   const same = (s: string): boolean => fold(s) === fold(want);
-  if (CONSENT.test(want)) return refused(id);
   if (same(comboValue(el))) return { id, ok: true, got: comboValue(el) };
   const { outcome, picked } = await setCombo(el, want);
   await settle();
@@ -146,42 +133,16 @@ async function fillCombo(id: string, el: HTMLElement, want: string, settle: () =
 // ---- field fix
 
 const FIX_ROUNDS = 2;
-const HTML_CAP = 8000;
 type Target = FixRequest["target"];
 type Ask = (req: FixRequest) => Promise<FixAction[]>;
 
-/** What the field shows, as a list of values: the selected / checked / typed text. */
-function shownValues(field: Field, el: HTMLElement): string[] {
-  if (el instanceof HTMLSelectElement) return readSelect(el);
-  if (field.kind === "radio" || field.kind === "checkbox_group") {
-    return groupMembers(el, field.id).filter((m) => m.checked).map(optionLabel);
-  }
-  if (el instanceof HTMLInputElement && el.type === "checkbox") return [String(el.checked)];
-  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return [el.value];
-  if (field.kind === "combobox") return [comboValue(el)];
-  return [norm(el.innerText)];
-}
-
-/** Exactly the target (case and spacing aside): the same rule as fillField's read-back. */
-function showsTarget(field: Field, el: HTMLElement, target: Target): boolean {
-  const got = shownValues(field, el).map(fold);
-  const want = (field.kind === "checkbox" ? [String(truthy(target))] : list(target)).map(fold);
-  return got.length === want.length && want.every((w) => got.includes(w));
-}
-
-/** The nearest ancestor holding more than one child: the widget's whole markup, label and trigger included. */
-function containerOf(el: HTMLElement): HTMLElement {
-  let c = el.parentElement;
-  while (c && c.children.length < 2 && c.parentElement) c = c.parentElement;
-  return c ?? el;
-}
-
 /**
  * For a field whose value did not stick: asks (`ask`, injected: Claude through the helper) for a list of
- * actions given the widget's HTML, runs them inside its container and reads the field back. At most two
- * rounds; the field is outlined `onOk` (default amber) when it shows the target, else red. `attempts` seeds
- * what was already tried. Refused, as in fillField: password inputs, submit-type and submit/next buttons,
- * consent values.
+ * actions given the widget's HTML, runs them inside its container (see scope.ts and actions.ts for what
+ * they can reach) and reads the field back with fillField's own rule. At most two rounds; the field is
+ * outlined `onOk` (default amber) when it shows the target, else red. `attempts` seeds what was already
+ * tried; skipped actions and the reasons go to the next round. Refused before anything is asked, as in
+ * fillField: password inputs, submit buttons, consent choices, an empty value.
  */
 export function fixField(field: Field, target: Target, ask: Ask,
   opts: { attempts?: string[]; onOk?: OutlineColor } = {}): Promise<FillResult> {
@@ -193,32 +154,33 @@ export function fixField(field: Field, target: Target, ask: Ask,
 async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?: string[]; onOk?: OutlineColor }): Promise<FillResult> {
   const { id } = field;
   const attempts = [...(opts.attempts ?? [])];
-  let got: string[] | undefined;
+  let got: unknown;
   try {
     const el = fieldElement(id);
     if (!el) return { id, ok: false, error: "not found" };
-    if ((el instanceof HTMLInputElement && el.type === "password") || forbidden(el) || list(target).some((t) => CONSENT.test(t))) {
-      return refused(id);
-    }
-    const container = containerOf(el);
+    const no = refusal(field, el, target, true);
+    if (no) return no === "refused" ? refused(id) : { id, ok: false, error: no };
+    const container = containerOf(field, el);
     for (let round = 1; round <= FIX_ROUNDS; round++) {
-      const actions = await ask({ field, html: container.outerHTML.slice(0, HTML_CAP), target, attempts: [...attempts] });
+      const actions = await ask({ field, html: htmlOf(container, el), target, attempts: [...attempts] });
       if (!actions.length) { attempts.push(`round ${round}: no actions`); break; }
-      await runActions(container, actions);
+      const { skipped } = await runActions(container, actions, el);
       await afterFrames(el.ownerDocument.defaultView ?? window);
-      got = shownValues(field, el);
-      if (showsTarget(field, el, target)) {
+      const r = checkValue(field, el, target);
+      got = r.got;
+      if (r.ok) {
         outline(field, opts.onOk ?? "amber");
-        return { id, ok: true, got: got.length === 1 ? got[0] : got };
+        return { id, ok: true, got };
       }
-      attempts.push(`round ${round}: ${JSON.stringify(actions)}; the field shows ${JSON.stringify(got)}`);
+      const why = skipped.map((s) => `${JSON.stringify(s.action)} skipped: ${s.why}`).join("; ");
+      attempts.push(`round ${round}: ${JSON.stringify(actions)}${why ? `; ${why}` : ""}; the field shows ${JSON.stringify(got)}`);
     }
   } catch (e) {
     outline(field, "red");
     return { id, ok: false, error: String(e) };
   }
   outline(field, "red");
-  return { id, ok: false, got: got && got.length === 1 ? got[0] : got, error: "value did not stick" };
+  return { id, ok: false, got, error: "value did not stick" };
 }
 
 // ---- user edits
