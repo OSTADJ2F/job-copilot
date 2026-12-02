@@ -39,7 +39,15 @@ class RevertError(Exception):
     """A revert the saved state does not allow."""
 
 
-CODES = ((StaleMapError, "stale_map"), (NoResumeError, "no_resume"), (PageCountError, "page_count"))
+class RevertIncompleteError(Exception):
+    """A revert replaced resume.docx but could not finish (the PDF or tailor.json)."""
+
+    def __init__(self, message: str = "Undo didn't finish; re-run tailoring"):
+        super().__init__(message)
+
+
+CODES = ((StaleMapError, "stale_map"), (NoResumeError, "no_resume"), (PageCountError, "page_count"),
+         (RevertIncompleteError, "revert_incomplete"))
 
 
 def read_state(folder: Path) -> dict | None:

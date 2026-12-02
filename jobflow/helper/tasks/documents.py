@@ -114,6 +114,9 @@ async def resume_revert_handler(ctx: Ctx, msg: dict) -> dict:
         record = await _track(ctx, job_id, tailor.revert(ctx.home, folder, block_id))
     except state.RevertError as e:
         raise HelperError(str(e), "bad_request") from None
+    except state.RevertIncompleteError as e:   # tailor.json now says failed: tell the panel, then report it
+        ctx.emit(_event(job_id, {"state": "failed", **state.failure(e)}))
+        raise
     ctx.emit(_event(job_id, record))
     return {"state": record["state"], "changes": state.changes(record), "edits": record["edits"],
             "pages": record["pages"]}

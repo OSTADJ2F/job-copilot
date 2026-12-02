@@ -57,8 +57,8 @@ Fact-check the edits made to the user's résumé.
 
 The data blocks hold:
 - edits: one JSON object per line: block_id, original (the block's text in the original résumé), \
-edited (its new text) and new_terms (words of the edited text found nowhere in the original résumé \
-or the profile).
+edited (its new text) and new_terms (a hint: words and acronyms of the edited text that appear \
+nowhere in the sources).
 - resume: the whole original résumé, as plain text.
 - profile: the user's profile (YAML).
 
@@ -67,8 +67,9 @@ the profile. Flag every claim in the edited text that these sources do not suppo
 technology, employer, title, date, number, metric, scope, seniority or result that is new, or stronger \
 than the sources state. Rewording with the same meaning is supported; another name for something the \
 sources show is supported.
-Check each of an edit's new_terms in particular, and flag every one the sources do not support; an \
-ordinary word that states no fact about the user needs no support.
+new_terms are words and acronyms that appear nowhere in the sources: flag each one the sources do not \
+support, but check every claim in the edit, not only these. An ordinary word that states no fact about \
+the user needs no support.
 Use only the block_id values listed in the edits block.
 
 Reply with unsupported: one entry per flagged claim, with its block_id and the claim (quote the words \

@@ -2,7 +2,8 @@
 
 Claude classifies each block once; code then forces the safe locks whatever Claude says. The map is
 kept in data/resume-map.yaml, keyed by the résumé file's sha256, so a changed résumé needs a new map.
-Tailoring caches the résumé's page count there too, as the top-level `pages`."""
+Tailoring caches the résumé's page count there too, as Word rendered it: the top-level `pages`, with
+`pages_engine: word` naming the renderer. A LibreOffice count is never cached, since its layout can differ."""
 import json
 import os
 import re

@@ -13,7 +13,7 @@ from jobflow.helper.tasks import documents
 from jobflow.resume import resume_map, tailor
 from jobflow.resume.blocks import extract_blocks, file_sha256, plain_text
 from jobflow.resume.tailor import StaleMapError, check_edits, check_reorders
-from jobflow.resume.tailor_checks import new_terms, numbers, terms
+from jobflow.resume.tailor_checks import new_terms, numbers, profile_facts, terms
 from jobflow.resume.tailor_state import NoResumeError, PageCountError
 from tests.helper.conftest import ctx, ctx_job, events  # noqa: F401  (fixtures for the handler tests)
 from tests.resume.conftest import fixture_map, save_current_map
@@ -80,10 +80,13 @@ def test_check_drops_new_number():
     assert check_edits(MAP, [edit("p7.r0-0", ten)], PROFILE, ORIGINAL)[1] == [
         {"block_id": "p7.r0-0", "why": "new number: 10"}]
     for source in ("cut build latency by 40%", "cut build latency by 40 percent"):
-        kept, _ = check_edits(MAP, [edit("p7.r0-0", latency)], PROFILE + f"note: {source}\n", ORIGINAL)
+        profile = PROFILE + f"experience:\n  - highlights: [{source}]\n"
+        kept, _ = check_edits(MAP, [edit("p7.r0-0", latency)], profile, ORIGINAL)
         assert ids(kept) == ["p7.r0-0"], source
-    kept, _ = check_edits(MAP, [edit("p7.r0-0", latency)], PROFILE + "team: 40 people\n", ORIGINAL)
+    kept, _ = check_edits(MAP, [edit("p7.r0-0", latency)], PROFILE + "experience:\n  - team: 40 people\n", ORIGINAL)
     assert kept == []                                               # 40 does not support 40%
+    kept, _ = check_edits(MAP, [edit("p7.r0-0", latency)], PROFILE + "note: cut build latency by 40%\n", ORIGINAL)
+    assert kept == []                                               # not a fact section of the profile
     kept, _ = check_edits(MAP, [edit("p7.r0-0", latency)], PROFILE, ORIGINAL + "\nCut build latency 40%.")
     assert ids(kept) == ["p7.r0-0"]                                 # the résumé is a source too
 
@@ -153,8 +156,64 @@ def test_check_total_trim_keeps_edits_that_offset_growth():
 def test_new_terms_lists_words_and_tech_tokens_the_sources_lack():
     known = terms("Python and PostgreSQL on Linux") | terms("skills: [Go]")
     found = new_terms("Built C++ and C# services on Node.js with k8s, Python and Kubernetes.", "Built services", known)
-    assert found == ["C++", "C#", "Node.js", "with", "k8s", "Kubernetes"]      # "on" and "Go" are too short
+    assert found == ["C++", "C#", "Node.js", "with", "k8s", "Kubernetes"]      # "on" is a word, not an acronym
     assert new_terms("Python, POSTGRESQL and kubernetes, Kubernetes", "", known | {"kubernetes"}) == []
+
+
+def test_new_terms_list_short_acronyms_but_not_short_words():
+    sentence = "Built AI-driven payments in Go and R."
+    found = new_terms(sentence, "", set())
+    assert found == ["Built", "AI-driven", "AI", "driven", "payments", "Go", "and", "R"]
+    assert "Go" in new_terms(sentence, "", terms("Planned the go-live; we go fast."))   # the verb doesn't hide Go
+    assert "Go" not in new_terms(sentence, "", terms("Wrote the ledger core in Go."))   # compared as written
+    found = new_terms("A team In Toronto I led, On call. It ran IT support; we go live", "", set())
+    assert found == ["team", "Toronto", "led", "call", "ran", "IT", "support", "live"]
+    assert new_terms("CI/CD and A/B tests in ML and UX", "", set()) == [
+        "CI/CD", "CI", "CD", "and", "A/B", "B", "tests", "ML", "UX"]
+    assert new_terms("CI/CD pipelines", "", terms("Set up CI/CD pipelines.")) == []
+
+
+PROFILE_YAML = """\
+# Facts about you. Never put passwords here.
+identity:
+  first_name: Sam
+  phone: "+1 416 555 0100"
+  postal_code: M5V 2T6
+links:
+  github: github.com/samrivera
+work_auth:
+  - {country: CA, authorized: true, needs_sponsorship: false}
+experience:
+  - {company: Acme Payments, title: Backend Developer, highlights: [Served 40000 merchants]}
+skills:
+  core: [Python, Kubernetes]
+compensation:
+  target: 120000
+  currency: CAD
+eeo:
+  gender: decline
+resumes:
+  default: resumes/resume.pdf
+"""
+
+
+def test_profile_facts_are_the_values_of_fact_sections_only():
+    assert profile_facts(PROFILE_YAML).split("\n") == [
+        "Acme Payments", "Backend Developer", "Served 40000 merchants", "Python", "Kubernetes", "CA"]
+    assert profile_facts("identity: [") == "" and profile_facts("- just a list") == ""
+    found = new_terms("Needs no sponsorship; experience with Kubernetes and passwords", "",
+                      terms(profile_facts(PROFILE_YAML)))
+    assert found == ["Needs", "sponsorship", "experience", "with", "and", "passwords"]   # keys and comments
+
+
+def test_number_check_ignores_salary_phone_and_postal_code():
+    base = "Served many merchants every single day."
+    m = {"sha256": "", "total_chars": 10_000, "blocks": {"b": {"editable": True, "role": "bullet", "text": base}}}
+    for number, keep in (("40000", True), ("120000", False), ("416", False), ("5", False)):
+        kept, dropped = check_edits(m, [edit("b", base.replace("many", number))], PROFILE_YAML, "")
+        assert bool(kept) is keep, number
+        if not keep:
+            assert dropped == [{"block_id": "b", "why": f"new number: {number}"}]
 
 
 # ---- reorders and the effective map ---------------------------------------------------------------------
@@ -299,14 +358,14 @@ async def test_tailor_prompts_wrap_their_inputs_as_data(home_with_resume, fake_r
 async def test_factcheck_is_told_the_new_terms_of_each_edit(home_with_resume, fake_render):
     home, job_id = home_with_resume
     k8s = "Backend developer with five years of Python and Kubernetes."     # same length; Kubernetes is new
-    release = DEPLOY.replace("deploy", "release")                           # +1
-    runner = FakeRunner({"tailor": [{"edits": [edit("p2.r0-0", k8s), edit("p7.r0-0", release)], "reorders": []}],
+    target = DEPLOY.replace("deploy", "target")       # "target" is only a profile key (compensation.target)
+    runner = FakeRunner({"tailor": [{"edits": [edit("p2.r0-0", k8s), edit("p7.r0-0", target)], "reorders": []}],
                          "factcheck": [{"unsupported": [{"block_id": "p2.r0-0", "claim": "Kubernetes"}]}]})
     record = await tailor.tailor(runner, home, job_id)
     block = runner.calls[1][1].split('<data name="edits">\n')[1].split("\n</data>")[0]
     listed = [json.loads(line) for line in block.splitlines()]
     assert [(x["block_id"], x["new_terms"]) for x in listed] == [("p2.r0-0", ["Kubernetes"]),
-                                                                 ("p7.r0-0", ["release"])]
+                                                                 ("p7.r0-0", ["target"])]
     assert ids(record["edits"]) == ["p7.r0-0"]
 
 
@@ -638,6 +697,28 @@ async def test_revert_refused_when_it_would_change_the_page_count(ctx_job, fake_
     assert state_of(folder) == before and (folder / "resume.docx").read_bytes() == docx
     assert (folder / "resume.pdf").read_bytes() == pdf and not list(folder.glob(".*"))
     assert events[-1] == status(jid, "ready", 2)                    # no event for the refused revert
+
+
+async def test_revert_that_cannot_finish_is_recorded_as_failed(ctx_job, fake_render, events, monkeypatch):
+    save_current_map(ctx_job.home)
+    jid = ctx_job.job_id
+    ctx_job.runner = FakeRunner({"tailor": [TWO_EDITS], "factcheck": [NO_FLAGS]})
+    await prepared(ctx_job, jid)
+    folder = store.job_folder(ctx_job.conn, jid)
+    real = tailor.write_state
+
+    def no_ready(where, data):
+        if data["state"] == "ready":
+            raise OSError("disk full")
+        real(where, data)
+    monkeypatch.setattr(tailor, "write_state", no_ready)           # resume.docx is replaced, tailor.json is not
+    reply = await app.dispatch(ctx_job, {"id": 5, "type": "resume_revert", "job_id": jid, "block_id": "p6.r0-0"})
+    undo = "Undo didn't finish; re-run tailoring"
+    assert reply == {"id": 5, "ok": False, "code": "internal", "error": undo}
+    state = state_of(folder)
+    assert (state["state"], state["code"], state["error"]) == ("failed", "revert_incomplete", undo)
+    assert MIGRATION in plain_text(folder / "resume.docx") and not list(folder.glob(".*"))
+    assert events[-1] == status(jid, "failed", code="revert_incomplete", error=undo)
 
 
 async def test_resume_diff_reports_an_interrupted_run(ctx_job):

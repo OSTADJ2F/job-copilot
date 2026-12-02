@@ -1,7 +1,12 @@
 """The code checks on Claude's tailoring edits (spec §6.4 step 4): only editable blocks change, each by at most 15%
 of its length with its tabs and line breaks kept, no number the sources lack, and the whole résumé's length by 10%
-at most. Reorders move bullets within one list only. Also the new terms of an edit, for the fact-check."""
+at most. Reorders move bullets within one list only. Also the new terms of an edit, a hint for the fact-check.
+
+The sources are the original résumé and the profile's facts: the values (never the keys or comments) of its fact
+sections, so a salary, a phone number or a template comment supports nothing."""
 import re
+
+import yaml
 
 from jobflow.resume.blocks import Block
 
@@ -11,7 +16,37 @@ PERCENT = re.compile(r"(\d+(?:[.,]\d+)?)\s*(?:%|percent\b|per\s+cent\b)", re.IGN
 THOUSANDS = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 SEPARATOR = re.compile(r"[\t\n]")
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")   # tabs and newlines are separators, not control characters
-TERM = re.compile(r"[\w+#.]+")
+CHUNK = re.compile(r"[\w+#./-]+")
+JOINER = re.compile(r"[/-]")
+SYMBOLS = "+#."
+# One- and two-character tokens that are words, not acronyms: never a term.
+FUNCTION_WORDS = frozenset("A I In On At As By To An Of Or If So No Up We My It Is Be Do".split())
+FACT_SECTIONS = ("experience", "projects", "education", "skills", "languages", "work_auth", "availability")
+
+
+def profile_facts(profile_text: str) -> str:
+    """The scalar values of the profile's fact sections (FACT_SECTIONS), one per line: no keys, no comments, and
+    nothing from identity, links, compensation, EEO or résumé settings. "" when the YAML can't be read."""
+    try:
+        data = yaml.safe_load(profile_text)
+    except yaml.YAMLError:
+        return ""
+    values: list[str] = []
+
+    def walk(node) -> None:
+        if isinstance(node, dict):
+            for child in node.values():
+                walk(child)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child)
+        elif isinstance(node, (str, int, float)) and not isinstance(node, bool):
+            values.append(str(node))
+
+    if isinstance(data, dict):
+        for section in FACT_SECTIONS:
+            walk(data.get(section))
+    return "\n".join(values)
 
 
 def numbers(text: str) -> set[str]:
@@ -19,29 +54,45 @@ def numbers(text: str) -> set[str]:
     return set(NUMBER.findall(PERCENT.sub(r"\1%", THOUSANDS.sub("", text))))
 
 
-def _terms(text: str) -> list[str]:
-    """Words of 3+ letters, and tokens holding a digit, "+", "#" or "." ("C++", "C#", "Node.js", "k8s")."""
+def _tokens(text: str) -> list[str]:
+    """Word-like tokens. A slash- or hyphen-joined one with an uppercase letter or a symbol ("CI/CD", "A/B",
+    "AI-driven") comes whole, then its parts; others ("go-live", "2019-2024") come as their parts."""
     out = []
-    for token in TERM.findall(text):
-        t = token.rstrip(".")
-        if any(c.isalnum() for c in t) and (sum(c.isalpha() for c in t) >= 3
-                                            or any(c.isdigit() or c in "+#." for c in t)):
-            out.append(t)
+    for chunk in CHUNK.findall(text):
+        chunk = chunk.lstrip("/-").rstrip("./-")
+        parts = [p for p in JOINER.split(chunk) if p]
+        if len(parts) > 1 and any(c.isupper() or c in SYMBOLS for c in chunk):
+            out.append(chunk)
+        out.extend(parts)
     return out
 
 
+def _key(token: str) -> str | None:
+    """How a term is compared, or None for a token that isn't one. Terms: words of 3+ letters, tokens with a
+    digit or a symbol ("C++", "Node.js", "k8s", "CI/CD"), compared case-folded; and 1-2 character tokens with an
+    uppercase letter ("AI", "Go", "R"), compared as written, so the verb "go" doesn't stand for the language."""
+    if not any(c.isalnum() for c in token):
+        return None
+    if len(token) <= 2 and not any(c.isdigit() or c in SYMBOLS for c in token):
+        return token if any(c.isupper() for c in token) and token not in FUNCTION_WORDS else None
+    if sum(c.isalpha() for c in token) >= 3 or any(c.isdigit() or c in SYMBOLS + "/-" for c in token):
+        return token.casefold()
+    return None
+
+
 def terms(text: str) -> set[str]:
-    """The terms of `text`, case-folded."""
-    return {t.casefold() for t in _terms(text)}
+    """The keys (see _key) of the terms of `text`."""
+    return {k for t in _tokens(text) if (k := _key(t)) is not None}
 
 
 def new_terms(new: str, old: str, known: set[str]) -> list[str]:
-    """The terms of `new` found in neither `old` nor `known` (case-folded terms of the résumé and the profile), in
+    """The terms of `new` found in neither `old` nor `known` (terms() of the résumé and the profile's facts), in
     order, once each."""
     seen, out = known | terms(old), []
-    for t in _terms(new):
-        if t.casefold() not in seen:
-            seen.add(t.casefold())
+    for t in _tokens(new):
+        key = _key(t)
+        if key is not None and key not in seen:
+            seen.add(key)
             out.append(t)
     return out
 
@@ -85,12 +136,13 @@ def check_edits(resume_map: dict, edits: list, profile_text: str, original_text:
     """(kept, dropped). An edit {block_id, new_text, reason} is dropped, with its `why`, when it is malformed, names
     no block or one already edited, its block is locked, it changes nothing, it holds control characters, its tabs
     and line breaks differ from the block's, its length changes by more than 15%, or it holds a number found in
-    neither the original résumé nor the profile. Then, while the kept edits change the length of the whole résumé
-    (all its blocks: the map's `total_chars`, else the sum of its blocks' text) by more than 10% (the net change),
-    the largest edit that adds to that change is dropped."""
+    neither the original résumé nor the profile's facts (profile_facts of `profile_text`, the profile YAML). Then,
+    while the kept edits change the length of the whole résumé (all its blocks: the map's `total_chars`, else the
+    sum of its blocks' text) by more than 10% (the net change), the largest edit that adds to that change is
+    dropped."""
     blocks = resume_map["blocks"]
     total = resume_map.get("total_chars") or sum(len(b["text"]) for b in blocks.values())
-    known = numbers(original_text) | numbers(profile_text)
+    known = numbers(original_text) | numbers(profile_facts(profile_text))
     kept, dropped = [], []
     for e in edits:
         bid = e.get("block_id") if isinstance(e, dict) else None

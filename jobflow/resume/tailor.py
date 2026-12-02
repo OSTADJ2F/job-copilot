@@ -18,11 +18,12 @@ from jobflow.helper import store
 from jobflow.helper.claude import ClaudeTaskError, Runner
 from jobflow.resume import render, resume_map
 from jobflow.resume.blocks import apply_edits, extract_blocks, plain_text
-from jobflow.resume.tailor_checks import check_edits, check_reorders, effective_map, new_terms, terms
+from jobflow.resume.tailor_checks import (check_edits, check_reorders, effective_map, new_terms, profile_facts,
+                                          terms)
 from jobflow.resume.tailor_prompts import (FACTCHECK_SCHEMA, TAILOR_SCHEMA, factcheck_prompt, shorten_prompt,
                                            tailor_prompt)
-from jobflow.resume.tailor_state import (NoResumeError, PageCountError, RevertError, StaleMapError, is_ready,
-                                         mark_failed, read_state, write_state)
+from jobflow.resume.tailor_state import (NoResumeError, PageCountError, RevertError, RevertIncompleteError,
+                                         StaleMapError, is_ready, mark_failed, read_state, write_state)
 
 log = logging.getLogger("jobflow.helper")
 
@@ -36,10 +37,11 @@ REVERT_PAGES = "Undoing this change would change the page count; undo a longer c
 async def fact_check(runner: Runner, edits: list, rmap: dict, profile_text: str, original_text: str) -> dict:
     """{block_id: why} for the edits to drop: those a separate Claude call flags ("fact-check: <claim>"). A reply
     that names anything but a checked edit fails closed: every edit checked is dropped ("fact-check unclear").
-    Each edit goes with its new terms (words in neither the résumé nor the profile). No call without edits."""
+    Each edit goes with its new terms (in neither the résumé nor the profile's facts), as a hint. No call without
+    edits. `profile_text` is the profile YAML."""
     if not edits:
         return {}
-    known = terms(original_text) | terms(profile_text)
+    known = terms(original_text) | terms(profile_facts(profile_text))
     listing = []
     for e in edits:
         old = rmap["blocks"][e["block_id"]]["text"]
@@ -256,8 +258,9 @@ async def tailor(runner: Runner, home: Path, job_id: int, conn: sqlite3.Connecti
 async def revert(home: Path, folder: Path, block_id: str) -> dict:
     """Mark the edit of `block_id` reverted and rebuild resume.docx and resume.pdf from the master with the
     edits left and the reorders. Raises RevertError, leaving the files and tailor.json as they were, when nothing
-    is ready, there is no such edit, the master changed since, or the page count would change. Returns the
-    updated tailor.json."""
+    is ready, there is no such edit, the master changed since, or the page count would change. Once resume.docx
+    is replaced, a failure (the PDF, or tailor.json) marks tailor.json failed ("revert_incomplete") and raises
+    RevertIncompleteError. Returns the updated tailor.json."""
     home, folder = Path(home), Path(folder)
     record = read_state(folder)
     if record is None or record.get("state") != "ready":
@@ -274,9 +277,15 @@ async def revert(home: Path, folder: Path, block_id: str) -> dict:
         pages, engine = await asyncio.to_thread(_draft, master, folder, live, record.get("reorders") or [])
         if pages != await _original_pages(home, master, record["resume_sha256"], engine, {}):
             raise RevertError(REVERT_PAGES)
-        _commit(folder)
+        os.replace(folder / DRAFT_DOCX, folder / DOCX)
+        try:   # resume.docx has the revert now: the PDF and tailor.json must follow, or say they didn't
+            os.replace(folder / DRAFT_PDF, folder / PDF)
+            record = {**record, "edits": edits, "pages": pages, "updated": db.now()}
+            write_state(folder, record)
+        except Exception as e:
+            incomplete = RevertIncompleteError()
+            mark_failed(folder, incomplete)
+            raise incomplete from e
     finally:
         _discard(folder)
-    record = {**record, "edits": edits, "pages": pages, "updated": db.now()}
-    write_state(folder, record)
     return record
