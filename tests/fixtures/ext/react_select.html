@@ -4,7 +4,8 @@
      input[role=combobox] whose menu (div[role=listbox] with div[role=option]) lists matches only
      after typing. A value is accepted only by clicking an option: it then shows in
      .select__single-value and the hidden input. Leaving the input without picking drops the typed
-     text, like react-select does on blur. Escape closes the menu. -->
+     text, like react-select does on blur. Escape closes the menu. window.__menuOpens counts menu
+     renders (each open, and each keystroke while typing). -->
 <style>
   body { font-family: sans-serif; }
   .input-wrapper, .field-wrapper { margin: 16px 0; max-width: 480px; }
@@ -88,6 +89,7 @@
     }
     function openMenu() {
       closeMenu();
+      window.__menuOpens = (window.__menuOpens || 0) + 1;
       const q = input.value.trim().toLowerCase();
       const matches = q ? CITIES.filter((c) => c.toLowerCase().startsWith(q)) : [];
       menu = document.createElement("div");

@@ -1,6 +1,12 @@
 """Field snapshot: labels, kinds, options, visibility and stable IDs on real-ish application forms."""
 import re
 
+WORKDAY = "https://acme.wd3.myworkdayjobs.com/en-US/careers/job/apply"
+LINKEDIN = "https://www.linkedin.com/jobs/view/4012345678/"
+COUNTRIES = ["Canada", "Mexico", "United Kingdom", "United States of America"]
+# lets any focus hand-back a widget scheduled (animation frames, then a timer) run before asserting
+AFTER_FRAMES = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0))))"
+
 
 def snap(target, frame=0):
     return target.evaluate("(f) => __jc.snapshot.snapshotFields(document, f)", frame)
@@ -72,7 +78,7 @@ def test_ashby_labels_and_hidden_native_inputs(page_for):
 
 
 def test_radio_group_one_field_with_options(page_for):
-    fields = snap(page_for("linkedin_easy_apply.html", "https://www.linkedin.com/jobs/view/4012345678/"))
+    fields = snap(page_for("linkedin_easy_apply.html", LINKEDIN))
     radios = [f for f in fields if f["kind"] == "radio"]
     assert len(radios) == 1 and radios[0]["options"] == ["Yes", "No"]
     assert radios[0]["label"] == "Are you legally authorized to work in Canada?" and radios[0]["required"]
@@ -87,13 +93,13 @@ def test_radio_group_one_field_with_options(page_for):
 
 
 def test_workday_dropdown_is_combobox_with_options(page_for):
-    p = page_for("workday_step.html", "https://acme.wd3.myworkdayjobs.com/en-US/careers/job/apply")
+    p = page_for("workday_step.html", WORKDAY)
     fields = snap(p)
     by = by_label(fields)
     country = by["Country"]
     assert country["kind"] == "combobox" and country["required"]
     assert country["options"] == ["Canada", "Mexico", "United Kingdom", "United States of America"]
-    assert country["value"] == "Select One"
+    assert country["value"] == ""                              # "Select One" is a prompt, not a value
     # one click-open, then Escape: the listbox is gone, nothing was chosen, focus is back where it was
     assert p.evaluate("document.querySelector('[role=listbox]')") is None
     assert p.evaluate("document.getElementById('input-4').textContent") == "Select One"
@@ -119,16 +125,75 @@ def test_combobox_options_from_click_open(page_for):
 
 def test_combobox_probe_leaves_the_page_alone(page_for):
     # a typeahead with nothing to show: no Escape is sent, so LinkedIn's modal doesn't ask to discard
-    p = page_for("linkedin_easy_apply.html", "https://www.linkedin.com/jobs/view/4012345678/")
+    p = page_for("linkedin_easy_apply.html", LINKEDIN)
     p.evaluate("""() => document.querySelector('.jobs-easy-apply-form-section__grouping').insertAdjacentHTML('beforeend',
       '<label for=city>City</label><input id=city role=combobox aria-autocomplete=list aria-expanded=false>')""")
     assert by_label(snap(p))["City"]["options"] == []
     assert p.evaluate("document.querySelector('[role=alertdialog]')") is None
     # opening a combobox far down the page doesn't scroll the user's view
-    p = page_for("workday_step.html", "https://acme.wd3.myworkdayjobs.com/en-US/careers/job/apply")
+    p = page_for("workday_step.html", WORKDAY)
     p.evaluate("document.querySelector('[data-automation-id=formField-countryDropdown]').style.marginTop = '3000px'")
     assert by_label(snap(p))["Country"]["options"][0] == "Canada"
     assert p.evaluate("window.scrollY") == 0
+
+
+def test_focus_restored_after_the_widget_hands_it_back(page_for):
+    # Workday's popup closes in a later commit and refocuses its button two frames after Escape;
+    # the snapshot waits for that, then puts focus back where the user had it
+    p = page_for("workday_step.html", WORKDAY)
+    p.focus("#input-5")
+    assert by_label(snap(p))["Country"]["options"] == COUNTRIES
+    p.evaluate(AFTER_FRAMES)
+    assert p.evaluate("document.activeElement.id") == "input-5"
+    assert p.evaluate("document.querySelector('[role=listbox]')") is None
+
+
+def test_each_combobox_probed_once(page_for):
+    p = page_for("workday_step.html", WORKDAY)
+    assert by_label(snap(p))["Country"]["options"] == COUNTRIES
+    assert by_label(snap(p))["Country"]["options"] == COUNTRIES          # remembered, not reopened
+    assert p.evaluate("window.__listboxOpens") == 1
+    p = page_for("react_select.html")
+    snap(p)
+    snap(p)
+    assert p.evaluate("window.__menuOpens") == 1                         # an empty result is remembered too
+
+
+def test_combobox_the_user_is_on_is_left_alone(page_for):
+    p = page_for("react_select.html")
+    p.focus("#candidate-location")
+    assert by_label(snap(p))["Location (City)"]["options"] == []
+    assert p.evaluate("window.__menuOpens || 0") == 0
+    assert p.evaluate("document.activeElement.id") == "candidate-location"
+    # a popup the user opened is read as it is, and stays open
+    p = page_for("workday_step.html", WORKDAY)
+    p.click("#input-4")
+    assert by_label(snap(p))["Country"]["options"] == COUNTRIES
+    assert p.evaluate("window.__listboxOpens") == 1 and p.locator("[role=listbox]").count() == 1
+
+
+def test_open_comboboxes_false_never_interacts(page_for):
+    p = page_for("workday_step.html", WORKDAY)
+    fields = p.evaluate("__jc.snapshot.snapshotFields(document, 0, {openComboboxes: false})")
+    assert by_label(fields)["Country"]["options"] == []
+    assert p.evaluate("window.__listboxOpens || 0") == 0
+    p.click("#input-4")                                                  # rendered options are still read
+    fields = p.evaluate("__jc.snapshot.snapshotFields(document, 0, {openComboboxes: false})")
+    assert by_label(fields)["Country"]["options"] == COUNTRIES
+
+
+def test_combobox_values_read_as_displayed(page_for):
+    # react-select empties its input on a pick and shows the choice beside it
+    p = page_for("react_select.html")
+    p.fill("#candidate-location", "Toronto")
+    p.locator("[role=option]", has_text="Toronto, ON, Canada").click()
+    assert by_label(snap(p))["Location (City)"]["value"] == "Toronto, ON, Canada"
+    # a button combobox: its prompt reads as no value, its choice as the value
+    p = page_for("workday_step.html", WORKDAY)
+    assert by_label(snap(p))["Country"]["value"] == ""
+    p.click("#input-4")
+    p.locator("[role=option]", has_text="Canada").click()
+    assert by_label(snap(p))["Country"]["value"] == "Canada"
 
 
 def test_react_select_lazy_options_left_unchosen(page_for):
@@ -254,7 +319,7 @@ def test_ids_stable_across_snapshots(page_for):
 
 
 def test_fieldset_group_id_on_fieldset(page_for):
-    p = page_for("linkedin_easy_apply.html", "https://www.linkedin.com/jobs/view/4012345678/")
+    p = page_for("linkedin_easy_apply.html", LINKEDIN)
     radio = snap(p)[0]
     assert p.evaluate("document.querySelector('[role=dialog] fieldset').dataset.jcId") == radio["id"]
     assert p.evaluate("[...document.querySelectorAll('[role=dialog] input[type=radio]')].map(e => e.dataset.jcGroup)") \
@@ -308,12 +373,12 @@ def test_fixture_contracts_consent_parser_workday_easy_apply(page_for):
     p.set_input_files("#resume", files=[{"name": "r.pdf", "mimeType": "application/pdf", "buffer": b"%PDF"}])
     assert p.input_value("#first_name") == "PARSED"
 
-    p = page_for("workday_step.html", "https://acme.wd3.myworkdayjobs.com/en-US/careers/job/apply")
+    p = page_for("workday_step.html", WORKDAY)
     p.click("#input-4")
     p.locator("[role=option]", has_text="Canada").click()
     assert p.inner_text("#input-4") == "Canada" and p.locator("[role=listbox]").count() == 0
 
-    p = page_for("linkedin_easy_apply.html", "https://www.linkedin.com/jobs/view/4012345678/")
+    p = page_for("linkedin_easy_apply.html", LINKEDIN)
     before = [f["label"] for f in snap(p)]
     p.click("[data-easy-apply-next-button]")
     after = [f["label"] for f in snap(p)]

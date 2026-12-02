@@ -1,4 +1,5 @@
 import type { Field, FieldKind } from "../shared/types";
+import { clean, groupLabel, idText, labelsOf, lines, norm, optionLabel, singleLabel, type Root } from "./labels";
 
 /*
  * Lists every visible, enabled form field of one document (open shadow roots included).
@@ -8,25 +9,28 @@ import type { Field, FieldKind } from "../shared/types";
  * IDs: data-jc-id="<frame>:<n>" on the field's element; for a radio or checkbox group on its fieldset
  * when the fieldset holds exactly the group, else on its first input. Every group member carries
  * data-jc-group="<id>". An n is never handed out twice in a document.
+ * Comboboxes: options already rendered are read. Otherwise each combobox is clicked open once per page
+ * lifetime (never while the user is on it), then closed with Escape, and focus goes back.
  */
 
-type Root = Document | ShadowRoot;
 interface Item { el: HTMLElement; kind: FieldKind; section: string; members?: HTMLInputElement[] }
+export interface SnapshotOptions {
+  /** Click a combobox open (once per element) when none of its options are rendered. Default true. */
+  openComboboxes?: boolean;
+}
 
 const FIELDS = "input, select, textarea, [contenteditable]:not([contenteditable=false]), [role=combobox], button[aria-haspopup=listbox]";
 const HEADINGS = "h1, h2, h3, h4, h5, h6, [role=heading]";
-const NO_TEXT = "script, style, noscript, template, select, option, textarea, button, input, [role=listbox]";
 const NOT_FIELDS = new Set(["hidden", "submit", "button", "reset", "image", "password"]);
 const TYPED: Record<string, FieldKind> = { email: "email", tel: "tel", number: "number", date: "date" };
 const STAND_IN = new Set<FieldKind>(["radio", "checkbox", "file", "select"]);
 const REQUIRED = /✱|^\s*\*|\*[\s:]*$/;
-const PLACEHOLDER = /^(select|choose|please select|--)/i;
+const PROMPT = /^(-+|(please\s+)?(select|choose|pick)\b)/i;   // "Select One", "Select...", "-- choose --"
+const NOT_VALUE = "[class*=placeholder], [data-placeholder], [aria-live], [role=log], [role=status]";
 const OPEN_WAIT_MS = 400;
+const CLOSE_WAIT_MS = 500;
 const counters = new WeakMap<Document, number>();
-
-const norm = (s: string | null | undefined): string => (s ?? "").replace(/\s+/g, " ").trim();
-const clean = (s: string): string => norm(s.replace(/✱/g, "")).replace(/^\*\s*/, "").replace(/[\s*:]+$/, "");
-const inline = (el: Element): boolean => /^(inline|contents)/.test(getComputedStyle(el).display);
+const probed = new WeakMap<Element, string[]>();
 
 function deepAll(root: Root, sel: string, out: HTMLElement[] = []): HTMLElement[] {
   for (const el of root.querySelectorAll<HTMLElement>("*")) {
@@ -80,122 +84,10 @@ function kindOf(el: HTMLElement): FieldKind | null {
   return el.isContentEditable ? "contenteditable" : null;
 }
 
-// ---- labels
-
-/** Rendered text of `root` as lines (block elements break lines), up to `stop`. Text inside aria-hidden
- *  parts is dropped, except required marks. */
-function lines(root: Element, stop?: Element): string[] {
-  const out = [""];
-  let done = false;
-  const walk = (n: Node, ariaHidden: boolean): void => {
-    if (done) return;
-    if (n === stop) { done = true; return; }
-    if (n.nodeType === Node.TEXT_NODE) {
-      if (!ariaHidden || /^[\s*✱]*$/.test(n.textContent ?? "")) out[out.length - 1] += n.textContent;
-      return;
-    }
-    if (!(n instanceof HTMLElement) || n.matches(NO_TEXT) || (n !== root && !n.checkVisibility({ visibilityProperty: true }))) return;
-    const block = n.tagName === "BR" || !inline(n);
-    if (block) out.push("");
-    for (const c of n.childNodes) walk(c, ariaHidden || n.getAttribute("aria-hidden") === "true");
-    if (block) out.push("");
-  };
-  walk(root, false);
-  return out.map(norm).filter(Boolean);
-}
-
-function labelsOf(el: HTMLElement): HTMLElement[] {
-  const own = (el as HTMLInputElement).labels;
-  if (own?.length) return [...own];
-  if (!el.id) return [];
-  return [...(el.getRootNode() as Root).querySelectorAll<HTMLElement>(`label[for="${CSS.escape(el.id)}"]`)];
-}
-
-/** A wrapping label's first line before its control (the rest is the widget's own text), else all of it. */
-const labelText = (label: HTMLElement, el: HTMLElement): string =>
-  (label.contains(el) && lines(label, el)[0]) || lines(label).join(" ");
-
-function idText(el: Element, attr: string): string {
-  const root = el.getRootNode() as Root;
-  return (el.getAttribute(attr) ?? "").split(/\s+/).filter(Boolean).map((id) => root.getElementById(id))
-    .map((e) => (e ? lines(e).join(" ") || e.textContent || "" : "")).join(" ");
-}
-
-function ariaName(el: Element): string {
-  const by = idText(el, "aria-labelledby");
-  return norm(by) ? by : el.getAttribute("aria-label") ?? "";
-}
-
-/** The nearest rendered text before `anchor` within the 3rd ancestor of `base`, as the line holding it.
- *  Buttons, options and the labels of other controls don't count. */
-function preceding(anchor: Element, base: Element): string {
-  let scope = base;
-  for (let i = 0; i < 3 && scope.parentElement; i++) scope = scope.parentElement;
-  const walker = anchor.ownerDocument.createTreeWalker(scope, NodeFilter.SHOW_TEXT);
-  walker.currentNode = anchor;
-  for (let t = walker.previousNode(); t; t = walker.previousNode()) {
-    const p = t.parentElement;
-    if (!p || !norm(t.textContent).replace(/[*✱:]/g, "") || p.closest(`${NO_TEXT}, [aria-hidden=true]`)
-      || p.closest("label")?.control || !p.checkVisibility({ visibilityProperty: true })) continue;
-    let line: Element = p;
-    while (line !== scope && line.parentElement && inline(line)) line = line.parentElement;
-    return (line.contains(anchor) ? lines(line, anchor) : lines(line)).at(-1) ?? "";
-  }
-  return "";
-}
-
-/** Last resort: the first line of text around the field. */
-function around(el: Element): string {
-  let a: Element | null = el.parentElement;
-  for (let i = 0; i < 3 && a; i++, a = a.parentElement) {
-    const first = lines(a)[0];
-    if (first) return first;
-  }
-  return "";
-}
-
-function singleLabel(el: HTMLElement): string {
-  for (const l of labelsOf(el)) {
-    const t = labelText(l, el);
-    if (t) return t;
-  }
-  const aria = ariaName(el);
-  if (norm(aria)) {   // a part of a named group, like a date's "Month", reads "<group> (<part>)"
-    const group = el.parentElement?.closest("[role=group]");
-    const name = group ? clean(ariaName(group)) : "";
-    return name && name !== clean(aria) ? `${name} (${clean(aria)})` : aria;
-  }
-  return preceding(el, el) || el.getAttribute("placeholder") || el.getAttribute("title") || around(el);
-}
-
-function commonAncestor(els: Element[]): Element {
-  let a = els[0];
-  while (a.parentElement && !els.every((e) => a.contains(e))) a = a.parentElement;
-  return a;
-}
-
-function groupLabel(members: HTMLInputElement[]): string {
-  const box = members[0].closest("fieldset, [role=radiogroup], [role=group]");
-  if (box && members.every((m) => box.contains(m))) {
-    const legend = box.querySelector(":scope > legend");
-    const t = ariaName(box) || (legend ? lines(legend).join(" ") : "");
-    if (norm(t)) return t;
-  }
-  return preceding(members[0], commonAncestor(members));
-}
-
-function optionLabel(m: HTMLInputElement): string {
-  for (const l of labelsOf(m)) {
-    const t = clean(labelText(l, m));
-    if (t) return t;
-  }
-  return clean(ariaName(m)) || m.value;
-}
-
-// ---- options
+// ---- options and values
 
 const selectOptions = (s: HTMLSelectElement): HTMLOptionElement[] => [...s.options].filter((o, i) =>
-  !o.disabled && !o.hidden && o.value !== "" && norm(o.text) && !(i === 0 && PLACEHOLDER.test(norm(o.text))));
+  !o.disabled && !o.hidden && o.value !== "" && norm(o.text) && !(i === 0 && PROMPT.test(norm(o.text))));
 
 function listboxOf(el: HTMLElement): Element | null {
   const root = el.getRootNode() as Root;
@@ -241,11 +133,18 @@ function waitFor<T>(el: Element, probe: () => T | null, ms: number): Promise<T |
   });
 }
 
-/** Options already rendered, or else after one click-open; then Escape (only if a popup opened, so a
- *  stray Escape can't reach a modal's close handler) and focus goes back. */
-async function comboOptions(el: HTMLElement): Promise<string[]> {
-  const rendered = optionTexts(listboxOf(el));
-  if (rendered.length || (el instanceof HTMLButtonElement && el.type === "submit" && el.form)) return rendered;
+/** Two animation frames and a timer turn: React widgets hand focus back to their trigger by then
+ *  (Headless UI after a frame, Radix in a setTimeout). Capped, since frames don't run in background tabs. */
+function afterFrames(win: Window): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, 100);
+    win.requestAnimationFrame(() => win.requestAnimationFrame(() => setTimeout(resolve, 0)));
+  });
+}
+
+/** One click-open: read the options, press Escape if a popup opened (so a stray Escape can't reach a
+ *  modal's close handler), wait for the widget to close and settle, then give focus back. */
+async function probe(el: HTMLElement): Promise<string[]> {
   const doc = el.ownerDocument;
   const before = deepActive(doc);
   press(el);
@@ -255,9 +154,56 @@ async function comboOptions(el: HTMLElement): Promise<string[]> {
     const target = deepActive(doc) ?? el;
     target.dispatchEvent(new KeyboardEvent("keydown", esc));
     target.dispatchEvent(new KeyboardEvent("keyup", esc));
+    const closed = (): true | null => {
+      const lb = listboxOf(el);
+      return el.getAttribute("aria-expanded") !== "true" || !lb || !shown(lb) ? true : null;
+    };
+    await waitFor(el, closed, CLOSE_WAIT_MS);
+    await afterFrames(doc.defaultView ?? window);
   }
-  if (before && before !== doc.body) before.focus({ preventScroll: true }); else deepActive(doc)?.blur();
+  const now = deepActive(doc);
+  if (!now || now === doc.body || el.contains(now)) {   // unless the user moved focus meanwhile
+    if (before && before !== doc.body) before.focus({ preventScroll: true }); else now?.blur();
+  }
   return found ?? [];
+}
+
+/** Rendered options, else this element's earlier probe, else one probe: never while the user is on the
+ *  combobox (it has focus, or its popup is open). */
+async function comboOptions(el: HTMLElement, open: boolean): Promise<string[]> {
+  const rendered = optionTexts(listboxOf(el));
+  if (rendered.length || !open) return rendered;
+  const known = probed.get(el);
+  if (known) return known;
+  const active = deepActive(el.ownerDocument);
+  const userOnIt = (!!active && el.contains(active)) || el.getAttribute("aria-expanded") === "true";
+  if (userOnIt || (el instanceof HTMLButtonElement && el.type === "submit" && el.form)) return [];
+  probed.set(el, []);   // claimed now, so an overlapping snapshot doesn't probe it too
+  const found = await probe(el);
+  probed.set(el, found);
+  return found;
+}
+
+/** What an input combobox shows beside its input (react-select empties the input on a pick): the text
+ *  of its control without the input, placeholder or live-region text, up to the field's label. */
+function chosenText(el: HTMLInputElement): string {
+  const described = new Set((el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean));
+  const skip = (n: Element): boolean => n.matches(NOT_VALUE) || described.has(n.id);
+  let box = el.parentElement;
+  for (let i = 0; i < 3 && box && !box.matches("label") && !box.querySelector("label"); i++, box = box.parentElement) {
+    const t = lines(box, undefined, skip).join(" ");
+    if (t) return t;
+  }
+  return "";
+}
+
+/** A combobox's current value as displayed; a prompt like "Select One" reads as "". */
+function comboValue(el: HTMLElement): string {
+  if (el instanceof HTMLInputElement && el.value) return el.value;
+  const t = el instanceof HTMLInputElement ? chosenText(el) : norm(el.innerText);
+  const prompt = PROMPT.test(t) || el.hasAttribute("data-placeholder")
+    || t === el.getAttribute("aria-placeholder") || t === el.getAttribute("placeholder");
+  return prompt ? "" : t;
 }
 
 // ---- grouping, IDs, assembly
@@ -321,7 +267,7 @@ function claimId(el: HTMLElement, frame: number, used: Set<string>): string {
   return id;
 }
 
-async function describe(it: Item, frame: number, used: Set<string>): Promise<Field> {
+async function describe(it: Item, frame: number, used: Set<string>, open: boolean): Promise<Field> {
   const { el, kind, members } = it;
   const anchor = members ? anchorOf(members) : el;
   const id = claimId(anchor, frame, used);
@@ -343,20 +289,23 @@ async function describe(it: Item, frame: number, used: Set<string>): Promise<Fie
     const picked = opts.filter((o) => o.selected).map((o) => norm(o.text));
     f.options = opts.map((o) => norm(o.text));
     f.value = el.multiple ? picked : picked[0] ?? "";
+  } else if (kind === "combobox") {
+    f.value = comboValue(el);
+    f.options = await comboOptions(el, open);
   } else if (el instanceof HTMLInputElement) {
     f.value = kind === "checkbox" ? el.checked : kind === "file" ? el.files?.[0]?.name ?? "" : el.value;
     if (el.accept && kind === "file") f.accept = el.accept;
   } else {
     f.value = el instanceof HTMLTextAreaElement ? el.value : norm(el.innerText);
   }
-  if (kind === "combobox") f.options = await comboOptions(el);
   const max = (el as HTMLInputElement).maxLength;
   if (max > 0) f.maxlength = max;
   return f;
 }
 
-/** Every visible, enabled field of `doc`, in document order. Comboboxes may be opened once to read options. */
-export async function snapshotFields(doc: Document, frame: number): Promise<Field[]> {
+/** Every visible, enabled field of `doc`, in document order. */
+export async function snapshotFields(doc: Document, frame: number,
+  { openComboboxes = true }: SnapshotOptions = {}): Promise<Field[]> {
   const items: Item[] = [];
   let section = "";
   for (const el of deepAll(doc, `${FIELDS}, ${HEADINGS}`)) {
@@ -370,7 +319,7 @@ export async function snapshotFields(doc: Document, frame: number): Promise<Fiel
   }
   const used = new Set<string>();
   const fields: Field[] = [];
-  for (const it of group(items)) fields.push(await describe(it, frame, used));
+  for (const it of group(items)) fields.push(await describe(it, frame, used, openComboboxes));
   return fields;
 }
 

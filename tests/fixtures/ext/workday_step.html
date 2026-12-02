@@ -5,7 +5,8 @@
      ul[role=listbox] li[role=option] popup is rendered at the end of <body> on click (or on typing
      while the button has focus); the date is split into MM / DD / YYYY inputs inside a named
      role=group; radios are zero-size native inputs behind their labels; "Previous Employee ID" is a
-     follow-up question hidden until Yes is picked. -->
+     follow-up question hidden until Yes is picked. Escape closes the popup in a microtask (a React
+     commit) and refocuses the button two animation frames later. window.__listboxOpens counts opens. -->
 <style>
   body { font-family: sans-serif; }
   [data-automation-id^="formField-"] { margin: 16px 0; }
@@ -96,6 +97,7 @@
 
     function open() {
       if (listbox()) return;
+      window.__listboxOpens = (window.__listboxOpens || 0) + 1;
       const pop = document.createElement("div");
       pop.dataset.automationId = "selectWidget-popup";
       const ul = document.createElement("ul");
@@ -129,11 +131,17 @@
       close();
       btn.focus();
     }
+    // Escape: React closes the popup in its next commit (a microtask), then hands focus back to the
+    // trigger a frame later (double requestAnimationFrame, like Headless UI's nextFrame).
+    function dismiss() {
+      queueMicrotask(close);
+      requestAnimationFrame(() => requestAnimationFrame(() => btn.focus()));
+    }
     btn.addEventListener("click", () => (listbox() ? close() : open()));
     btn.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") close();
-      else if (e.key.length === 1 || e.key === "ArrowDown" || e.key === "Enter") open();   // type-ahead opens the list
+      if (e.key.length === 1 || e.key === "ArrowDown" || e.key === "Enter") open();   // type-ahead opens the list
     });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && listbox()) dismiss(); });
     document.addEventListener("mousedown", (e) => {
       if (listbox() && !btn.contains(e.target) && !listbox().contains(e.target)) close();
     });
