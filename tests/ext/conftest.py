@@ -16,7 +16,7 @@ def dom_bundle():
     return EXT / "test-dist" / "dom.js"
 
 
-@pytest.fixture
+@pytest.fixture(scope="module")
 def browser():
     from playwright.sync_api import sync_playwright
     with sync_playwright() as p:

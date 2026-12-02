@@ -65,3 +65,64 @@ def test_invalid_jsonld_skipped(page_for):
     p2 = page_for("posting_jsonld.html")
     blocks = p2.evaluate("__jc.pagetext.jsonLd(document)")
     assert len(blocks) == 1 and blocks[0]["@type"] == "JobPosting"
+
+
+def test_url_false_positives(page_for):
+    p = page_for("plain_article.html")
+    urls = ["https://site.test/apply", "https://example.com/search?jl=5", "https://example.com/?vjk=abc",
+            "https://example.com/viewjobs", "https://example.com/jobs/view/1"]
+    assert p.evaluate("(us) => us.map(u => __jc.detect.isPosting(document, u))", urls) == [False] * 5
+
+
+def test_jsonld_shapes_detected(page_for):
+    p = page_for("plain_article.html")
+    shapes = [
+        '[{"@type":"Thing"},{"@type":"JobPosting"}]',
+        '{"@graph":[{"@type":"WebPage"},{"@type":"JobPosting"}]}',
+        '{"@type":["Thing","JobPosting"]}',
+        '{"@type":"Article"}',
+    ]
+    got = p.evaluate("""(shapes) => shapes.map(s => {
+      const d = document.implementation.createHTMLDocument('');
+      const el = d.createElement('script'); el.type = 'application/ld+json'; el.textContent = s;
+      d.head.append(el); return __jc.detect.isPosting(d, 'https://site.test/');
+    })""", shapes)
+    assert got == [True, True, True, False]
+
+
+def test_watch_url(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate("window.seen = []; window.stopWatch = __jc.detect.watchUrl(u => window.seen.push(u)); 0")
+    p.wait_for_timeout(700)
+    assert p.evaluate("window.seen") == []
+    p.evaluate("history.pushState({}, '', '/next')")
+    p.wait_for_timeout(900)
+    assert p.evaluate("window.seen") == ["https://site.test/next"]
+    p.evaluate("window.stopWatch(); history.pushState({}, '', '/later')")
+    p.wait_for_timeout(900)
+    assert p.evaluate("window.seen.length") == 1
+
+
+def test_under_cap_returns_everything(page_for):
+    p = page_for("article_header.html")
+    text = p.evaluate("__jc.pagetext.visibleMainText(document)")
+    assert text == p.evaluate("document.body.innerText")
+    assert "NAVLINKONE" in text and "FOOTERTEXT" in text
+
+
+def test_over_cap_keeps_article_header_drops_nav(page_for):
+    p = page_for("article_header.html")
+    n = p.evaluate("document.body.innerText.length")
+    text = p.evaluate("(c) => __jc.pagetext.visibleMainText(document, c)", n - 1)
+    assert "ARTICLETITLE" in text and "ARTICLECO" in text and "BODYTEXT" in text
+    assert "NAVLINKONE" not in text and "NAVSPACED" not in text and "FOOTERTEXT" not in text
+    assert "HIDDENBODY" not in text
+
+
+def test_cut_does_not_split_surrogate_pair(page_for):
+    p = page_for("article_header.html")
+    p.evaluate(r"document.querySelector('article').append('\u{1F600}'.repeat(3))")
+    for cap in range(60, 90):
+        t = p.evaluate("(c) => __jc.pagetext.visibleMainText(document, c)", cap)
+        assert len(t) <= cap
+        assert not (0xD800 <= ord(t[-1]) <= 0xDBFF)
