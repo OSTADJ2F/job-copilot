@@ -223,3 +223,45 @@ def test_a_tab_opened_by_apply_keeps_its_openers_posting_until_the_user_goes_els
     assert next_form_links_to(p, tab=8) == 42
     commit(p, "https://careers.third.test/apply", "typed", ["from_address_bar"], tab=8)
     assert next_form_links_to(p, "https://careers.third.test/apply", tab=8) == 43
+
+
+# ---- a digest still in flight when the tab moves on (Ruling 56)
+
+SLOW = {"byUrl": {URL1: digest_of("url:1") | {"delay": 800}}}
+
+
+def test_a_digest_in_flight_when_the_tab_goes_to_another_site_by_hand_is_not_remembered(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, CROSS | {"digest": SLOW})
+    commit(p, URL1, "typed")
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])                              # posting 1: its digest in flight
+    p.wait_for_function("window.__posted.some((m) => m.type === 'digest')")
+    commit(p, ATS, "typed", ["from_address_bar"])                          # typed to company B while it is read
+    p.evaluate("(u) => window.__on.updated[0](7, {url: u})", ATS)          # Chrome's onUpdated for the new URL
+    p.wait_for_timeout(1200)                                               # posting 1's digest comes back
+    assert next_form_links_to(p) == 43
+
+
+def test_a_digest_in_flight_when_another_posting_is_skipped_is_not_remembered(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, OFF | {"digest": SLOW, "link": {"found": True, "key": "url:2"},
+                                                "start_application": {"byKey": {"url:1": STARTED, "url:2": OTHER}},
+                                                "fill_plan": "computed"})
+    p.evaluate("(m) => { window.__readPage = m; }", PAGE | {"url": URL1})
+    p.evaluate("() => window.__panelSays({kind: 'read_posting', tabId: 7})")   # Read this posting (auto-digest off)
+    p.wait_for_function("window.__posted.some((m) => m.type === 'digest')")
+    p.evaluate("(u) => window.__on.updated[0](7, {url: u})", URL2)          # the user selects job 2 (an SPA URL change)
+    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (auto-digest off)
+    p.wait_for_timeout(1200)                                                # job 1's digest comes back
+    assert next_form_links_to(p, URL2) == 43
+    assert [m["key"] for m in posted(p, "start_application")] == ["url:2"]
+
+
+def test_following_apply_while_the_posting_is_still_read_keeps_it(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, CROSS | {"digest": SLOW})
+    commit(p, URL1, "typed")
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])                              # posting 1: its digest in flight
+    p.wait_for_function("window.__posted.some((m) => m.type === 'digest')")
+    p.evaluate(SAY, [{"kind": "apply_clicked", "url": URL1}, 0])           # Apply, before the digest is back
+    commit(p, ATS, "link")
+    p.evaluate("(u) => window.__on.updated[0](7, {url: u})", ATS)
+    p.wait_for_timeout(1200)
+    assert next_form_links_to(p) == 42

@@ -5,9 +5,10 @@ import { siteOf } from "./site-identity";
  * Per-tab state: the digest the panel shows (cleared when the tab's URL changes), and for linking an
  * application form to its posting:
  * - the last posting digested in each tab, kept across navigations (an Apply link often leads on in the same
- *   tab), but forgotten as soon as a digest of another page starts there, and set again only when that
- *   digest finds a posting; forgotten too when the top frame goes to another site, unless the user is following
- *   Apply from it (topCommitted);
+ *   tab), but forgotten as soon as a digest of another page starts there (or the tab shows a posting it does not
+ *   read), and set again only when that digest finds a posting; forgotten too when the top frame goes to another
+ *   site, unless the user is following Apply from it (topCommitted). Each of those bumps the tab's posting epoch:
+ *   a digest that comes back after its epoch moved on (it was still in flight) is not the tab's posting;
  * - the opener's posting at the moment a tab was opened from it (the digest then in flight, if any), never one
  *   the opener reads later; forgotten when the tab goes to another site by hand.
  * A posting older than POSTING_TTL_MS links nothing, so a form far later in the same tab (another site's /apply
@@ -19,7 +20,13 @@ const postings = new Map<number, { ref: PostingRef; url: string; at: number }>()
 const openers = new Map<number, { posting: Promise<PostingRef | null>; at: number }>();
 const clicks = new Map<number, { url: string; at: number }>();   // tab -> its last Apply click, on the page at `url`
 const tops = new Map<number, string>();                          // tab -> the site its top frame shows
+const pages = new Map<number, string>();                         // tab -> the page of its posting (or one being read)
+const epochs = new Map<number, number>();                        // tab -> bumped whenever its posting stops counting
 const fresh = (at: number): boolean => Date.now() - at <= POSTING_TTL_MS;
+
+/** The tab's posting epoch now: a digest started at another epoch is not the tab's posting. */
+export const postingEpoch = (tabId: number): number => epochs.get(tabId) ?? 0;
+const bump = (tabId: number): number => { epochs.set(tabId, postingEpoch(tabId) + 1); return postingEpoch(tabId); };
 
 /** Navigations the user made by hand (typed, bookmarked, from the address bar, back or forward). */
 const BY_HAND = new Set(["typed", "auto_bookmark", "generated", "keyword", "keyword_generated"]);
@@ -35,30 +42,40 @@ export function noteApplyClick(tabId: number, url: string): void {
 }
 
 /** The tab's top frame committed `url`. On another site than the one it showed (or, the first time, than its posting's
- *  page): the tab's own posting is forgotten unless the user is following Apply from it (an Apply click on that
- *  posting's page in the last 10 minutes, and a link, form submit or redirect); the opener's posting is forgotten when
- *  the user went there by hand. `forgot`: the tab's own posting was forgotten (its application links again). */
+ *  page): the tab's own posting, and a digest of it still in flight, are forgotten (the epoch moves on) unless the user
+ *  is following Apply from it (an Apply click on that posting's page in the last 10 minutes, and a link, form submit or
+ *  redirect); the opener's posting is forgotten when the user went there by hand. `forgot`: the tab's posting no longer
+ *  counts (its application links again). */
 export function topCommitted(tabId: number, url: string, type?: string, quals: string[] = []): { moved: boolean; forgot: boolean } {
-  const site = siteOf(url), seen = postings.get(tabId);
-  const was = tops.get(tabId) ?? (seen ? siteOf(seen.url) : undefined);
+  const site = siteOf(url), page = postings.get(tabId)?.url ?? pages.get(tabId);
+  const was = tops.get(tabId) ?? (page ? siteOf(page) : undefined);
   if (site) tops.set(tabId, site);
   if (!site || was === undefined || site === was) return { moved: false, forgot: false };
   const click = clicks.get(tabId);
-  const follows = leadsOn(type, quals) && !!seen && click?.url === seen.url && Date.now() - click.at <= FOLLOW_MS;
+  const follows = leadsOn(type, quals) && !!page && click?.url === page && Date.now() - click.at <= FOLLOW_MS;
   if (byHand(type, quals)) openers.delete(tabId);
-  if (follows || !seen) return { moved: true, forgot: false };
+  if (follows) return { moved: true, forgot: false };
   postings.delete(tabId);
+  pages.delete(tabId);
+  bump(tabId);
   return { moved: true, forgot: true };
 }
 
-/** A digest of `url` found this posting in the tab. */
-export function rememberPosting(tabId: number, url: string, ref: PostingRef): void {
+/** A digest of `url`, started at `epoch` (postingStarted), found this posting: it is the tab's posting unless the epoch
+ *  moved on meanwhile. Without an epoch it is the tab's posting. Returns whether it was kept. */
+export function rememberPosting(tabId: number, url: string, ref: PostingRef, epoch?: number): boolean {
+  if (epoch !== undefined && epoch !== postingEpoch(tabId)) return false;
   postings.set(tabId, { ref, url, at: Date.now() });
+  pages.set(tabId, url);
+  return true;
 }
 
-/** A digest of `url` starts in the tab: a posting remembered from another page no longer counts. */
-export function postingStarted(tabId: number, url: string): void {
+/** A digest of `url` starts in the tab, or the tab shows a posting at `url` it does not read: a posting remembered from
+ *  another page no longer counts, nor does a digest still in flight. Returns the new epoch (the new digest's). */
+export function postingStarted(tabId: number, url: string): number {
   if (postings.get(tabId)?.url !== url) postings.delete(tabId);
+  pages.set(tabId, url);
+  return bump(tabId);
 }
 
 export function postingOf(tabId: number): PostingRef | null {
@@ -82,6 +99,8 @@ export function forgetTab(tabId: number): void {
   openers.delete(tabId);
   clicks.delete(tabId);
   tops.delete(tabId);
+  pages.delete(tabId);
+  epochs.delete(tabId);
 }
 
 /** Per-tab digest state, keyed by tab id. Lives only as long as the service worker. */

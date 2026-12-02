@@ -120,8 +120,9 @@ function connect(): void {
 
 // ---- digest ---------------------------------------------------------------
 
-/** Digests the page; resolves with the posting it found (null: none, or the request failed). */
-async function onPage(tabId: number, m: PageMessage, key: string): Promise<PostingRef | null> {
+/** Digests the page; resolves with the posting it found, when it is still the tab's (null: none, the request failed,
+ *  or the tab's posting epoch moved on while it was read: another digest, a posting skipped, another site). */
+async function onPage(tabId: number, m: PageMessage, key: string, epoch: number): Promise<PostingRef | null> {
   setState(tabId, { url: m.url, status: "reading", reqKey: key });
   void pushToPanels();
   // Only the latest request for the tab may write its outcome.
@@ -135,10 +136,8 @@ async function onPage(tabId: number, m: PageMessage, key: string): Promise<Posti
     patch({ status: "ready", result });
     if (!result.found) return null;
     const ref: PostingRef = { key: result.key, title: result.digest?.title, company: result.digest?.company };
-    // The tab's posting, unless a newer digest started in the tab (a tab that went on to its Apply page keeps it).
-    const now = getState(tabId);
-    if (!now || now.reqKey === key) rememberPosting(tabId, m.url, ref);
-    return ref;
+    // The tab's posting, unless it stopped counting meanwhile (a tab that followed Apply to its form keeps it).
+    return rememberPosting(tabId, m.url, ref, epoch) ? ref : null;
   } catch (e) {
     patch({ status: "error", error: toTabError(e) });
     return null;
@@ -154,8 +153,8 @@ function digest(tabId: number, m: PageMessage): void {
   const key = requestKey(m.url, m.text);
   skipped.delete(tabId);
   if (isInFlight(getState(tabId), key)) return;
-  postingStarted(tabId, m.url);
-  const run = onPage(tabId, m, key).finally(() => { if (digesting.get(tabId) === run) digesting.delete(tabId); });
+  const epoch = postingStarted(tabId, m.url);
+  const run = onPage(tabId, m, key, epoch).finally(() => { if (digesting.get(tabId) === run) digesting.delete(tabId); });
   digesting.set(tabId, run);
   void apps.relink(tabId);
 }
@@ -175,7 +174,8 @@ async function autoDigest(tabId: number, m: PageMessage): Promise<void> {
     return;
   }
   skipped.set(tabId, m);
-  postingStarted(tabId, m.url);
+  postingStarted(tabId, m.url);   // a digest still in flight is not the tab's posting either: linking need not wait for it
+  digesting.delete(tabId);
   void apps.relink(tabId);
 }
 
@@ -444,7 +444,10 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionT
   const top = frameId === 0 ? topCommitted(tabId, url, transitionType, transitionQualifiers ?? []) : undefined;
   apps.dropFrames(tabId, frameId, url);
   if (top?.moved) records.dropSteps(tabId);
-  if (top?.forgot) void apps.relink(tabId);
+  if (top?.forgot) {
+    digesting.delete(tabId);   // a digest still in flight comes back as no posting (tabs.ts epoch): no need to wait for it
+    void apps.relink(tabId);
+  }
   records.onCommitted(tabId, frameId, transitionType, transitionQualifiers);
 });
 
