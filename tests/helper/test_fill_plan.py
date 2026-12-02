@@ -312,6 +312,16 @@ async def test_prompt_has_policy_and_data_blocks(ctx_job):
     assert '<data name="tailored_resume">' not in prompt and '<data name="cover_letter">' not in prompt
 
 
+async def test_prompt_goes_without_a_broken_or_missing_resume(ctx_job, caplog):
+    resume = ctx_job.home / "data" / "resumes" / "resume.docx"
+    resume.write_bytes(b"not a docx")
+    with caplog.at_level(logging.WARNING, logger="jobflow.helper"):
+        assert block(await prompt_of(ctx_job), "resume") == ""
+    assert "can't read resume.docx" in caplog.text
+    resume.unlink()
+    assert block(await prompt_of(ctx_job), "resume") == ""
+
+
 async def test_prompt_adds_tailored_resume_when_ready_and_cover_letter(ctx_job):
     folder = store.job_folder(ctx_job.conn, ctx_job.job_id)
     shutil.copyfile(ctx_job.home / "data" / "resumes" / "resume.docx", folder / "resume.docx")

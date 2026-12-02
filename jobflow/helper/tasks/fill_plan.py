@@ -7,13 +7,16 @@ import logging
 import re
 import zipfile
 from pathlib import Path
-from xml.etree import ElementTree
+
+from docx.opc.exceptions import PackageNotFoundError
+from lxml import etree
 
 from jobflow import db
 from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.helper.claude import ClaudeTaskError, Runner, data_block
 from jobflow.helper.tasks.fill_prompts import FILL_SCHEMA, FIX_INSTRUCTIONS, FIX_SCHEMA, INSTRUCTIONS, SHORTEN, SOURCES, shorten_schema
+from jobflow.resume.blocks import plain_text
 
 log = logging.getLogger("jobflow.helper")
 
@@ -42,38 +45,18 @@ def _read(path: Path) -> str:
         return ""
 
 
-_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+# What reading a missing or broken .docx raises.
+_UNREADABLE = (OSError, KeyError, ValueError, zipfile.BadZipFile, PackageNotFoundError, etree.LxmlError)
 
 
 def _docx_text(path: Path) -> str:
-    """The plain text of a .docx, one line per paragraph (table cells included)."""
+    """A .docx's plain text; "" when it is missing or can't be read, since the plan can go without it."""
     try:
-        with zipfile.ZipFile(path) as z:
-            root = ElementTree.fromstring(z.read("word/document.xml"))
-    except (OSError, KeyError, zipfile.BadZipFile, ElementTree.ParseError):
+        return plain_text(path)
+    except _UNREADABLE as e:
+        if path.exists():
+            log.warning("fill_plan: can't read %s (%s)", path.name, e)
         return ""
-    out: list[str] = []
-
-    def walk(el: ElementTree.Element) -> None:
-        for child in el:
-            if child.tag == _W + "t":
-                out.append(child.text or "")
-            elif child.tag == _W + "tab":
-                out.append("\t")
-            elif child.tag in (_W + "br", _W + "cr"):
-                out.append("\n")
-            else:
-                walk(child)
-                if child.tag == _W + "p":
-                    out.append("\n")
-
-    walk(root)
-    return "\n".join(line for line in "".join(out).splitlines() if line.strip())
-
-
-def _resume_text(home: Path) -> str:
-    """The master résumé's text. Task 14 replaces this with resume.blocks.extract_blocks."""
-    return _docx_text(Path(home) / "data" / "resumes" / "resume.docx")
 
 
 def _tailor_ready(folder: Path) -> bool:
@@ -94,7 +77,7 @@ def build_prompt(ctx: Ctx, job_id: int, fields: list[dict]) -> str:
         ("posting", _read(Path(ctx.home) / job["jd_path"]) if job["jd_path"] else ""),
         ("profile", _read(data / "profile.yaml")),
         ("answers", _read(data / "answers.yaml")),
-        ("resume", _resume_text(ctx.home)),
+        ("resume", _docx_text(data / "resumes" / "resume.docx")),
     ]
     if _tailor_ready(folder):
         blocks.append(("tailored_resume", _docx_text(folder / "resume.docx")))

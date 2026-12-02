@@ -1,14 +1,13 @@
 from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
 import yaml
-from docx import Document
 
 from jobflow import commands, db
 from jobflow.cli import main
 from jobflow.helper.app import Ctx
 from jobflow.helper.claude import FakeRunner
+from tests.resume.conftest import make_resume_docx
 
 
 @pytest.fixture
@@ -29,21 +28,6 @@ def ctx(tmp_path, monkeypatch, events):
 class JobCtx(Ctx):
     """A Ctx whose home holds one `applying` job, with this id."""
     job_id: int = 0
-
-
-def make_resume_docx(path: Path) -> Path:
-    """A minimal master résumé: name, summary, two bullets and a bold-label skills line."""
-    doc = Document()
-    doc.add_paragraph("Sam Rivera")
-    doc.add_paragraph("Backend developer with five years of Python and PostgreSQL.")
-    doc.add_paragraph("Built a payments API serving two million requests a day.", style="List Bullet")
-    doc.add_paragraph("Led the migration from MySQL to PostgreSQL.", style="List Bullet")
-    skills = doc.add_paragraph()
-    skills.add_run("Skills: ").bold = True
-    skills.add_run("Python, PostgreSQL, Docker")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    doc.save(path)
-    return path
 
 
 @pytest.fixture
