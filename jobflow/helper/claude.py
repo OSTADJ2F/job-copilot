@@ -130,10 +130,18 @@ class _BadReply(Exception):
     pass
 
 
+class _DeadClient(Exception):
+    """A warm client's CLI was gone: the query failed before any message came back."""
+
+
+# A reply in a code fence, on one line or several, with or without a language tag.
+_FENCED = re.compile(r"```[A-Za-z0-9_-]*(.*?)```", re.DOTALL)
+
+
 def _parse_reply(text: str | None, schema: dict) -> Any:
     body = (text or "").strip()
-    if body.startswith("```") and body.endswith("```"):
-        body = body[3:-3].partition("\n")[2].strip()
+    if (fenced := _FENCED.fullmatch(body)) is not None:
+        body = fenced.group(1).strip()
     if not body:
         raise _BadReply("the reply was empty")
     try:
@@ -257,20 +265,29 @@ class SdkRunner:
             log.exception("disconnecting a Claude client failed")
 
     async def _ask(self, message: str) -> str | None:
-        """Send one query on a fresh client; return the result text."""
+        """Send one query on a fresh client; return the result text. A warm client whose CLI turns out to be gone
+        (nothing came back before the connection failed) is replaced by a newly connected one, once."""
         client = self.idle.pop(0) if self.idle else None
         self.prewarm()
+        if client is not None:
+            try:
+                return await self._ask_on(client, message, cold=False)
+            except _DeadClient as e:
+                log.warning("a warm Claude client was dead (%s); asking a new one", e)
+        return await self._ask_on(self._factory(self.options), message, cold=True)
+
+    async def _ask_on(self, client, message: str, cold: bool) -> str | None:
+        """One query on `client` (a cold one is connected here, inside the time limit), which is then dropped."""
         rejected: RateLimitInfo | None = None
         result: ResultMessage | None = None
-        cold = client is None
-        if cold:
-            client = self._factory(self.options)   # connected below, inside the time limit
+        received = False
         try:
             async with asyncio.timeout(self.timeout_s):
                 if cold:
                     await client.connect()
                 await client.query(message)
                 async for msg in client.receive_response():   # read to the end; never break early
+                    received = True
                     if isinstance(msg, SystemMessage) and msg.subtype == "init":
                         self.last_init = msg.data
                     elif (isinstance(msg, RateLimitEvent)
@@ -280,11 +297,11 @@ class SdkRunner:
                         result = msg
         except TimeoutError as e:
             raise ClaudeTaskError(f"Claude did not answer within {self.timeout_s:g} s") from e
-        except ResultError as e:
-            if e.api_error_status == 429:
+        except ClaudeSDKError as e:   # ResultError included: either way, the call produced no reply
+            if rejected is not None or (isinstance(e, ResultError) and e.api_error_status == 429):
                 raise UsageLimitError(reset_at=_reset_at(rejected)) from e
-            raise ClaudeTaskError(f"Claude failed: {e}") from e
-        except ClaudeSDKError as e:
+            if not cold and not received and not isinstance(e, ResultError):
+                raise _DeadClient(str(e)) from e
             raise ClaudeTaskError(f"Claude failed: {e}") from e
         finally:
             self._spawn(self._disconnect(client))
@@ -293,6 +310,8 @@ class SdkRunner:
             if rejected is not None or (result is not None and result.api_error_status == 429):
                 raise UsageLimitError(reset_at=_reset_at(rejected))
             if result is None:
+                if not cold and not received:
+                    raise _DeadClient("it ended without a message")
                 raise ClaudeTaskError("Claude ended without a result")
             raise ClaudeTaskError(f"Claude reported an error: {result.result or result.subtype}")
         if rejected is not None:

@@ -4,7 +4,8 @@ import json
 from datetime import datetime, timezone
 
 import pytest
-from claude_agent_sdk import RateLimitEvent, RateLimitInfo, ResultError, ResultMessage, SystemMessage
+from claude_agent_sdk import (CLIConnectionError, ProcessError, RateLimitEvent, RateLimitInfo, ResultError,
+                              ResultMessage, SystemMessage)
 
 from jobflow.cli import main
 from jobflow.helper import app, claude
@@ -68,6 +69,7 @@ class FakeClient:
         self.options = options
         self.connected = False
         self.queried = False
+        self.dead = False   # its CLI exited while it sat idle
         self.script = []
 
     async def connect(self):
@@ -75,6 +77,8 @@ class FakeClient:
         self.connected = True
 
     async def query(self, prompt):
+        if self.dead:
+            raise CLIConnectionError("Cannot write to terminated process (exit code: 1)")
         assert self.connected and not self.queried, "one query per connected client"
         self.queried = True
         b = self.backend
@@ -143,6 +147,16 @@ async def test_run_parses_fenced_json(tmp_path):
     prompt = backend.prompts[0]
     assert prompt.startswith("Do it.\nReply with JSON matching this schema:\n")
     assert '"required": ["a"]' in prompt
+    await runner.close()
+
+
+@pytest.mark.parametrize("reply", ['```json {"a": 1}```', '```{"a": 1}```', '```json\n{"a": 1}\n```',
+                                   '```\n{"a": 1}```', ' {"a": 1} '])
+async def test_run_parses_single_line_and_multi_line_fences(tmp_path, reply):
+    backend = Backend([result(reply)])
+    runner = runner_for(tmp_path, backend)
+    assert await runner.run("t", "p", SCHEMA) == {"a": 1}
+    assert len(backend.prompts) == 1   # no retry
     await runner.close()
 
 
@@ -229,6 +243,18 @@ async def test_result_error_429_raises_usage_limit(tmp_path):
     await runner.close()
 
 
+@pytest.mark.parametrize("error", [
+    ResultError("Claude Code returned an error result", data={"subtype": "error_during_execution", "is_error": True}),
+    ProcessError("Command failed with exit code 1", exit_code=1)])
+async def test_rejected_rate_limit_then_an_error_without_429_is_a_usage_limit(tmp_path, error):
+    backend = Backend([rejected(1767225600), error])
+    runner = runner_for(tmp_path, backend)
+    with pytest.raises(UsageLimitError) as e:
+        await runner.run("t", "p", SCHEMA)
+    assert e.value.reset_at == datetime.fromtimestamp(1767225600, timezone.utc).isoformat()
+    await runner.close()
+
+
 async def test_error_result_message_429_raises_usage_limit(tmp_path):
     backend = Backend([result("API Error: 429", is_error=True, api_error_status=429)])
     runner = runner_for(tmp_path, backend)
@@ -305,6 +331,46 @@ async def test_run_takes_a_warm_client(tmp_path):
     warm = runner.idle[0]
     await runner.run("t", "p", SCHEMA)
     assert warm.queried
+    await runner.close()
+
+
+async def warm_runner(tmp_path, backend):
+    runner = runner_for(tmp_path, backend, warm=1)
+    runner.prewarm()
+    await runner.settle()
+    return runner, runner.idle[0]
+
+
+async def test_a_dead_warm_client_is_retried_once_on_a_new_one(tmp_path, caplog):
+    backend = Backend([init(), result('{"a": 1}')])
+    runner, warm = await warm_runner(tmp_path, backend)
+    warm.dead = True
+    assert await runner.run("t", "p", SCHEMA) == {"a": 1}
+    assert len(backend.prompts) == 1 and [c for c in backend.clients if c.queried][0] is not warm
+    assert "dead" in caplog.text
+    await runner.close()
+
+
+async def test_a_warm_client_whose_cli_exits_before_any_reply_is_retried(tmp_path):
+    backend = Backend([ProcessError("Command failed with exit code 1", exit_code=1)], [init(), result('{"a": 2}')])
+    runner, warm = await warm_runner(tmp_path, backend)
+    assert await runner.run("t", "p", SCHEMA) == {"a": 2}
+    assert len(backend.prompts) == 2 and warm.queried
+    await runner.close()
+
+
+async def test_no_cold_retry_after_a_reply_started_or_on_a_cold_client(tmp_path):
+    backend = Backend([init(), ProcessError("Command failed with exit code 1", exit_code=1)])
+    runner, _ = await warm_runner(tmp_path, backend)
+    with pytest.raises(ClaudeTaskError, match="exit code 1"):
+        await runner.run("t", "p", SCHEMA)
+    assert len(backend.prompts) == 1                 # the CLI was alive: it answered, then failed
+    await runner.close()
+    cold = Backend([ProcessError("Command failed with exit code 1", exit_code=1)])
+    runner = runner_for(tmp_path, cold, warm=0)
+    with pytest.raises(ClaudeTaskError, match="exit code 1"):
+        await runner.run("t", "p", SCHEMA)
+    assert len(cold.prompts) == 1 and len(cold.clients) == 1
     await runner.close()
 
 
