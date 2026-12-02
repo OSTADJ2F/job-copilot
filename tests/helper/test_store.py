@@ -49,6 +49,8 @@ def test_migrate_is_idempotent_and_keeps_rows(tmp_path):
 def test_saved_to_applying_to_applied(ctx):
     store.put_digest(ctx.conn, "linkedin:1", "https://x/1", {"title": "T", "company": "C"}, "post")
     jid = store.ensure_job(ctx.conn, "linkedin:1", "saved")
+    row = db.get_job(ctx.conn, jid)
+    assert (row["title"], row["company"]) == ("T", "C")
     db.set_status(ctx.conn, jid, "applying")
     db.set_status(ctx.conn, jid, "applied")
     assert db.get_job(ctx.conn, jid)["status"] == "applied"
@@ -60,7 +62,7 @@ def test_saved_to_applying_to_applied(ctx):
 
 
 def test_ensure_job_creates_once_and_moves_saved_to_applying(ctx):
-    digest = {"digest": {"title": "Backend Dev", "company": "Acme", "location": "Remote"}, "x": 1}
+    digest = {"title": "Backend Dev", "company": "Acme", "location": "Remote", "x": 1}
     store.put_digest(ctx.conn, "linkedin:99", "https://www.linkedin.com/jobs/view/99", digest, "Full posting")
     got = store.get_digest(ctx.conn, "linkedin:99")
     assert got == {"digest": digest, "posting": "Full posting", "url": "https://www.linkedin.com/jobs/view/99"}
@@ -82,6 +84,43 @@ def test_ensure_job_creates_once_and_moves_saved_to_applying(ctx):
     assert store.ensure_job(ctx.conn, "linkedin:99", "saved") == jid
     assert db.get_job(ctx.conn, jid)["status"] == "applying"
     assert ctx.conn.execute("SELECT count(*) c FROM jobs").fetchone()["c"] == 1
+
+
+def _put(ctx, key="linkedin:7"):
+    store.put_digest(ctx.conn, key, "https://x/7", {"title": "T", "company": "C"}, "body")
+    return key
+
+
+def test_ensure_job_repairs_partial_job(ctx):
+    key = _put(ctx)
+    jid, _ = db.upsert_job(ctx.conn, db.Job(dedupe_key=key, company="C", title="T", status="saved"))
+    assert not db.get_job(ctx.conn, jid)["digest"]
+    assert store.ensure_job(ctx.conn, key, "saved") == jid
+    row = db.get_job(ctx.conn, jid)
+    assert json.loads(row["digest"]) == {"title": "T", "company": "C"}
+    assert row["board_job_id"] == "7" and row["jd_path"]
+    folder = store.job_folder(ctx.conn, jid)
+    assert (folder / "jd.md").read_text(encoding="utf-8") == "body"
+    assert (folder / "digest.json").exists()
+
+
+def test_ensure_job_applying_resumes_skipped(ctx):
+    key = _put(ctx)
+    jid = store.ensure_job(ctx.conn, key, "saved")
+    db.set_status(ctx.conn, jid, "skipped", "not now")
+    assert store.ensure_job(ctx.conn, key, "saved") == jid
+    assert db.get_job(ctx.conn, jid)["status"] == "skipped"
+    assert store.ensure_job(ctx.conn, key, "applying") == jid
+    assert db.get_job(ctx.conn, jid)["status"] == "applying"
+    assert [e["to_status"] for e in db.events_for(ctx.conn, jid)][-3:] == ["skipped", "saved", "applying"]
+
+
+def test_ensure_job_applying_leaves_closed_unchanged(ctx):
+    key = _put(ctx)
+    jid = store.ensure_job(ctx.conn, key, "saved")
+    db.set_status(ctx.conn, jid, "closed")
+    assert store.ensure_job(ctx.conn, key, "applying") == jid
+    assert db.get_job(ctx.conn, jid)["status"] == "closed"
 
 
 def test_ensure_job_without_digest_raises_keyerror(ctx):

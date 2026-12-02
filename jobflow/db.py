@@ -73,6 +73,8 @@ class Job:
     prescore: int | None = None
     status: str = "new"
     status_reason: str | None = None
+    digest: str | None = None
+    board_job_id: str | None = None
 
 
 def now() -> str:

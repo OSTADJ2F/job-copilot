@@ -46,26 +46,53 @@ def put_digest(conn: sqlite3.Connection, key: str, url: str, digest: dict, posti
 
 
 def ensure_job(conn: sqlite3.Connection, key: str, status: str) -> int:
+    """Return the tracker job id for a cached digest, creating or repairing the job.
+
+    `status` is "saved" or "applying". A new job is created in that status. For an existing job:
+    "applying" moves a `saved` job to `applying` and a `skipped` job through `saved` to `applying`;
+    every other existing status (applying or later, closed, new/scored/approved...) is returned
+    unchanged, and "saved" never changes an existing job. Missing digest, board_job_id, jd.md and
+    digest.json are filled in, so a half-created job heals on the next call.
+    Raises KeyError when the job is missing and no digest is cached.
+    """
     row = conn.execute("SELECT id, status FROM jobs WHERE dedupe_key=?", (key,)).fetchone()
-    if row:
-        if status == "applying" and row["status"] == "saved":
-            db.set_status(conn, row["id"], "applying")
-        return row["id"]
     cached = get_digest(conn, key)
-    if cached is None:
-        raise KeyError(key)
-    d = cached["digest"]
-    inner = d.get("digest") if isinstance(d.get("digest"), dict) else {}
-    board, _, bid = key.partition(":")
-    job = db.Job(dedupe_key=key, company=inner.get("company") or "Unknown",
-                 title=inner.get("title") or "Unknown", source="extension",
-                 location=inner.get("location"), url=cached["url"], apply_url=cached["url"],
-                 status=status)
-    job_id, _ = db.upsert_job(conn, job)
-    db.update_job(conn, job_id, digest=json.dumps(d), board_job_id=bid if board in BOARDS else None)
-    commands.save_description(conn, job_id, cached["posting"] or "")
-    (job_folder(conn, job_id) / "digest.json").write_text(json.dumps(d, indent=2), encoding="utf-8")
+    if row is None:
+        if cached is None:
+            raise KeyError(key)
+        d = cached["digest"]
+        board, _, bid = key.partition(":")
+        job_id, _ = db.upsert_job(conn, db.Job(
+            dedupe_key=key, company=d.get("company") or "Unknown", title=d.get("title") or "Unknown",
+            source="extension", location=d.get("location"), url=cached["url"], apply_url=cached["url"],
+            status=status, digest=json.dumps(d), board_job_id=bid if board in BOARDS else None))
+    else:
+        job_id = row["id"]
+        if status == "applying":
+            if row["status"] == "skipped":
+                db.set_status(conn, job_id, "saved")
+            if db.get_job(conn, job_id)["status"] == "saved":
+                db.set_status(conn, job_id, "applying")
+    if cached is not None:
+        _fill_missing(conn, job_id, key, cached)
     return job_id
+
+
+def _fill_missing(conn: sqlite3.Connection, job_id: int, key: str, cached: dict) -> None:
+    j = db.get_job(conn, job_id)
+    board, _, bid = key.partition(":")
+    fix = {}
+    if not j["digest"]:
+        fix["digest"] = json.dumps(cached["digest"])
+    if not j["board_job_id"] and board in BOARDS:
+        fix["board_job_id"] = bid
+    if fix:
+        db.update_job(conn, job_id, **fix)
+    if not j["jd_path"]:
+        commands.save_description(conn, job_id, cached["posting"] or "")
+    dj = job_folder(conn, job_id) / "digest.json"
+    if not dj.exists():
+        dj.write_text(json.dumps(cached["digest"], indent=2), encoding="utf-8")
 
 
 def job_folder(conn: sqlite3.Connection, job_id: int) -> Path:
