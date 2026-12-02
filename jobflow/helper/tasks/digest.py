@@ -1,5 +1,6 @@
 """Digest of the job posting on the open page, cached per posting."""
 import json
+import re
 
 from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
@@ -7,6 +8,9 @@ from jobflow.helper.claude import data_block
 from jobflow.helper.tasks import documents
 
 MAX_TEXT = 60_000
+MAX_URL = 2_000
+MAX_JSONLD = 10_000
+HINT_RE = re.compile(r"[A-Za-z0-9_-]{1,40}")
 
 _STR = {"type": "string"}
 
@@ -40,9 +44,8 @@ DIGEST_SCHEMA = {
 INSTRUCTIONS = """\
 Find the single job posting on the web page below and summarize it for a job seeker in Canada.
 
-Page URL: {url}
 {hint}
-The page text is in the data block named "page"; structured data from the page (JSON-LD) is in \
+The page URL is in the data block named "url"; the page text is in the block named "page"; structured data from the page (JSON-LD) is in \
 the block named "jsonld". If the page lists several jobs (for example a LinkedIn or Indeed search \
 page), digest only the selected one. If there is no job posting on the page, reply with \
 found=false, an empty posting and an empty digest.
@@ -75,14 +78,22 @@ def _prompt(url: str, text: str, jsonld: list, selected_hint: str | None) -> str
     hint = (f"Selected job ID on this page: {selected_hint}. Digest only the posting with this ID."
             if selected_hint else "")
     return "\n\n".join([
-        INSTRUCTIONS.format(url=url, hint=hint),
+        INSTRUCTIONS.format(hint=hint),
+        data_block("url", url[:MAX_URL]),
         data_block("page", text[:MAX_TEXT]),
-        data_block("jsonld", json.dumps(jsonld, ensure_ascii=False)),
+        data_block("jsonld", json.dumps(jsonld, ensure_ascii=False)[:MAX_JSONLD]),
     ])
 
 
+def _valid_hint(hint: object) -> str | None:
+    return hint if isinstance(hint, str) and HINT_RE.fullmatch(hint) else None
+
+
 async def digest(ctx: Ctx, url: str, text: str, jsonld: list, selected_hint: str | None) -> dict:
+    selected_hint = _valid_hint(selected_hint)
     key = store.digest_key(url)
+    if selected_hint and key.startswith("url:"):
+        key = f"{key}#{selected_hint}"
     cached = store.get_digest(ctx.conn, key)
     if cached is not None:
         return {"key": key, "cached": True, "found": True, "digest": cached["digest"]}
@@ -101,7 +112,9 @@ async def digest_handler(ctx: Ctx, msg: dict) -> dict:
         raise HelperError("digest needs url and text", "bad_request")
     jsonld = msg.get("jsonld") if isinstance(msg.get("jsonld"), list) else []
     hint = msg.get("selected_hint")
-    return await digest(ctx, url, text, jsonld, str(hint) if hint else None)
+    if isinstance(hint, int) and not isinstance(hint, bool):
+        hint = str(hint)
+    return await digest(ctx, url, text, jsonld, hint)
 
 
 @handler("save")
