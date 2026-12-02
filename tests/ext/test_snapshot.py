@@ -208,6 +208,46 @@ def test_empty_combobox_value_never_label_or_hint_text(page_for):
     assert city["kind"] == "combobox" and city["value"] == ""
 
 
+def test_combobox_value_bounded_to_its_own_control(page_for):
+    # two toggle-less react-select-style comboboxes in one label-free row: a chosen value belongs to its own field
+    p = page_for("plain_article.html")
+    p.evaluate("""() => document.body.insertAdjacentHTML('beforeend', `
+      <div class="row">
+        <div class="select__control"><div class="select__single-value">Toronto, ON, Canada</div>
+          <input id="home" role="combobox" aria-autocomplete="list" aria-label="Home city"></div>
+        <div class="select__control"><input id="work" role="combobox" aria-autocomplete="list" aria-label="Work city"></div>
+      </div>`)""")
+    by = by_label(snap(p))
+    assert by["Home city"]["value"] == "Toronto, ON, Canada" and by["Work city"]["value"] == ""
+
+
+def test_one_failing_combobox_probe_never_fails_the_snapshot(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate("""() => { document.body.insertAdjacentHTML('beforeend', `
+        <label for="team">Team</label><input id="team" role="combobox" aria-autocomplete="list">
+        <label for="nick">Nickname</label><input id="nick">`);
+      const team = document.getElementById('team');
+      window.__probes = 0;
+      team.addEventListener('pointerdown', () => window.__probes++);
+      team.focus = () => { throw new Error('site focus override blew up'); }; }""")
+    by = by_label(snap(p))
+    assert by["Team"]["options"] == [] and by["Nickname"]["kind"] == "text"
+    p.evaluate("delete document.getElementById('team').focus")      # the failure wasn't remembered: retried once
+    snap(p)
+    snap(p)
+    assert p.evaluate("window.__probes") == 2
+
+
+def test_field_removed_mid_snapshot_is_skipped(page_for):
+    # opening a combobox re-renders the page and drops a later field: the snapshot skips it
+    p = page_for("plain_article.html")
+    p.evaluate("""() => { document.body.insertAdjacentHTML('beforeend', `
+        <label for="team">Team</label><input id="team" role="combobox" aria-autocomplete="list">
+        <span id="nick-label">Nickname</span><input id="nick" aria-labelledby="nick-label">`);
+      document.getElementById('team').addEventListener('pointerdown', () => document.getElementById('nick').remove()); }""")
+    assert [f["label"] for f in snap(p)] == ["Team"]
+
+
 def test_react_select_lazy_options_left_unchosen(page_for):
     p = page_for("react_select.html")
     loc = by_label(snap(p))["Location (City)"]

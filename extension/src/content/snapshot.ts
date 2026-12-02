@@ -29,6 +29,7 @@ const PROMPT = /^(-+|(please\s+)?(select|choose|pick)\b)/i;   // "Select One", "
 const NOT_VALUE = "[class*=placeholder], [data-placeholder], [aria-live], [role=log], [role=status]";
 const VALUE_NODES = "[class*=single-value], [class*=singleValue], [class*=multi-value], [class*=multiValue], [aria-selected=true]";
 const TOGGLE = "button, svg, [class*=indicator], [class*=Indicator], [class*=toggle], [class*=Toggle]";
+const CONTROLS = "input:not([type=hidden]), select, textarea, [role=combobox], [contenteditable]:not([contenteditable=false])";
 const OPEN_WAIT_MS = 400;
 const CLOSE_WAIT_MS = 500;
 const counters = new WeakMap<Document, number>();
@@ -123,14 +124,16 @@ function press(el: HTMLElement): void {
   el.dispatchEvent(new MouseEvent("click", init));
 }
 
-/** Resolves with probe()'s first truthy result after a DOM change, or its result after `ms`. */
+/** Resolves with probe()'s first truthy result after a DOM change, or its result after `ms`. A probe that
+ *  throws (the page detached the element) counts as no result, so the wait always ends. */
 function waitFor<T>(el: Element, probe: () => T | null, ms: number): Promise<T | null> {
+  const check = (): T | null => { try { return probe(); } catch { return null; } };
   return new Promise((resolve) => {
     const finish = (v: T | null): void => { obs.disconnect(); clearTimeout(timer); resolve(v); };
-    const obs = new MutationObserver(() => { const v = probe(); if (v) finish(v); });
-    const timer = setTimeout(() => finish(probe()), ms);
+    const obs = new MutationObserver(() => { const v = check(); if (v) finish(v); });
+    const timer = setTimeout(() => finish(check()), ms);
     for (const r of new Set<Node>([el.ownerDocument, el.getRootNode()])) obs.observe(r, { childList: true, subtree: true, attributes: true });
-    const v = probe();
+    const v = check();
     if (v) finish(v);
   });
 }
@@ -181,21 +184,30 @@ async function comboOptions(el: HTMLElement, open: boolean): Promise<string[]> {
   const userOnIt = (!!active && el.contains(active)) || el.getAttribute("aria-expanded") === "true";
   if (userOnIt || (el instanceof HTMLButtonElement && el.type === "submit" && el.form)) return [];
   probed.set(el, []);   // claimed now, so an overlapping snapshot doesn't probe it too
-  const found = await probe(el).catch((e) => { probed.delete(el); throw e; });   // a failed probe isn't remembered
-  probed.set(el, found);
-  return found;
+  try {
+    const found = await probe(el);
+    probed.set(el, found);
+    return found;
+  } catch (e) {   // one failing widget never fails the snapshot; a later snapshot may retry it
+    probed.delete(el);
+    console.debug("Job Copilot: combobox probe failed", e);
+    return [];
+  }
 }
 
 /** What an input combobox shows as its choice beside the input (react-select empties the input on a pick):
- *  only value-like nodes (single-value, multi-value chips, aria-selected) of its own control, climbing no
- *  further than the ancestor that holds its toggle. Label, hint and popup text never count. */
+ *  only value-like nodes (single-value, multi-value chips, aria-selected) of its own control. The climb
+ *  stops before a box holding a label or another field's control, and after the box holding its toggle,
+ *  so every value node it reads belongs to this field. Label, hint and popup text never count. */
 function chosenText(el: HTMLInputElement): string {
   const root = el.getRootNode() as Root;
   const ids = `${el.getAttribute("aria-labelledby") ?? ""} ${el.getAttribute("aria-describedby") ?? ""}`.split(/\s+/).filter(Boolean);
   const notValue = [...labelsOf(el), ...ids.map((id) => root.getElementById(id))].filter((e): e is HTMLElement => !!e);
   const usable = (n: Element): boolean => !n.closest("label, [role=listbox]") && !notValue.some((x) => x.contains(n));
+  const foreign = (box: Element): boolean => [...box.querySelectorAll(CONTROLS)]
+    .some((c) => c !== el && !c.contains(el) && !c.closest("[aria-hidden=true]"));   // not this field's own widget
   let box = el.parentElement;
-  for (let i = 0; i < 3 && box && !box.matches("label") && !box.querySelector("label"); i++, box = box.parentElement) {
+  for (let i = 0; i < 3 && box && !box.matches("label") && !box.querySelector("label") && !foreign(box); i++, box = box.parentElement) {
     const found = [...box.querySelectorAll(VALUE_NODES)].filter(usable);
     const outer = found.filter((n) => !found.some((o) => o !== n && o.contains(n)));   // a chip, not also its label part
     const texts = outer.map((n) => lines(n, undefined, (x) => x.matches(NOT_VALUE)).join(" ")).filter(Boolean);
@@ -327,7 +339,9 @@ export async function snapshotFields(doc: Document, frame: number,
   }
   const used = new Set<string>();
   const fields: Field[] = [];
-  for (const it of group(items)) fields.push(await describe(it, frame, used, openComboboxes));
+  for (const it of group(items)) {
+    if (it.el.isConnected) fields.push(await describe(it, frame, used, openComboboxes));   // a probe's re-render may drop later fields
+  }
   return fields;
 }
 
