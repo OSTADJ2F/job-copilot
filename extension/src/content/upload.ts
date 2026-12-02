@@ -20,6 +20,9 @@ import { fieldElement } from "./widgets";
  */
 
 const COVER = /cover\s*letter/i;
+const RESUME = /r[eé]sum[eé]|\bcv\b|curriculum/i;
+/** A cover letter field: its label names one, and not a résumé too ("Resume/CV or Cover Letter" takes the résumé). */
+const isCover = (label: string): boolean => COVER.test(label) && !RESUME.test(label);
 const WORD = new Set([".doc", ".docx", "application/msword",
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document"]);
 const MAX_PARTS = 50;   // 35 MB of base64: far more than any résumé
@@ -182,7 +185,7 @@ export async function attachCommand(cmd: AttachCommand, get: (req: FileRequest) 
   const field = describedField(cmd.id), el = fieldElement(cmd.id);
   if (!field || !el) return no("not found");
   const cover = cmd.which === "cover";
-  if (cover !== COVER.test(field.label)) return no(cover ? "not a cover letter field" : "a cover letter field");
+  if (cover !== isCover(field.label)) return no(cover ? "not a cover letter field" : "a cover letter field");
   const theirs = (): boolean => {
     const now = fieldElement(cmd.id);
     return !cmd.force && now instanceof HTMLInputElement && usersOwnFile(now);

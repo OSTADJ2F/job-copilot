@@ -24,6 +24,7 @@ def fields(p):
     ([fld("0:0", "Cover letter", "text")], None),            # a one-line input is not a letter
     ([fld("0:0", "Cover letter", "select")], None),
     ([fld("0:0", "Resume", "file"), fld("0:1", "Why do you want this job?", "textarea")], None),
+    ([fld("0:0", "Resume/CV or Cover Letter", "file")], None),               # one upload for both: the résumé's
 ])
 def test_cover_field_detection(page_for, flds, want):
     p = page_for("plain_article.html")
@@ -82,6 +83,17 @@ def test_the_cover_attach_refusals(page_for):
     out = p.evaluate(ATTACH_CMD, [cmd(p, by["Cover Letter"]["id"]), ".pdf"])
     assert out["ok"] is False and "your own file" in out["error"] and p.evaluate("__asked") == []
     assert p.evaluate("document.getElementById('cover').files[0].name") == "mine.pdf"
+
+
+def test_one_upload_for_both_takes_the_resume_and_never_the_cover_letter(page_for):
+    p = page_for("cover_file.html")
+    p.evaluate("""() => { document.getElementById('resume').closest('.field').remove();
+      document.querySelector('label[for=cover]').textContent = 'Resume/CV or Cover Letter'; }""")
+    fid = fields(p)["Resume/CV or Cover Letter"]["id"]
+    out = p.evaluate(ATTACH_CMD, [cmd(p, fid)])                             # the cover letter: not into this one
+    assert out["ok"] is False and out["error"] == "not a cover letter field" and p.evaluate("__asked") == []
+    out = p.evaluate(ATTACH_CMD, [cmd(p, fid, which=None)])                 # the résumé goes in
+    assert out["ok"] is True and p.evaluate("__asked")[0]["which"] == "resume"
 
 
 # ---- the background (fake helper and frames)

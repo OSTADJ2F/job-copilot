@@ -1,15 +1,18 @@
 import type { Field } from "../shared/types";
+import { RESUME } from "./resume-fields";
 
 /*
  * Which field is the cover letter (used by cover.ts and the application session). Never the résumé field: that one
- * skips anything labelled cover letter (resume-fields.ts).
+ * skips anything labelled cover letter alone (resume-fields.ts), and a file field labelled both is the résumé's.
  */
 
 const COVER = /cover\s*letter/i;
 
-/** A file or textarea field (a contenteditable counts as a textarea) whose label names a cover letter. */
+/** A file or textarea field (a contenteditable counts as a textarea) whose label names a cover letter; a file field
+ *  whose label names a résumé too ("Resume/CV or Cover Letter") is the résumé field. */
 export function isCoverField(f: Field): boolean {
-  return (f.kind === "file" || f.kind === "textarea" || f.kind === "contenteditable") && COVER.test(f.label);
+  if (f.kind === "file") return COVER.test(f.label) && !RESUME.test(f.label);
+  return (f.kind === "textarea" || f.kind === "contenteditable") && COVER.test(f.label);
 }
 
 /** Every cover letter field of the form: text fields first (the text goes in as it is), then file fields (the PDF). */

@@ -5,15 +5,16 @@ import type { AppView, AttachReply, Field } from "../shared/types";
  * (used by resume.ts).
  */
 
-const RESUME = /r[eé]sum[eé]|\bcv\b|curriculum/i;
+/** A label that names a résumé or CV. */
+export const RESUME = /r[eé]sum[eé]|\bcv\b|curriculum/i;
 const COVER = /cover\s*letter/i;
 export const RESTORED = "restored after the site read your résumé";
 
 /** The résumé field: a file field whose label or accept names a résumé or CV, else the only file field; never one
- *  labelled cover letter. */
+ *  labelled cover letter alone (one upload for "Resume/CV or Cover Letter" takes the résumé). */
 export function resumeFieldOf(fields: Field[]): Field | undefined {
   const files = fields.filter((f) => f.kind === "file");
-  const allowed = files.filter((f) => !COVER.test(f.label));
+  const allowed = files.filter((f) => !COVER.test(f.label) || RESUME.test(f.label));
   return allowed.find((f) => RESUME.test(f.label) || RESUME.test(f.accept ?? ""))
     ?? (files.length === 1 ? allowed[0] : undefined);
 }

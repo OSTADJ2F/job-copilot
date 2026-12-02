@@ -449,6 +449,8 @@ def sent(p, kind):
     ([fld("0:0", "Attach", "file"), fld("0:1", "Portfolio", "file")], None),
     ([fld("0:0", "Resume/CV")], None),                                      # not a file field
     ([fld("0:0", "Your CVs and résumés are safe", "text"), fld("0:1", "Upload", "file")], "0:1"),
+    ([fld("0:0", "Resume/CV or Cover Letter", "file")], "0:0"),            # one upload for both: the résumé
+    ([fld("0:0", "Resume/CV", "file"), fld("0:1", "Resume or cover letter", "file")], "0:0"),
 ])
 def test_resume_field_detection(page_for, flds, want):
     p = page_for("plain_article.html")
