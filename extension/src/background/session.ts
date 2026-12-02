@@ -99,6 +99,8 @@ export function route(items: PlanItem[], frames: Map<number, FormMessage>): Map<
 }
 
 const STATED = new Set<Source | undefined>(["profile", "answers", "resume"]);
+/** The helper's refusal of a secret answer (a password, a government ID number, bank or card details): answers.py. */
+const NEVER_SAVED = /\bnever saved\b/i;
 
 /** The panel's counts and lists for a plan and what the frames did with it so far. Questions show at once;
  *  a fill counts once its frame reports it. A field the user edited counts nowhere. */
@@ -322,9 +324,18 @@ export class AppSessions {
     try {
       await this.deps.ask("answer", { job_id: job.job_id, ...a });
     } catch (e) {
-      const error = toTabError(e).message;
+      const t = toTabError(e);
+      const error = t.message.startsWith(`${t.code}: `) ? t.message.slice(t.code.length + 2) : t.message;
       answering(false);
-      this.set(tabId, app, { notice: `Couldn't save: ${error}` });
+      if (t.code === "bad_request" && NEVER_SAVED.test(error)) {   // a password, an ID number, bank or card details
+        const q = app.view.questions.find((x) => x.id === a.field_id);
+        this.set(tabId, app, { notice: error.charAt(0).toUpperCase() + error.slice(1),
+          questions: app.view.questions.filter((x) => x.id !== a.field_id),
+          red: q ? [...app.view.red, { id: q.id, frame: q.frame, label: q.question, why: "fill it in yourself; it is never saved" }]
+            : app.view.red });
+      } else {
+        this.set(tabId, app, { notice: `Couldn't save: ${error}` });
+      }
       return { saved: false, filled: false, error };
     }
     const item: PlanItem = { id: a.field_id, action: "fill", value: a.answer, source: "answers" };

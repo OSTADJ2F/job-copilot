@@ -1066,6 +1066,37 @@ def test_answer_the_helper_refuses_stays_a_question(page_for):
     assert len(p.evaluate("window.__log.sent")) == sent
 
 
+SECRET_REFUSAL = ("this question asks for a password, a government ID number, or bank or card details; "
+                  "those are never saved")   # the helper's answer refusal (jobflow/helper/tasks/answers.py)
+
+
+def test_a_secret_question_is_refused_plainly_and_left_for_the_user(page_for):
+    # the real tracker's message carries the code: "bad_request: ..."; the panel says the helper's words, nothing else
+    p = answering(page_for, replies={"answer": {"error": f"bad_request: {SECRET_REFUSAL}", "code": "bad_request"}})
+    sent = len(p.evaluate("window.__log.sent"))
+    assert answer(p) == {"saved": False, "filled": False, "error": SECRET_REFUSAL}
+    view = p.evaluate("window.__apps.view(7)")
+    assert view["notice"] == SECRET_REFUSAL[0].upper() + SECRET_REFUSAL[1:]
+    assert [q["id"] for q in view["questions"]] == ["3:0"]                 # no longer asked in the panel ...
+    assert view["red"] == [{"id": "0:1", "frame": 0, "label": "Authorized?", "why": "fill it in yourself; it is never saved"}]
+    assert view["counts"] == {"filled": 1, "amber": 0, "red": 2}           # ... still the user's to fill
+    assert len(p.evaluate("window.__log.sent")) == sent
+
+
+def test_the_helpers_secret_refusal_is_the_one_the_panel_knows():
+    from jobflow.helper.app import HelperError
+    from jobflow.helper.tasks.answers import put_answer
+    with pytest.raises(HelperError) as e:
+        put_answer([], "Social insurance number (SIN)", "123 456 789", "factual", "user", None)
+    assert (e.value.code, str(e.value)) == ("bad_request", SECRET_REFUSAL)
+
+
+def test_another_refusal_is_shown_without_its_code(page_for):
+    p = answering(page_for, replies={"answer": {"error": "bad_request: answer is empty", "code": "bad_request"}})
+    answer(p)
+    assert p.evaluate("window.__apps.view(7).notice") == "Couldn't save: answer is empty"
+
+
 def test_answer_that_does_not_stick_moves_to_left_for_you(page_for):
     p = answering(page_for, fail=["0:1"])
     assert answer(p) == {"saved": True, "filled": False}
