@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+import yaml
 from docx import Document
 
 from jobflow.helper import app, store
@@ -346,13 +347,40 @@ async def test_tailor_prompts_wrap_their_inputs_as_data(home_with_resume, fake_r
     assert task == "tailor" and schema is tailor.TAILOR_SCHEMA
     for name in ("posting", "digest", "blocks", "profile", "resume"):
         assert f'<data name="{name}">' in prompt, name
-    assert "Kubernetes required" in prompt and '"stack"' in prompt and "first_name: Sam" in prompt
+    assert "Kubernetes required" in prompt and '"stack"' in prompt
+    assert "skills:" in prompt and "first_name" not in prompt         # the profile's facts only
     assert '"id": "p6.r0-0", "role": "bullet", "text": "' + MIGRATION + '", "list": "1@p5"' in prompt
     assert '"id": "p11.r1-1", "role": "skills_value"' in prompt and '"id": "p0.r0-0"' not in prompt
     assert fact_task == "factcheck" and fact_schema is tailor.FACTCHECK_SCHEMA
     assert '<data name="posting">' not in fact_prompt and "Kubernetes required" not in fact_prompt
     assert MIGRATION in fact_prompt and new6 in fact_prompt and '<data name="profile">' in fact_prompt
     assert '"new_terms": ["Postgres"]' in fact_prompt              # the résumé and profile say PostgreSQL
+
+
+async def test_tailor_shorten_and_factcheck_never_see_eeo_compensation_or_identity(home_with_resume, fake_render):
+    home, job_id = home_with_resume
+    path = home / "data" / "profile.yaml"
+    profile = yaml.safe_load(path.read_text(encoding="utf-8"))
+    profile["identity"].update(phone="+1 416 555 0199")
+    profile["eeo"] = {"gender": "Woman", "veteran": "protected veteran", "disability": "Yes, I have a disability"}
+    profile["compensation"] = {"target": 987654, "currency": "CAD"}
+    profile["work_auth"] = [{"country": "CA", "authorized": True, "needs_sponsorship": False}]
+    path.write_text(yaml.safe_dump(profile, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    new2 = "Backend developer with five years of Python and PostgreSQL work."
+    new6, short6 = "Led the data migration from MySQL to PostgreSQL.", "Led the data move from MySQL to PostgreSQL."
+    fake_render.pages = [2, 1]
+    runner = FakeRunner({"tailor": [{"edits": [edit("p2.r0-0", new2), edit("p6.r0-0", new6)], "reorders": []}],
+                         "factcheck": [NO_FLAGS, NO_FLAGS],
+                         "tailor_shorten": [{"edits": [edit("p6.r0-0", short6)], "reorders": []}]})
+    await tailor.tailor(runner, home, job_id)
+    assert [c[0] for c in runner.calls] == ["tailor", "factcheck", "tailor_shorten", "factcheck"]
+    for task, prompt, _ in runner.calls:
+        for secret in ("Woman", "protected veteran", "disability", "987654", "eeo", "compensation",
+                       "416 555 0199", "first_name"):
+            assert secret not in prompt, (task, secret)
+    for task, prompt, _ in (runner.calls[0], runner.calls[1]):   # the fact sections are still there
+        profile_block = prompt.split('<data name="profile">\n')[1].split("\n</data>")[0]
+        assert "PostgreSQL" in profile_block and "needs_sponsorship: false" in profile_block, task
 
 
 async def test_factcheck_is_told_the_new_terms_of_each_edit(home_with_resume, fake_render):

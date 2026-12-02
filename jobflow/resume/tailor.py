@@ -18,8 +18,8 @@ from jobflow.helper import store
 from jobflow.helper.claude import ClaudeTaskError, Runner
 from jobflow.resume import render, resume_map
 from jobflow.resume.blocks import apply_edits, extract_blocks, plain_text
-from jobflow.resume.tailor_checks import (check_edits, check_reorders, effective_map, new_terms, profile_facts,
-                                          terms)
+from jobflow.resume.tailor_checks import (check_edits, check_reorders, effective_map, fact_yaml, new_terms,
+                                          profile_facts, terms)
 from jobflow.resume.tailor_prompts import (FACTCHECK_SCHEMA, TAILOR_SCHEMA, factcheck_prompt, shorten_prompt,
                                            tailor_prompt)
 from jobflow.resume.tailor_state import (NoResumeError, PageCountError, RevertError, RevertIncompleteError,
@@ -39,7 +39,7 @@ async def fact_check(runner: Runner, edits: list, rmap: dict, profile_text: str,
     """{block_id: why} for the edits to drop: those a separate Claude call flags ("fact-check: <claim>"). A reply
     that names anything but a checked edit fails closed: every edit checked is dropped ("fact-check unclear").
     Each edit goes with its new terms (in neither the résumé nor the profile's facts), as a hint. No call without
-    edits. `profile_text` is the profile YAML. With `all_claims`, each value is the list of every claim flagged in
+    edits. `profile_text` is the profile's fact sections as YAML (fact_yaml). With `all_claims`, each value is the list of every claim flagged in
     that block ([UNCLEAR] alone when the reply can't be trusted). `context`: text about the job, shown to the
     checker in its own block as context about the employer; it never supports a claim and adds no known terms."""
     if not edits:
@@ -120,7 +120,7 @@ class _Run:
     master: Path
     folder: Path
     rmap: dict          # effective_map of the current résumé map
-    profile: str
+    profile: str        # fact_yaml of the profile
     original: str
     measured: dict = field(default_factory=dict)
 
@@ -216,8 +216,9 @@ async def _tailor(runner: Runner, home: Path, folder: Path, posting: str, digest
     rmap = _current_map(home, master)
     blocks = await asyncio.to_thread(extract_blocks, master)
     original = await asyncio.to_thread(plain_text, master)
-    run = _Run(runner, home, master, folder, effective_map(rmap, blocks), _read(home / "data" / "profile.yaml"),
-               original)
+    # the profile's fact sections only, for every call and check of the run: never identity, compensation or EEO
+    run = _Run(runner, home, master, folder, effective_map(rmap, blocks),
+               fact_yaml(_read(home / "data" / "profile.yaml")), original)
     editable = [{"id": i, "role": b["role"], "text": b["text"], "list": b["list"]}
                 for i, b in run.rmap["blocks"].items() if b["editable"]]
     reply = await runner.run("tailor", tailor_prompt(posting, digest, original, editable, run.profile), TAILOR_SCHEMA)

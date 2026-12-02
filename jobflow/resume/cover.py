@@ -17,7 +17,6 @@ import tempfile
 import uuid
 from pathlib import Path
 
-import yaml
 from docx import Document
 from docx.shared import Pt
 
@@ -30,7 +29,7 @@ from jobflow.resume.blocks import file_sha256, plain_text
 from jobflow.resume.cover_prompts import COVER_SCHEMA, rewrite_prompt, too_long, write_prompt
 from jobflow.resume.tailor import DOCX as TAILORED_DOCX
 from jobflow.resume.tailor import UNCLEAR, fact_check
-from jobflow.resume.tailor_checks import FACT_SECTIONS, profile_facts
+from jobflow.resume.tailor_checks import fact_yaml, profile_facts
 from jobflow.resume.tailor_state import is_ready, read_state
 
 log = logging.getLogger("jobflow.helper")
@@ -88,19 +87,6 @@ def _read(path: Path) -> str:
         return ""
 
 
-def _fact_yaml(profile_text: str) -> str:
-    """The profile's fact sections as YAML (what the fact-check is shown): no identity, links, compensation, EEO or
-    résumé settings. "" when the YAML can't be read."""
-    try:
-        data = yaml.safe_load(profile_text)
-    except yaml.YAMLError:
-        return ""
-    if not isinstance(data, dict):
-        return ""
-    return yaml.safe_dump({k: data[k] for k in FACT_SECTIONS if data.get(k) is not None}, sort_keys=False,
-                          allow_unicode=True)
-
-
 async def _tailored_text(home: Path, folder: Path, master_text: str) -> str:
     """The tailored résumé's text when tailoring is ready for the master as it is, else the master's."""
     if is_ready(read_state(folder), home) and (folder / TAILORED_DOCX).is_file():
@@ -144,7 +130,7 @@ async def write_cover(runner: Runner, home: Path, job_id: int, conn: sqlite3.Con
         raise HelperError("no master résumé to write a cover letter from", "bad_request")
     master_text = await asyncio.to_thread(plain_text, master)
     resume = await _tailored_text(home, folder, master_text)
-    profile = _fact_yaml(_read(home / "data" / "profile.yaml"))
+    profile = fact_yaml(_read(home / "data" / "profile.yaml"))
     facts = profile_facts(profile)
     where = f"\nLocation: {job['location']}" if job["location"] else ""
     jd = _read(home / job["jd_path"]) if job["jd_path"] else ""

@@ -24,6 +24,19 @@ FUNCTION_WORDS = frozenset("A I In On At As By To An Of Or If So No Up We My It 
 FACT_SECTIONS = ("experience", "projects", "education", "skills", "languages", "work_auth", "availability")
 
 
+def fact_yaml(profile_text: str) -> str:
+    """The profile's fact sections (FACT_SECTIONS) as YAML: what tailoring, its fact-check and the cover letter are
+    shown of the profile. No identity, links, compensation, EEO or résumé settings. "" when the YAML can't be read."""
+    try:
+        data = yaml.safe_load(profile_text)
+    except yaml.YAMLError:
+        return ""
+    if not isinstance(data, dict):
+        return ""
+    return yaml.safe_dump({k: data[k] for k in FACT_SECTIONS if data.get(k) is not None}, sort_keys=False,
+                          allow_unicode=True)
+
+
 def profile_facts(profile_text: str) -> str:
     """The scalar values of the profile's fact sections (FACT_SECTIONS), one per line: no keys, no comments, and
     nothing from identity, links, compensation, EEO or résumé settings. "" when the YAML can't be read."""

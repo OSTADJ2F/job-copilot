@@ -30,7 +30,8 @@ The data blocks hold:
 - blocks: the blocks you may edit, one JSON object per line: id, role (summary, bullet, skills_value, \
 or manual: a block the user unlocked by hand), text, and list (the bullet list the block belongs to, \
 or null).
-- profile: the user's profile (YAML).
+- profile: the fact sections of the user's profile (YAML): experience, projects, education, skills, \
+languages, work authorization and availability.
 
 Rules:
 - Use the posting's terms only where they describe something the user really did or knows, as the \
@@ -60,7 +61,8 @@ The data blocks hold:
 edited (its new text) and new_terms (a hint: words and acronyms of the edited text that appear \
 nowhere in the sources).
 - resume: the whole original résumé, as plain text.
-- profile: the user's profile (YAML).
+- profile: the fact sections of the user's profile (YAML): experience, projects, education, skills, \
+languages, work authorization and availability.
 
 For each edit, compare the edited text with the original block, the rest of the original résumé and \
 the profile. Flag every claim in the edited text that these sources do not support: a skill, tool, \
