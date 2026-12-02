@@ -98,6 +98,7 @@ export function resumeSection(r: ResumeView, tabId: number, jobId: number, send:
   if (r.attaching) box.append(el("p", "status", "Attaching the résumé…"));
   else if (r.attached) box.append(el("p", "note", r.original ? "Attached your original résumé" : `Attached ${r.attached}`));
   else if (r.removed) box.append(el("p", "error", "This site removed the file; attach it yourself"));
+  if (r.otherJob) box.append(el("p", "error", "The résumé field holds the résumé tailored for another job"));
   if (r.attachError && !r.attaching) box.append(el("p", "error", `Couldn't attach it: ${r.attachError}`));
   if (!failed) box.append(original);
   return box;

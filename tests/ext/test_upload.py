@@ -592,6 +592,27 @@ def test_a_relinked_tab_gets_the_new_jobs_file_in_the_same_document(page_for):
     assert len(sent(p, "attach")) == 2
 
 
+def test_after_a_relink_the_last_jobs_resume_in_the_field_is_told_and_never_recorded_as_this_jobs(page_for):
+    with_file = [fld("0:0", "Resume/CV", "file", "Sam Rivera - Resume.pdf", ".pdf,.doc,.docx"), NAME]
+    ready, running = {"state": "ready", "changes": 1, "edits": [], "reorders": []}, {"state": "running", "changes": 0}
+    p = harness(page_for, {"resume_diff": [ready, running]}, {"attach": {"ok": True, "name": "Sam Rivera - Resume.pdf",
+                                                                       "restored": [], "fields": with_file}})
+    on_form(p, form([RESUME, NAME]))
+    assert p.evaluate("window.__view(7).resume.attached") == "Sam Rivera - Resume.pdf"
+    assert p.evaluate("window.__resumes.used(7, 42)") == "tailored"
+    p.evaluate("""() => { window.__cfg.own = {key: 'url:b'};
+      window.__cfg.replies.start_application = {job_id: 43, title: 'Platform Engineer', company: 'Acme'}; }""")
+    p.evaluate("window.__apps.relink(7)")                                   # another posting; its résumé is not ready
+    p.evaluate("window.__until(() => window.__log.order.filter((t) => t === 'fill').length === 2)")
+    assert p.evaluate("window.__view(7).resume") == {"state": "running", "changes": 0, "otherJob": True}
+    assert p.evaluate("window.__resumes.used(7, 43)") is None                # what went out is not job 43's résumé
+    assert sent(p, "outline")[-1] == {"kind": "outline", "doc": "d0", "id": "0:0", "color": "red"}
+    status(p, job_id=43, state="ready", changes=2)                          # its own is ready: it replaces the last one
+    p.evaluate("window.__until(() => window.__view(7).resume.attached)")
+    assert p.evaluate("window.__view(7).resume") == {"state": "ready", "changes": 2, "attached": "Sam Rivera - Resume.pdf"}
+    assert p.evaluate("window.__resumes.used(7, 43)") == "tailored"
+
+
 def test_without_a_resume_field_the_resume_line_still_shows(page_for):
     p = harness(page_for, {"resume_diff": {"state": "ready", "changes": 2, "edits": EDITS, "reorders": []}})
     on_form(p, form([NAME]))
@@ -785,6 +806,8 @@ def test_panel_resume_line_and_compare(page_for):
     ({"state": "ready", "changes": 1, "removed": True}, "This site removed the file; attach it yourself",
      ["Use original résumé"]),
     ({"state": "running", "changes": 0}, "Tailored résumé in progress…", ["Use original résumé"]),
+    ({"state": "running", "changes": 0, "otherJob": True}, "The résumé field holds the résumé tailored for another job",
+     ["Use original résumé"]),
 ])
 def test_panel_resume_states(page_for, r, shows, buttons):
     p = page_for("plain_article.html")

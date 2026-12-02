@@ -20,7 +20,9 @@ export { markRestored, RESTORED, resumeFieldOf } from "./resume-fields";
  *   new file again.
  * A field already holding a file is never given one by itself, unless it is the one attached here for the job the
  * tab was linked to before; the frame refuses a field with the user's own file unless the user asked (Use original
- * résumé). Everything outside comes in through ResumeDeps, so this runs in tests.
+ * résumé). What the field got belongs to the job it was attached for: after a relink or Change the panel says the
+ * field holds the résumé tailored for another job (and it is outlined red) until this job's goes in, and `used` names
+ * no résumé for this job meanwhile. Everything outside comes in through ResumeDeps, so this runs in tests.
  */
 
 const STATES = new Set<string>(["none", "running", "ready", "failed", "interrupted"]);
@@ -49,6 +51,8 @@ interface TabPart {
   armed?: number;
   /** The job and "<frame>:<doc>" a file was last attached for (one the site then removed included). */
   attachedIn?: { job: number; at: string };
+  /** The job the last attach (and the fields below) was for. */
+  for?: number;
   attaching?: boolean;
   attached?: string;
   original?: boolean;
@@ -75,25 +79,32 @@ export class Resumes {
 
   constructor(private readonly deps: ResumeDeps) {}
 
-  /** The tab's view with its job's résumé, once that is known. */
+  /** The tab's view with its job's résumé, once that is known: what its résumé field got for this job, or that the
+   *  field still holds the file attached for another job. */
   decorate(tabId: number, view: AppView | null): AppView | null {
     const job = view?.job ? this.jobs.get(view.job.job_id) : undefined;
-    if (!view || !job) return view;
+    if (!view?.job || !job) return view;
     const tab = this.tabs.get(tabId) ?? {};
-    const autofill = [...(this.deps.frames(tabId)?.values() ?? [])].some((m) => m.autofill);
-    return { ...view, resume: defined<ResumeView>({ ...job, attaching: tab.attaching || undefined, attached: tab.attached,
-      original: tab.original || undefined, attachError: tab.attachError, removed: tab.removed || undefined,
-      autofillStep: autofill || undefined }) };
+    const frames = this.deps.frames(tabId);
+    const autofill = [...(frames?.values() ?? [])].some((m) => m.autofill);
+    const mine: TabPart = tab.for === view.job.job_id ? tab : {};
+    const field = frames && resumeFieldOf(unionFields(frames));
+    const other = !!field && tab.attachedIn !== undefined && tab.attachedIn.job !== view.job.job_id
+      && tab.attachedIn.at === `${field.frame}:${frames.get(field.frame)?.doc}` && !tab.attaching;
+    return { ...view, resume: defined<ResumeView>({ ...job, attaching: mine.attaching || undefined, attached: mine.attached,
+      original: mine.original || undefined, attachError: mine.attachError, removed: mine.removed || undefined,
+      otherJob: other || undefined, autofillStep: autofill || undefined }) };
   }
 
   remove(tabId: number): void {
     this.tabs.delete(tabId);
   }
 
-  /** Which résumé the tab's résumé field holds: undefined when nothing was attached here. */
-  used(tabId: number): "tailored" | "original" | undefined {
+  /** Which résumé the tab's résumé field holds for job `jobId`: undefined when nothing was attached here for it (the
+   *  field may hold another job's). */
+  used(tabId: number, jobId: number): "tailored" | "original" | undefined {
     const tab = this.tabs.get(tabId);
-    return tab?.attached ? (tab.original ? "original" : "tailored") : undefined;
+    return tab?.attached && tab.attachedIn?.job === jobId ? (tab.original ? "original" : "tailored") : undefined;
   }
 
   /** The tab was linked to a job: its résumé's state is learnt now, résumé field or not. */
@@ -135,8 +146,8 @@ export class Resumes {
       const here = tab.attachedIn?.at === `${field.frame}:${doc}`;   // a file went in here (perhaps for another job)
       if (here && tab.attachedIn?.job === job.job_id) return;
       if (field.value && !here) return;                               // the user's own file
-      if (state !== "ready") {
-        if (!field.value) void this.deps.send(tabId, field.frame, { kind: "outline", doc, id: field.id, color: "red" });
+      if (state !== "ready") {   // empty, or holding another job's résumé: red until this job's goes in
+        if (!field.value || here) void this.deps.send(tabId, field.frame, { kind: "outline", doc, id: field.id, color: "red" });
         return;
       }
       const reply = await this.attach(tabId, job.job_id, field, doc,
@@ -204,7 +215,8 @@ export class Resumes {
   /** The panel's Use original résumé: the master résumé goes in the résumé field, even over the user's own file. */
   async useOriginal(tabId: number): Promise<void> {
     if (!await this.attachTab(tabId, { original: true, restore: true, snapshot: false, force: true })) {
-      Object.assign(this.tab(tabId), { attachError: "no résumé field found on this page", removed: undefined });
+      Object.assign(this.tab(tabId), { for: this.deps.job(tabId)?.job_id, attachError: "no résumé field found on this page",
+        removed: undefined });
       this.deps.changed();
     }
   }
@@ -286,6 +298,8 @@ export class Resumes {
     const tab = this.tab(tabId);
     const cover = o.which === "cover";
     if (!cover) {
+      if (tab.for !== jobId) Object.assign(tab, { for: jobId, attached: undefined, original: undefined, attachError: undefined,
+        removed: undefined });
       tab.attaching = true;
       this.deps.changed();
     }

@@ -35,8 +35,8 @@ export interface RecordDeps {
   job(tabId: number): AppJob | undefined;
   /** The documents of the tab's application form, in every frame. */
   docs(tabId: number): string[];
-  /** Which résumé the tab's résumé field holds, when it holds one. */
-  resume(tabId: number): "tailored" | "original" | undefined;
+  /** Which résumé the tab's résumé field holds for the job, when it holds one attached for it. */
+  resume(tabId: number, jobId: number): "tailored" | "original" | undefined;
   /** What the job's cover letter went into on the form: its PDF, its text, or nothing. */
   cover(tabId: number, jobId: number): "pdf" | "text" | null;
   /** The frame's visible text once it has loaded and settled; null when it never answers. */
@@ -138,7 +138,7 @@ export class Records {
     if (!Object.keys(fields).length) return;   // no field left and no step before it: nothing to record
     try {
       await this.deps.ask("submitted", { job_id: rec.job.job_id, url: submitUrl(caps, frames), values, fields,
-        resume: this.deps.resume(rec.tab), cover: this.deps.cover(rec.tab, rec.job.job_id) });
+        resume: this.deps.resume(rec.tab, rec.job.job_id), cover: this.deps.cover(rec.tab, rec.job.job_id) });
     } catch { /* what was sent could not be recorded; the confirmation still counts */ }
   }
 

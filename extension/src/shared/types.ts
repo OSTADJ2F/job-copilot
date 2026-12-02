@@ -169,6 +169,8 @@ export interface ResumeView {
   original?: boolean;
   attachError?: string;
   removed?: boolean;
+  /** The résumé field still holds the file attached for another job (before a relink or Change). */
+  otherJob?: boolean;
   /** Workday's "Autofill with Resume" step is showing. */
   autofillStep?: boolean;
 }

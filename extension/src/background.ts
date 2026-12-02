@@ -281,7 +281,7 @@ const apps = new AppSessions({
 const records = new Records({
   ask, job: (tabId) => apps.job(tabId),
   docs: (tabId) => [...(apps.frames(tabId)?.values() ?? [])].map((m) => m.doc),
-  resume: (tabId) => resumes.used(tabId),
+  resume: (tabId, jobId) => resumes.used(tabId, jobId),
   cover: (tabId, jobId) => covers.delivery(tabId, jobId),
   pageText: async (tabId, frameId) => { const r = await toFrame(tabId, frameId, { kind: "page_text" }); return typeof r === "string" ? r : null; },
   changed: () => void pushToPanels(),
