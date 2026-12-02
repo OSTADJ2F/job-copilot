@@ -1,4 +1,4 @@
-"""Phase 4: feedback, calibration, dashboard, résumé variants, open applications."""
+"""Phase 4: dashboard, open applications."""
 import json
 
 import pytest
@@ -34,46 +34,6 @@ def run(capsys, *args):
     capsys.readouterr()
     code = main([*args, "--json"])
     return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-
-
-# ---- Task 17: feedback and calibration ----------------------------------------------------------
-
-def test_feedback_one_row_per_job_latest_decision(conn, capsys):
-    a = job(conn, 1, "apply", 80)
-    b = job(conn, 2, "maybe", 60)
-    db.set_status(conn, a, "approved")
-    db.set_status(conn, a, "skipped", reason="changed my mind: on-site")
-    db.set_status(conn, b, "skipped", reason="too junior")
-    _, out = run(capsys, "feedback")
-    rows = {r["id"]: r for r in out["feedback"]}
-    assert len(out["feedback"]) == 2
-    assert rows[a]["decision"] == "skipped" and rows[a]["reason"] == "changed my mind: on-site"
-    assert rows[a]["verdict"] == "apply" and rows[a]["score"] == 80
-
-
-def test_stats_approval_rate_by_verdict(conn, capsys):
-    a1, a2, a3 = (job(conn, i, "apply", 80) for i in (1, 2, 3))
-    m1 = job(conn, 4, "maybe", 60)
-    job(conn, 5, "skip", 20)                      # never decided
-    db.set_status(conn, a1, "approved")
-    db.set_status(conn, a2, "applied")            # applied straight from the shortlist counts as approved
-    db.set_status(conn, a2, "interview")
-    db.set_status(conn, a3, "skipped", reason="on-site")
-    db.set_status(conn, m1, "skipped", reason="On-site")
-    _, out = run(capsys, "stats")
-    v = out["by_verdict"]
-    assert v["apply"] == {"decided": 3, "approved": 2, "skipped": 1, "approval_rate": 0.67,
-                          "applied": 1, "interviews": 1}
-    assert v["maybe"]["approval_rate"] == 0.0
-    assert v["skip"] == {"decided": 0, "approved": 0, "skipped": 0, "approval_rate": None,
-                         "applied": 0, "interviews": 0}
-
-
-def test_stats_top_skip_reasons(conn, capsys):
-    for i, r in enumerate(["On-site", "on-site ", "too junior", "on-site", "Too junior", "pay"], 1):
-        db.set_status(conn, job(conn, i, "apply", 75), "skipped", reason=r)
-    _, out = run(capsys, "stats")
-    assert out["skip_reasons"][:2] == [{"reason": "on-site", "count": 3}, {"reason": "too junior", "count": 2}]
 
 
 # ---- Task 18: dashboard -------------------------------------------------------------------------
@@ -116,6 +76,20 @@ def test_dashboard_shows_funnel_and_due(home, conn, capsys):
     assert "Acme" in due and "Beta" not in due
 
 
+def test_dashboard_counts_and_lists_saved_and_applying_jobs(home, conn, capsys):
+    job(conn, 1, status="saved", company="Acme")
+    job(conn, 2, status="applying", company="Beta")
+    conn.commit()
+    run(capsys, "dashboard")
+    html = page(home)
+    bars = html[html.index('class="bars"'):html.index('class="other"')]
+    assert 'data-stage="saved">1<' in bars and 'data-stage="applying">1<' in bars
+    open_ = html[html.index('id="open"'):]
+    open_ = open_[:open_.index("</section>")]
+    assert "Acme" in open_ and "Beta" in open_ and "Nothing in progress" not in open_
+    assert open_.index("Beta") < open_.index("Acme")   # applying before saved
+
+
 def test_status_change_refreshes_dashboard(home, conn, capsys):
     a = job(conn, 1, "apply", 90, status="shortlisted", company="Acme")
     conn.commit()
@@ -137,40 +111,6 @@ def _profile(home, variants=None):
 
 
 VARIANTS = {"data (engineer|scientist)": "resumes/data.pdf"}
-
-
-def test_resume_variant_chosen_by_title(home):
-    from jobflow import config
-    from jobflow.apply_cmds import resume_for
-    _profile(home, VARIANTS)
-    prof = config.load_profile(home / "data" / "profile.yaml")
-    name, path = resume_for(prof, "Senior Data Engineer")
-    assert name == "data (engineer|scientist)" and path == (home / "data" / "resumes" / "data.pdf").resolve()
-
-
-def test_default_resume_when_no_variant_matches(home):
-    from jobflow import config
-    from jobflow.apply_cmds import resume_for
-    _profile(home, VARIANTS)
-    prof = config.load_profile(home / "data" / "profile.yaml")
-    assert resume_for(prof, "Backend Engineer") == ("default", (home / "data" / "resumes" / "resume.pdf").resolve())
-
-
-def test_packet_records_resume_variant(home, conn, capsys):
-    from jobflow.commands import job_dir
-    _profile(home, VARIANTS)
-    jid = job(conn, 1, "apply", 90, status="approved", company="Acme", title="Data Engineer")
-    d = job_dir(jid, "Acme", "Data Engineer")
-    d.mkdir(parents=True)
-    (d / "form.json").write_text(json.dumps([
-        {"key": "first_name", "label": "First Name", "type": "text", "required": True, "selector": "#first_name"},
-        {"key": "resume", "label": "Resume", "type": "file", "selector": "#resume"}]), encoding="utf-8")
-    code, out = run(capsys, "packet", str(jid))
-    assert code == 0, out
-    assert db.get_application(conn, jid)["resume_variant"] == "data (engineer|scientist)"
-    pk = json.loads((d / "packet.json").read_text(encoding="utf-8"))
-    assert pk["resume_path"].endswith("data.pdf")
-    assert [f["value"] for f in pk["fields"] if f["key"] == "resume"][0].endswith("data.pdf")
 
 
 def test_check_rejects_bad_variant_pattern(home, capsys):
@@ -206,27 +146,6 @@ def test_prepared_job_is_not_counted_as_applied(home, conn, capsys):
 
 # ---- Phase 4 review fixes -----------------------------------------------------------------------
 
-def test_interview_later_rejected_still_counts(conn, capsys):
-    a = job(conn, 1, "apply", 85)
-    for s in ("applied", "interview", "rejected"):
-        db.set_status(conn, a, s)
-    _, out = run(capsys, "stats")
-    assert out["by_verdict"]["apply"]["interviews"] == 1
-
-
-def test_form_names_the_chosen_resume(home, conn, capsys, monkeypatch):
-    from jobflow import apply_cmds
-    from jobflow.forms import schema
-    _profile(home, VARIANTS)
-    (home / "data" / "resumes" / "data.pdf").unlink()            # the variant was never copied
-    jid = job(conn, 1, "apply", 90, status="approved", title="Data Engineer")
-    monkeypatch.setattr(apply_cmds, "get_fields", lambda j: [schema.Field(
-        key="resume", label="Resume", type="file", required=True, options=[], selector="#resume")])
-    code, out = run(capsys, "form", str(jid))
-    assert code == 0 and out["resume_found"] is False
-    assert out["resume_path"] == "resumes/data.pdf" and out["resume_variant"] == "data (engineer|scientist)"
-
-
 def test_dashboard_error_does_not_fail_a_committed_change(home, conn, capsys, monkeypatch):
     import sqlite3
     from jobflow import dashboard
@@ -237,3 +156,7 @@ def test_dashboard_error_does_not_fail_a_committed_change(home, conn, capsys, mo
     code, _ = run(capsys, "set-status", str(a), "approved")
     assert code == 0 and db.get_job(conn, a)["status"] == "approved"
     assert (home / "data" / "tracker.csv").exists()
+
+
+# ---- triage: which connector results deserve a details call -------------------------------------
+

@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Apply - Data Engineer - Acme Careers</title>
+<!-- Synthetic web-component application form: fields live in an open shadow root, and one more
+     field sits in a shadow root nested inside it. -->
+</head>
+<body>
+<h1>Apply: Data Engineer</h1>
+<acme-apply-form></acme-apply-form>
+<script>
+  customElements.define("acme-field-group", class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML =
+        `<div class="row"><label for="years">Years of experience</label><input id="years" name="years" type="number" min="0"></div>`;
+    }
+  });
+  customElements.define("acme-apply-form", class extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" }).innerHTML = `
+        <style>.row { margin: 12px 0; }</style>
+        <form novalidate>
+          <h2>Your details</h2>
+          <div class="row"><label for="fn">First name *</label><input id="fn" name="first_name" type="text"></div>
+          <div class="row"><label>Email <input type="email" name="email"></label></div>
+          <acme-field-group></acme-field-group>
+          <fieldset class="row"><legend>Willing to relocate?</legend>
+            <label><input type="radio" name="relocate" value="yes">Yes</label>
+            <label><input type="radio" name="relocate" value="no">No</label>
+          </fieldset>
+          <button type="submit">Submit</button>
+        </form>`;
+    }
+  });
+</script>
+</body></html>

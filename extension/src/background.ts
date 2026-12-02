@@ -1,0 +1,454 @@
+import { Covers } from "./background/cover";
+import { Pause, type PauseStore } from "./background/pause";
+import { Records } from "./background/record";
+import { RequestTracker } from "./background/requests";
+import { Resumes, type ResumeStatus } from "./background/resume";
+import { AppSessions, toTabError } from "./background/session";
+import { Sites, hostOf } from "./background/sites";
+import {
+  clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteApplyClick, noteOpener, openerPostingOf, patchState,
+  postingOf, postingStarted, rememberPosting, requestKey, setState, tabIdsWithState, topCommitted,
+} from "./background/tabs";
+import type {
+  ContentMessage, DigestResult, FixRequest, FrameCommand, HelperResponse, ItemResult, PageMessage, PanelCommand, PanelPush,
+  PanelReply, PlanItem, PostingRef,
+} from "./shared/types";
+
+const HOST = "com.jobcopilot.helper";
+/** The pause after a usage limit, kept in chrome.storage.session so a restarted worker has it too. */
+const pauseStore: PauseStore = {
+  get: async () => (await chrome.storage.session.get("pausedUntil")).pausedUntil as number | undefined,
+  set: async (until) => { await (until === null ? chrome.storage.session.remove("pausedUntil") : chrome.storage.session.set({ pausedUntil: until })); },
+};
+const pause = new Pause(pauseStore, () => { void pushToPanels(); if (pause.until() === null) void replaySkipped(); });
+const pauseLoaded = pause.load();   // a restarted worker's kept pause, waited for before any automatic read
+const tracker = new RequestTracker((e) => { if (e.code === "usage_limit") pause.note(e.reset_at); });
+const panels = new Map<chrome.runtime.Port, number | undefined>();   // port -> the window it lives in
+const digesting = new Map<number, Promise<PostingRef | null>>();      // tab -> its digest in flight (what it finds)
+const hosts = new Map<number, string>();                              // tab -> the host its top frame shows
+const skipped = new Map<number, PageMessage>();                       // tab -> the posting it shows, not read (off or paused)
+
+let port: chrome.runtime.Port | null = null;
+let connected = false;
+let backoff = 2000;
+let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
+
+// ---- panel ----------------------------------------------------------------
+
+/** The host the tab's top frame shows now (kept for its per-site settings); empty for a page without one. */
+function noteHost(tabId: number, url: string | undefined): string {
+  const host = hostOf(url);
+  if (url !== undefined) hosts.set(tabId, host);
+  return hosts.get(tabId) ?? "";
+}
+
+/** A tab gets the badge when it has a digest and its own window has no panel open. */
+async function updateBadges(): Promise<void> {
+  const open = new Set(panels.values());
+  const ids = new Set(tabIdsWithState());
+  for (const tab of await chrome.tabs.query({})) {
+    if (tab.id === undefined || !ids.has(tab.id)) continue;
+    const text = hasDigest(tab.id) && !open.has(tab.windowId) ? "•" : "";
+    await chrome.action.setBadgeText({ tabId: tab.id, text }).catch(() => { /* tab closed */ });
+  }
+}
+
+/** Each panel gets the state of the active tab in its own window. */
+async function pushToPanels(): Promise<void> {
+  for (const [p, windowId] of panels) {
+    if (windowId === undefined) continue;   // has not said hello yet
+    const [tab] = await chrome.tabs.query({ active: true, windowId });
+    const id = tab?.id;
+    const until = pause.until();
+    let msg: PanelPush;
+    if (id === undefined) {
+      msg = { state: null, connected };
+    } else {
+      const host = noteHost(id, tab?.url);   // empty for a page that is not a web page: no settings, no Read button
+      msg = { state: getState(id), connected, tabId: id, app: records.decorate(id, covers.decorate(id, resumes.decorate(id, apps.view(id)))),
+        host, ...(host ? { site: sites.get(host) } : {}) };
+    }
+    if (until !== null) msg.pausedUntil = until;
+    try { p.postMessage(msg); } catch { /* panel closed */ }
+  }
+  await updateBadges();
+}
+
+function setConnected(value: boolean): void {
+  connected = value;
+  void pushToPanels();
+}
+
+// ---- helper ---------------------------------------------------------------
+
+function post(m: object): void {
+  if (!port) throw new Error("helper_disconnected");
+  port.postMessage(m);
+}
+
+function ask(type: string, payload: object): Promise<unknown> {
+  return tracker.send(type, payload, post);
+}
+
+function connect(): void {
+  clearTimeout(reconnectTimer);
+  const p = chrome.runtime.connectNative(HOST);
+  port = p;
+  p.onMessage.addListener((m: HelperResponse & { event?: string }) => {
+    if (m.event) {
+      const ev = m as { code?: unknown; reset_at?: unknown };
+      if (ev.code === "usage_limit") pause.note(typeof ev.reset_at === "string" ? ev.reset_at : undefined);   // tailoring hit the limit
+      if (m.event === "resume_status") resumes.onStatus(m as ResumeStatus);
+      for (const panel of panels.keys()) panel.postMessage(m);
+    } else {
+      tracker.receive(m);
+    }
+  });
+  p.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;   // read it so Chrome does not log "unchecked"
+    if (port === p) port = null;
+    tracker.failAll("helper_disconnected");
+    setConnected(false);
+    reconnectTimer = setTimeout(connect, backoff);
+    backoff = Math.min(backoff * 2, 30000);
+  });
+  ask("ping", {}).then(
+    () => { backoff = 2000; setConnected(true); void sites.ready().then(() => pushToPanels()); },
+    () => { /* the disconnect handler deals with it */ },
+  );
+}
+
+// ---- digest ---------------------------------------------------------------
+
+/** Digests the page; resolves with the posting it found, when it is still the tab's (null: none, the request failed,
+ *  or the tab's posting epoch moved on while it was read: another digest, a posting skipped, another site). */
+async function onPage(tabId: number, m: PageMessage, key: string, epoch: number): Promise<PostingRef | null> {
+  setState(tabId, { url: m.url, status: "reading", reqKey: key });
+  void pushToPanels();
+  // Only the latest request for the tab may write its outcome.
+  const patch = (p: Parameters<typeof patchState>[2]) => {
+    if (getState(tabId)?.reqKey === key) patchState(tabId, m.url, p);
+  };
+  try {
+    const result = (await ask("digest", {
+      url: m.url, text: m.text, jsonld: m.jsonld, selected_hint: m.hint,
+    })) as DigestResult;
+    patch({ status: "ready", result });
+    if (!result.found) return null;
+    const ref: PostingRef = { key: result.key, title: result.digest?.title, company: result.digest?.company };
+    // The tab's posting, unless it stopped counting meanwhile (a tab that followed Apply to its form keeps it).
+    return rememberPosting(tabId, m.url, ref, epoch) ? ref : null;
+  } catch (e) {
+    patch({ status: "error", error: toTabError(e) });
+    return null;
+  } finally {
+    void pushToPanels();
+  }
+}
+
+/** Digests the page unless the same request is in flight. A posting the tab remembered from another page is
+ *  forgotten at once; the digest is kept while in flight, so linking (and a tab opened now) waits for it; the
+ *  tab's application links again. */
+function digest(tabId: number, m: PageMessage): void {
+  const key = requestKey(m.url, m.text);
+  skipped.delete(tabId);
+  if (isInFlight(getState(tabId), key)) return;
+  const epoch = postingStarted(tabId, m.url);
+  const run = onPage(tabId, m, key, epoch).finally(() => { if (digesting.get(tabId) === run) digesting.delete(tabId); });
+  digesting.set(tabId, run);
+  void apps.relink(tabId);
+}
+
+const readsItself = (url: string): boolean => sites.get(hostOf(url)).auto_digest && pause.until() === null;
+
+/** A posting the content script found: read it, unless the user turned auto-digest off for the site or Claude's usage
+ *  limit paused it (the panel then offers Read this posting). A posting not read still means the tab shows another
+ *  one now: the posting it remembers from another page no longer counts, and its application links again (to a
+ *  saved job the helper finds, else a digest of the form page, which a pause refuses: no link rather than the wrong
+ *  one). It is read once reading is automatic again, if the tab still shows it (replaySkipped). */
+async function autoDigest(tabId: number, m: PageMessage): Promise<void> {
+  await pauseLoaded;
+  await sites.ready();
+  if (readsItself(m.url)) {
+    digest(tabId, m);
+    return;
+  }
+  skipped.set(tabId, m);
+  postingStarted(tabId, m.url);   // a digest still in flight is not the tab's posting either: linking need not wait for it
+  digesting.delete(tabId);
+  void apps.relink(tabId);
+}
+
+/** Reading became automatic again (the pause ended, or auto-digest was turned on): each tab still showing a posting it
+ *  skipped, and not read since, reads it now. */
+async function replaySkipped(): Promise<void> {
+  await pauseLoaded;
+  await sites.ready();
+  for (const [tabId, m] of [...skipped]) {
+    if (!readsItself(m.url)) continue;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (skipped.get(tabId) !== m) continue;   // read, or replaced, meanwhile
+    if (tab && (tab.url === undefined || tab.url === m.url)) digest(tabId, m);
+    else skipped.delete(tabId);
+  }
+}
+
+/** The panel's Read this posting: the tab's top frame says what its page holds now, and it is digested as usual. */
+async function readPosting(tabId: number): Promise<void> {
+  const page = (await toFrame(tabId, 0, { kind: "read_page" })) as PageMessage | null;
+  if (page?.kind === "page" && typeof page.url === "string" && typeof page.text === "string") {
+    digest(tabId, { kind: "page", url: page.url, text: page.text, jsonld: Array.isArray(page.jsonld) ? page.jsonld : [], hint: page.hint ?? null });
+    return;
+  }
+  const url = (await chrome.tabs.get(tabId).catch(() => null))?.url ?? "";
+  setState(tabId, { url, status: "error", error: { code: "internal", message: "Couldn't read this page — reload it and try again" } });
+  void pushToPanels();
+}
+
+/** A panel command that wants an answer: replies on the port with the command's `rid`. */
+function answerPanel(p: chrome.runtime.Port, rid: number, work: Promise<unknown>): void {
+  const send = (r: PanelReply): void => { try { p.postMessage(r); } catch { /* panel closed */ } };
+  work.then((result) => send({ kind: "reply", rid, ok: true, result }),
+    (e) => send({ kind: "reply", rid, ok: false, error: toTabError(e).message }));
+}
+
+async function onSave(key: string): Promise<void> {
+  const found = findByKey(key);
+  if (!found) return;
+  const [tabId, cur] = found;
+  if (cur.saving || cur.saved) return;
+  patchState(tabId, cur.url, { saving: true });
+  void pushToPanels();
+  try {
+    await ask("save", { key });
+    patchState(tabId, cur.url, { saving: false, saved: true });
+  } catch (e) {
+    patchState(tabId, cur.url, { saving: false, error: toTabError(e) });
+  }
+  void pushToPanels();
+}
+
+// ---- application session --------------------------------------------------
+
+/** The posting last digested in this tab, after any digest still in flight. */
+async function ownPosting(tabId: number): Promise<PostingRef | null> {
+  await digesting.get(tabId);
+  return postingOf(tabId);
+}
+
+/** A command to one frame of a tab: its reply, or null when the frame is gone. */
+const toFrame = (tabId: number, frameId: number, cmd: FrameCommand): Promise<unknown> =>
+  chrome.tabs.sendMessage(tabId, cmd, { frameId }).catch(() => null);
+
+async function fillFrame(tabId: number, frameId: number, doc: string, items: PlanItem[]): Promise<ItemResult[] | null> {
+  const r = await toFrame(tabId, frameId, { kind: "fill", doc, items });
+  return Array.isArray(r) ? (r as ItemResult[]) : null;
+}
+
+const resumes = new Resumes({
+  ask, send: toFrame,
+  job: (tabId) => apps.job(tabId),
+  frames: (tabId) => apps.frames(tabId),
+  amend: (tabId, fn) => apps.amend(tabId, fn),
+  changed: () => void pushToPanels(),
+});
+
+const covers = new Covers({
+  ask, fill: fillFrame,
+  attach: (tabId, jobId, field, doc) => resumes.attachCover(tabId, jobId, field, doc),
+  job: (tabId) => apps.job(tabId),
+  frames: (tabId) => apps.frames(tabId),
+  changed: () => void pushToPanels(),
+});
+
+const sites = new Sites(ask);
+
+const apps = new AppSessions({
+  ask, ownPosting,
+  openerPosting: openerPostingOf,   // what the opener showed when this tab opened, never a later posting
+  fill: fillFrame,
+  changed: () => void pushToPanels(),
+  autoFill: (tabId) => sites.get(hosts.get(tabId) ?? "").auto_fill,
+  linked: (tabId, job) => resumes.linked(tabId, job),
+  unlinked: (tabId) => records.dropSteps(tabId),
+  beforePlan: (tabId, job, frames) => {
+    covers.onPlan(tabId, job, frames);   // the cover letter is written meanwhile, never waited for
+    return resumes.beforePlan(tabId, job, frames);   // the résumé first, when ready
+  },
+});
+
+/** The user's submit, and the page after it (record.ts): what was sent, and whether the application went through. */
+const records = new Records({
+  ask, job: (tabId) => apps.job(tabId),
+  docs: (tabId) => [...(apps.frames(tabId)?.values() ?? [])].map((m) => m.doc),
+  resume: (tabId, jobId) => resumes.used(tabId, jobId),
+  cover: (tabId, jobId) => covers.delivery(tabId, jobId),
+  pageText: async (tabId, frameId) => { const r = await toFrame(tabId, frameId, { kind: "page_text" }); return typeof r === "string" ? r : null; },
+  changed: () => void pushToPanels(),
+  applied: (job) => { apps.forgetStart(job.key); apps.jobStatus(job.job_id, "applied"); },   // nothing more is planned for it
+});
+
+/** An Apply click on a digested posting starts the application (and tailoring) before the form loads. */
+async function onApplyClicked(tabId: number): Promise<void> {
+  const ref = await ownPosting(tabId);
+  if (ref) await apps.start(ref.key).catch(() => { /* linking retries when the form appears */ });
+}
+
+/** The panel's answer to a question: saved, and filled into the field's frame (the active tab of the panel's window
+ *  when the panel names no tab). */
+async function onAnswer(p: chrome.runtime.Port, c: Extract<PanelCommand, { kind: "answer" }>): Promise<void> {
+  let tabId = c.tabId;
+  if (tabId === undefined) {
+    const windowId = panels.get(p);
+    if (windowId !== undefined) tabId = (await chrome.tabs.query({ active: true, windowId }))[0]?.id;
+  }
+  if (tabId === undefined) return;
+  const { field_id, field_kind, question, answer, options } = c;
+  await apps.answer(tabId, { field_id, field_kind, question, answer, options });
+}
+
+// ---- wiring ---------------------------------------------------------------
+
+chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => { /* older Chrome */ });
+
+chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
+  const tabId = sender.tab?.id;
+  const frameId = sender.frameId ?? 0;
+  if (tabId === undefined) return undefined;
+  noteHost(tabId, sender.tab?.url);   // the tab's URL, whichever frame wrote (an iframe's form follows its tab's site)
+  switch (m?.kind) {
+    case "page":
+      if (frameId === 0 && sender.tab?.url === m.url) void autoDigest(tabId, m);   // else the tab has navigated on since
+      return undefined;
+    case "frame":
+      reply(frameId);
+      return undefined;
+    case "form":
+      void sites.ready().then(() => apps.onForm(tabId, frameId, m));   // with the site's auto-fill setting
+      return undefined;
+    case "apply_clicked":
+      if (frameId === 0) {
+        noteApplyClick(tabId, m.url);
+        void onApplyClicked(tabId);
+      }
+      return undefined;
+    case "field_fix": {
+      const req: FixRequest = { field: m.field, html: m.html, target: m.target, attempts: m.attempts };
+      apps.fieldFix(tabId, req).then(reply, () => reply([]));
+      return true;   // replies later
+    }
+    case "file":   // a part of the résumé for a frame's upload, for the tab's own job
+      resumes.file(tabId, m).then(reply, (e) => reply({ ok: false, error: String(e) }));
+      return true;
+    case "restored":   // fields a frame put back after a slow résumé parser
+      resumes.restored(tabId, frameId, m);
+      return undefined;
+    case "submit":   // the user clicked submit in a frame
+      records.onSubmit(tabId, frameId, m);
+      return undefined;
+    case "step":     // the user clicked Next or Continue in a frame: what the step held, for the submit
+      records.onStep(tabId, frameId, m);
+      return undefined;
+    case "page_changed":   // a frame's page changed a lot after a submit
+      records.onChanged(tabId, m.text);
+      return undefined;
+    default:
+      return undefined;
+  }
+});
+
+/** A port from this extension's own page (the side panel), never from a content script (which has a tab). */
+const ownPage = (p: chrome.runtime.Port): boolean =>
+  !p.sender?.tab && p.sender?.id === chrome.runtime.id && !!p.sender?.url?.startsWith(chrome.runtime.getURL(""));
+
+chrome.runtime.onConnect.addListener((p) => {
+  if (p.name !== "panel") return;
+  if (!ownPage(p)) {
+    p.disconnect();
+    return;
+  }
+  panels.set(p, undefined);
+  p.onMessage.addListener((c: PanelCommand) => {
+    if (c?.kind === "hello") { panels.set(p, c.windowId); void pushToPanels(); }
+    else if (c?.kind === "save") void onSave(c.key);
+    else if (c?.kind === "fill") void apps.fillNow(c.tabId);
+    else if (c?.kind === "answer") void onAnswer(p, c);
+    else if (c?.kind === "mark_applied") void records.markApplied(c.tabId, c.job_id);
+    else if (c?.kind === "scroll_to") void toFrame(c.tabId, c.frame, { kind: "scroll_to", id: c.id });
+    else if (c?.kind === "resume_compare") void resumes.compare(c.tabId);
+    else if (c?.kind === "resume_revert") void resumes.revert(c.tabId, c.block_id);
+    else if (c?.kind === "resume_retry") void resumes.retry(c.tabId);
+    else if (c?.kind === "resume_original") void resumes.useOriginal(c.tabId);
+    else if (c?.kind === "cover_write") void covers.write(c.tabId);
+    else if (c?.kind === "cover_regenerate") void covers.regenerate(c.tabId);
+    else if (c?.kind === "cover_save" && typeof c.text === "string") void covers.save(c.tabId, c.text);
+    else if (c?.kind === "jobs_load") answerPanel(p, c.rid, ask("jobs_list", {}));
+    else if (c?.kind === "job_update") {
+      const { job_id, status, note } = c;
+      answerPanel(p, c.rid, ask("job_update", { job_id, ...(status ? { status } : {}), ...(note ? { note } : {}) }).then((row) => {
+        const key = (row as { key?: string } | null)?.key;
+        if (key) apps.forgetStart(key);   // the job's status changed: a later link asks the helper again
+        return row;
+      }));
+    }
+    else if (c?.kind === "job_mark_applied") {   // My jobs' Mark applied: the helper records the application folder
+      answerPanel(p, c.rid, ask("mark_applied", { job_id: c.job_id }).then((r) => {
+        const status = (r as { status?: unknown } | null)?.status;
+        apps.forgetStart(c.key);
+        if (typeof status === "string") { apps.jobStatus(c.job_id, status); records.jobStatus(c.job_id, status); }
+        return r;
+      }));
+    }
+    else if (c?.kind === "settings_set") {
+      const { host, auto_digest, auto_fill } = c;
+      sites.set(host, { auto_digest, auto_fill }).catch(() => { /* the panel shows what is kept */ })
+        .then(() => { void pushToPanels(); void replaySkipped(); });
+    }
+    else if (c?.kind === "change_job") void apps.change(c.tabId, c.key);
+    else if (c?.kind === "read_posting") void readPosting(c.tabId);
+  });
+  p.onDisconnect.addListener(() => { panels.delete(p); void pushToPanels(); });
+});
+
+chrome.tabs.onActivated.addListener(() => void pushToPanels());
+chrome.windows.onFocusChanged.addListener(() => void pushToPanels());
+chrome.tabs.onCreated.addListener((tab) => {
+  // the opener's posting now: its digest in flight, else what it remembers
+  const opener = tab.openerTabId;
+  if (tab.id !== undefined && opener !== undefined) noteOpener(tab.id, digesting.get(opener) ?? Promise.resolve(postingOf(opener)));
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  clearState(tabId);
+  forgetTab(tabId);
+  records.remove(tabId);   // first: it still needs the résumé and cover letter state of the tab
+  apps.remove(tabId);
+  resumes.remove(tabId);
+  covers.remove(tabId);
+  digesting.delete(tabId);
+  hosts.delete(tabId);
+  skipped.delete(tabId);
+});
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  // A new URL means the old digest no longer describes the page; the content script sends a fresh one.
+  if (info.url) noteHost(tabId, info.url);
+  if (info.url && skipped.get(tabId)?.url !== info.url) skipped.delete(tabId);
+  if (info.url && getState(tabId)?.url !== info.url) {
+    clearState(tabId);
+    void chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});
+    void pushToPanels();
+  }
+});
+// A frame that loads a new document drops its fields from the tab's application (the top frame: all of them). The top
+// frame on another site forgets the tab's posting unless the user followed Apply (tabs.ts), and its application links again.
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionType, transitionQualifiers }) => {
+  const top = frameId === 0 ? topCommitted(tabId, url, transitionType, transitionQualifiers ?? []) : undefined;
+  apps.dropFrames(tabId, frameId, url);
+  if (top?.moved) records.dropSteps(tabId);
+  if (top?.forgot) {
+    digesting.delete(tabId);   // a digest still in flight comes back as no posting (tabs.ts epoch): no need to wait for it
+    void apps.relink(tabId);
+  }
+  records.onCommitted(tabId, frameId, transitionType, transitionQualifiers);
+});
+
+connect();

@@ -24,14 +24,17 @@ CREATE TABLE IF NOT EXISTS notes(
 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status);
 """
 
-PRE_APPLY = {"new", "filtered", "scored", "shortlisted", "approved", "skipped", "prepared"}
+PRE_APPLY = {"new", "filtered", "scored", "shortlisted", "approved", "skipped", "prepared",
+             "saved", "applying"}
 ALLOWED: dict[str, set[str]] = {
     "new": {"scored", "filtered", "shortlisted", "approved", "skipped", "closed", "applied"},
     "filtered": {"new", "approved", "skipped", "applied"},
     "scored": {"shortlisted", "approved", "skipped", "closed", "applied"},
     "shortlisted": {"approved", "skipped", "scored", "closed", "applied"},
     "approved": {"prepared", "skipped", "closed", "applied"},
-    "skipped": {"approved", "new", "applied"},
+    "skipped": {"approved", "new", "applied", "saved"},
+    "saved": {"applying", "skipped", "applied", "closed"},
+    "applying": {"applied", "saved", "skipped", "closed"},
     "prepared": {"applied", "approved", "skipped", "closed"},
     "applied": {"interview", "rejected", "offer", "ghosted"},
     "interview": {"offer", "rejected", "ghosted"},
@@ -70,6 +73,8 @@ class Job:
     prescore: int | None = None
     status: str = "new"
     status_reason: str | None = None
+    digest: str | None = None
+    board_job_id: str | None = None
 
 
 def now() -> str:
@@ -86,7 +91,22 @@ def connect(path: Path) -> sqlite3.Connection:
     conn.create_function("nurl", 1, lambda u: norm_url(u) if isinstance(u, str) else u, deterministic=True)
     conn.create_function("fold", 1, lambda s: s.casefold() if isinstance(s, str) else s, deterministic=True)
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
+
+
+def _add_column(conn: sqlite3.Connection, table: str, column: str, decl: str) -> None:
+    if column not in {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {decl}")
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Idempotent upgrade of an existing database for the browser extension."""
+    _add_column(conn, "jobs", "digest", "TEXT")
+    _add_column(conn, "jobs", "board_job_id", "TEXT")
+    _add_column(conn, "applications", "cover_letter_path", "TEXT")
+    conn.execute("CREATE TABLE IF NOT EXISTS digests("
+                 "key TEXT PRIMARY KEY, url TEXT, digest TEXT, posting TEXT, created TEXT)")
 
 
 def upsert_job(conn: sqlite3.Connection, job: Job) -> tuple[int, bool]:
@@ -117,7 +137,10 @@ def update_job(conn: sqlite3.Connection, job_id: int, **cols) -> None:
 
 
 def set_status(conn: sqlite3.Connection, job_id: int, to: str, reason: str | None = None,
-               follow_up_days: int = 7) -> None:
+               follow_up_days: int = 7, resume_variant: str | None = None,
+               cover_letter_path: str | None = None) -> None:
+    """Moves the job. For `applied`, the application row is written in the same transaction, with the résumé and
+    cover letter paths when given."""
     if to not in ALLOWED:
         raise TransitionError(f"unknown status '{to}'")
     cur = get_job(conn, job_id)["status"]
@@ -132,10 +155,13 @@ def set_status(conn: sqlite3.Connection, job_id: int, to: str, reason: str | Non
         if to == "applied":
             follow = (datetime.fromisoformat(ts).date() + timedelta(days=follow_up_days)).isoformat()
             conn.execute(
-                "INSERT INTO applications(job_id, applied_at, follow_up_on) VALUES(?,?,?) "
+                "INSERT INTO applications(job_id, applied_at, follow_up_on, resume_variant, cover_letter_path) "
+                "VALUES(?,?,?,?,?) "
                 "ON CONFLICT(job_id) DO UPDATE SET applied_at=excluded.applied_at, "
-                "follow_up_on=excluded.follow_up_on",
-                (job_id, ts, follow))
+                "follow_up_on=excluded.follow_up_on, "
+                "resume_variant=COALESCE(excluded.resume_variant, resume_variant), "
+                "cover_letter_path=COALESCE(excluded.cover_letter_path, cover_letter_path)",
+                (job_id, ts, follow, resume_variant, cover_letter_path))
         elif to in OUTCOMES:
             conn.execute("UPDATE applications SET outcome=? WHERE job_id=?", (to, job_id))
         _event(conn, job_id, cur, to, reason)

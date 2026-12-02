@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Apply - Backend Engineer - Acme Careers</title>
+<!-- Synthetic Workday application step ("My Information"), modelled on Workday's markup: every
+     control has a data-automation-id; the dropdown is a button[aria-haspopup=listbox] whose
+     ul[role=listbox] li[role=option] popup is rendered at the end of <body> on click (or on typing
+     while the button has focus); the date is split into MM / DD / YYYY inputs inside a named
+     role=group; radios are zero-size native inputs behind their labels; "Previous Employee ID" is a
+     follow-up question hidden until Yes is picked. Escape closes the popup in a microtask (a React
+     commit) and refocuses the button two animation frames later. While the list is open, ArrowDown /
+     ArrowUp move the highlight (aria-activedescendant) and Enter picks it, with keydown events only.
+     window.__listboxOpens counts opens. -->
+<style>
+  body { font-family: sans-serif; }
+  [data-automation-id^="formField-"] { margin: 16px 0; }
+  .css-radio { display: flex; align-items: center; gap: 6px; }
+  .css-radio input[type=radio] { position: absolute; opacity: 0; width: 0; height: 0; margin: 0; }
+  .css-radio label::before { content: ""; display: inline-block; width: 18px; height: 18px; margin-right: 6px; border: 1px solid #555; border-radius: 50%; vertical-align: middle; }
+  .css-radio input[type=radio]:checked + label::before { background: #0875e1; }
+  [data-automation-id="dateInputWrapper"] { display: inline-flex; gap: 4px; align-items: center; }
+  [data-automation-id="dateInputWrapper"] input { width: 3em; }
+  [data-automation-id="selectWidget-popup"] { position: absolute; background: #fff; border: 1px solid #ccc; }
+  ul[role=listbox] { list-style: none; margin: 0; padding: 4px 0; }
+  li[role=option] { padding: 6px 12px; }
+</style></head>
+<body>
+<div data-automation-id="applyFlowPage">
+  <ol data-automation-id="progressBar">
+    <li data-automation-id="progressBarActiveStep">My Information</li><li>My Experience</li>
+    <li>Application Questions</li><li>Review</li>
+  </ol>
+  <h2 data-automation-id="pageHeaderText">My Information</h2>
+
+  <div data-automation-id="formField-countryDropdown">
+    <label for="input-4" id="label-4" data-automation-id="formLabel">Country<abbr title="required" aria-hidden="true">*</abbr></label>
+    <div>
+      <button type="button" aria-haspopup="listbox" id="input-4" name="countryDropdown" data-automation-id="countryDropdown"
+              aria-label="Country Select One Required" aria-expanded="false" value="">Select One</button>
+    </div>
+  </div>
+
+  <div data-automation-id="formField-legalNameSection_firstName">
+    <label for="input-5" data-automation-id="formLabel">Given Name(s)<abbr title="required" aria-hidden="true">*</abbr></label>
+    <input type="text" id="input-5" data-automation-id="legalNameSection_firstName" aria-required="true" value="">
+  </div>
+  <div data-automation-id="formField-legalNameSection_lastName">
+    <label for="input-6" data-automation-id="formLabel">Family Name<abbr title="required" aria-hidden="true">*</abbr></label>
+    <input type="text" id="input-6" data-automation-id="legalNameSection_lastName" aria-required="true" value="">
+  </div>
+  <div data-automation-id="formField-phone-number">
+    <label for="input-7" data-automation-id="formLabel">Phone Number<abbr title="required" aria-hidden="true">*</abbr></label>
+    <input type="text" id="input-7" data-automation-id="phone-number" aria-required="true" value="">
+  </div>
+
+  <div data-automation-id="formField-expectedStartDate">
+    <label id="label-8" data-automation-id="formLabel">Expected Start Date<abbr title="required" aria-hidden="true">*</abbr></label>
+    <div data-automation-id="dateInputWrapper" id="input-8" role="group" aria-labelledby="label-8">
+      <div data-automation-id="dateSectionMonth">
+        <input type="text" id="input-8-dateSectionMonth-input" data-automation-id="dateSectionMonth-input" role="spinbutton"
+               aria-label="Month" aria-valuemin="1" aria-valuemax="12" aria-required="true" inputmode="numeric" maxlength="2" placeholder="MM">
+      </div>
+      <span aria-hidden="true">/</span>
+      <div data-automation-id="dateSectionDay">
+        <input type="text" id="input-8-dateSectionDay-input" data-automation-id="dateSectionDay-input" role="spinbutton"
+               aria-label="Day" aria-valuemin="1" aria-valuemax="31" aria-required="true" inputmode="numeric" maxlength="2" placeholder="DD">
+      </div>
+      <span aria-hidden="true">/</span>
+      <div data-automation-id="dateSectionYear">
+        <input type="text" id="input-8-dateSectionYear-input" data-automation-id="dateSectionYear-input" role="spinbutton"
+               aria-label="Year" aria-valuemin="1900" aria-valuemax="2100" aria-required="true" inputmode="numeric" maxlength="4" placeholder="YYYY">
+      </div>
+      <button type="button" data-automation-id="dateIcon" aria-label="Calendar" tabindex="-1">&#128197;</button>
+    </div>
+  </div>
+
+  <div data-automation-id="formField-candidateIsPreviousWorker">
+    <fieldset data-automation-id="previousWorker" aria-required="true">
+      <legend><div data-automation-id="richText">Have you previously been employed by Acme?</div><abbr title="required" aria-hidden="true">*</abbr></legend>
+      <div class="css-radio"><input type="radio" id="input-9-yes" name="candidateIsPreviousWorker" value="true"><label for="input-9-yes">Yes</label></div>
+      <div class="css-radio"><input type="radio" id="input-9-no" name="candidateIsPreviousWorker" value="false"><label for="input-9-no">No</label></div>
+    </fieldset>
+  </div>
+  <div data-automation-id="formField-previousWorkerId" style="display:none">
+    <label for="input-10" data-automation-id="formLabel">Previous Employee ID</label>
+    <input type="text" id="input-10" data-automation-id="previousWorkerId" value="">
+  </div>
+
+  <div data-automation-id="pageFooter">
+    <button type="button" data-automation-id="bottom-navigation-back-button">Back</button>
+    <button type="button" data-automation-id="bottom-navigation-next-button">Save and Continue</button>
+  </div>
+</div>
+<div data-automation-id="popups"></div>
+<script>
+  (function () {
+    const COUNTRIES = ["Canada", "Mexico", "United Kingdom", "United States of America"];
+    const btn = document.getElementById("input-4");
+    const popups = document.querySelector("[data-automation-id=popups]");
+    const listbox = () => document.getElementById("listbox-4");
+    let active = -1;   // the highlighted option while the list is open
+
+    function open() {
+      if (listbox()) return;
+      active = -1;
+      window.__listboxOpens = (window.__listboxOpens || 0) + 1;
+      const pop = document.createElement("div");
+      pop.dataset.automationId = "selectWidget-popup";
+      const ul = document.createElement("ul");
+      ul.id = "listbox-4";
+      ul.setAttribute("role", "listbox");
+      ul.setAttribute("aria-labelledby", "label-4");
+      for (const [i, c] of COUNTRIES.entries()) {
+        const li = document.createElement("li");
+        li.id = `option-4-${i}`;
+        li.setAttribute("role", "option");
+        li.setAttribute("aria-selected", String(btn.textContent === c));
+        li.dataset.automationId = "promptOption";
+        li.innerHTML = "<div></div>";
+        li.firstChild.textContent = c;
+        li.addEventListener("click", () => choose(c));
+        ul.append(li);
+      }
+      pop.append(ul);
+      popups.append(pop);
+      btn.setAttribute("aria-expanded", "true");
+      btn.setAttribute("aria-controls", "listbox-4");
+    }
+    function close() {
+      listbox()?.parentElement.remove();
+      btn.setAttribute("aria-expanded", "false");
+      btn.removeAttribute("aria-controls");
+      btn.removeAttribute("aria-activedescendant");
+    }
+    function choose(c) {
+      btn.textContent = c;
+      btn.value = c;
+      btn.setAttribute("aria-label", `Country ${c} Required`);
+      close();
+      btn.focus();
+    }
+    // Escape: React closes the popup in its next commit (a microtask), then hands focus back to the
+    // trigger a frame later (double requestAnimationFrame, like Headless UI's nextFrame).
+    function dismiss() {
+      queueMicrotask(close);
+      requestAnimationFrame(() => requestAnimationFrame(() => btn.focus()));
+    }
+    btn.addEventListener("click", () => (listbox() ? close() : open()));
+    btn.addEventListener("keydown", (e) => {
+      if (listbox() && (e.key === "ArrowDown" || e.key === "ArrowUp")) {   // move the highlight
+        e.preventDefault();
+        active = Math.max(0, Math.min(COUNTRIES.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
+        btn.setAttribute("aria-activedescendant", `option-4-${active}`);
+        return;
+      }
+      if (listbox() && e.key === "Enter" && active >= 0) {   // pick the highlighted option
+        e.preventDefault();
+        choose(COUNTRIES[active]);
+        return;
+      }
+      if (e.key.length === 1 || e.key === "ArrowDown" || e.key === "Enter") open();   // type-ahead opens the list
+    });
+    document.addEventListener("keydown", (e) => { if (e.key === "Escape" && listbox()) dismiss(); });
+    document.addEventListener("mousedown", (e) => {
+      if (listbox() && !btn.contains(e.target) && !listbox().contains(e.target)) close();
+    });
+
+    const followUp = document.querySelector("[data-automation-id=formField-previousWorkerId]");
+    for (const r of document.querySelectorAll("input[name=candidateIsPreviousWorker]"))
+      r.addEventListener("change", () => { followUp.style.display = r.value === "true" && r.checked ? "" : "none"; });
+  })();
+</script>
+</body></html>

@@ -1,4 +1,0 @@
-# Watchlist of companies whose job boards are fetched directly.
-# ats: greenhouse | lever | ashby     slug: the board name in the careers URL
-# - {name: Example, ats: greenhouse, slug: example}
-[]

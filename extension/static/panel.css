@@ -1,0 +1,47 @@
+:root {
+  color-scheme: light dark;
+  --bg: #ffffff; --fg: #1d1d1f; --muted: #5f6368; --accent: #1a56db; --accent-fg: #ffffff;
+  --warn-bg: #fff4e5; --warn-fg: #8a4b00; --err: #b3261e;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1c1e; --fg: #ececec; --muted: #a0a4a8; --accent: #6ea0ff; --accent-fg: #0b1220;
+    --warn-bg: #3a2c12; --warn-fg: #ffc978; --err: #ff8a80;
+  }
+}
+body { font: 14px/1.4 system-ui, sans-serif; margin: 0; padding: 12px; background: var(--bg); color: var(--fg); }
+h1 { font-size: 16px; margin: 0 0 6px; }
+p { margin: 0 0 6px; }
+.one-liner { font-size: 14px; }
+.meta, .status { color: var(--muted); }
+.error { color: var(--err); }
+code { font-family: ui-monospace, Consolas, monospace; }
+.warn { background: var(--warn-bg); color: var(--warn-fg); padding: 6px 8px; border-radius: 6px; }
+.save {
+  margin-top: 6px; padding: 6px 16px; font: inherit; font-weight: 600; border: 0; border-radius: 6px;
+  background: var(--accent); color: var(--accent-fg); cursor: pointer;
+}
+.save:disabled { opacity: .6; cursor: default; }
+.applying { margin-bottom: 4px; }
+.counts { font-weight: 600; }
+section { margin: 8px 0; padding-left: 8px; border-left: 3px solid var(--muted); }
+section.amber { border-color: #f59e0b; }
+section.red, section.questions { border-color: #dc2626; }
+section h2 { font-size: 13px; margin: 0 0 4px; }
+section ul { margin: 0; padding-left: 16px; }
+section li { margin-bottom: 4px; }
+.note { color: var(--muted); }
+section.resume, section.cover { border-color: var(--accent); }
+.letter { white-space: pre-wrap; margin-bottom: 6px; }
+.edits .old { text-decoration: line-through; color: var(--muted); }
+li.reverted { opacity: .55; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.link { padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--accent); cursor: pointer; text-decoration: underline; }
+hr { border: 0; border-top: 1px solid var(--muted); opacity: .4; margin: 10px 0; }
+.nav { margin-bottom: 8px; }
+.nav .save { margin-top: 0; }
+.notice { background: var(--warn-bg); color: var(--warn-fg); padding: 6px 8px; border-radius: 6px; }
+section.jobs ul, section.picker ul { list-style: none; padding-left: 0; }
+li.job { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--muted); }
+.note-box { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 0; font: inherit; }
+.toggle { display: block; margin-bottom: 4px; }

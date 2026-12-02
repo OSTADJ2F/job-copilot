@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Apply - Acme</title>
+<!-- Synthetic résumé parser: picking a file overwrites fields with what the "parser" read, as
+     Greenhouse, Lever and Ashby do. The change handler sets #first_name to "PARSED". -->
+</head>
+<body>
+<h1>Apply for Backend Engineer</h1>
+<form id="application" novalidate>
+  <div class="field"><label for="resume">Resume/CV</label>
+    <input type="file" id="resume" name="resume" accept=".pdf,.doc,.docx"></div>
+  <div class="field"><label for="first_name">First Name</label><input id="first_name" name="first_name" type="text"></div>
+  <div class="field"><label for="last_name">Last Name</label><input id="last_name" name="last_name" type="text"></div>
+  <div class="field"><label for="email">Email</label><input id="email" name="email" type="email"></div>
+  <button type="submit">Submit application</button>
+</form>
+<script>
+  document.getElementById("resume").addEventListener("change", () => {
+    document.getElementById("first_name").value = "PARSED";
+  });
+</script>
+</body></html>

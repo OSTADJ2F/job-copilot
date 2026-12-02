@@ -11,9 +11,11 @@ import sqlite3
 import tempfile
 from pathlib import Path
 
-STAGES = ["shortlisted", "approved", "prepared", "applied", "interview", "offer"]     # drawn as bars
-OTHER = ["new", "scored", "rejected", "ghosted", "skipped", "filtered", "closed"]       # one line of counts
-OPEN = ("shortlisted", "approved", "prepared", "applied", "interview")
+STAGES = ["saved", "applying", "applied", "interview", "offer"]                         # drawn as bars
+# One line of counts; shortlisted, approved and prepared come from the retired feed search and script filler.
+OTHER = ["rejected", "ghosted", "skipped", "closed", "shortlisted", "approved", "prepared", "new", "scored",
+         "filtered"]
+OPEN = ("saved", "applying", "shortlisted", "approved", "prepared", "applied", "interview")
 
 CSS = """
 :root{--surface:#fcfcfb;--panel:#ffffff;--ink:#0b0b0b;--ink2:#52514e;--muted:#898781;--grid:#e1e0d9;
@@ -74,7 +76,6 @@ def table(cols: list[str], rows: list[list[str]], empty: str, num: set[int] = fr
 
 
 def render(conn: sqlite3.Connection, today: str) -> str:
-    from .commands import calibration, skip_reasons      # avoid import cycle
     by = {r[0]: r[1] for r in conn.execute("SELECT status, count(*) FROM jobs GROUP BY status")}
     total = sum(by.values())
     applied = conn.execute("SELECT count(*) FROM applications WHERE applied_at IS NOT NULL").fetchone()[0]
@@ -87,12 +88,12 @@ def render(conn: sqlite3.Connection, today: str) -> str:
     marks = ",".join("?" * len(OPEN))
     open_rows = conn.execute(
         f"SELECT * FROM jobs WHERE status IN ({marks}) ORDER BY "
-        f"CASE status WHEN 'interview' THEN 0 WHEN 'applied' THEN 1 WHEN 'prepared' THEN 2 "
-        f"WHEN 'approved' THEN 3 ELSE 4 END, score IS NULL, score DESC LIMIT 200", OPEN).fetchall()
+        f"CASE status WHEN 'interview' THEN 0 WHEN 'applied' THEN 1 WHEN 'applying' THEN 2 WHEN 'saved' THEN 3 "
+        f"WHEN 'prepared' THEN 4 WHEN 'approved' THEN 5 ELSE 6 END, score IS NULL, score DESC, id DESC LIMIT 200",
+        OPEN).fetchall()
     recent = conn.execute(
         "SELECT j.id, j.company, j.title, j.url, a.applied_at, a.outcome FROM applications a "
         "JOIN jobs j ON j.id = a.job_id WHERE a.applied_at IS NOT NULL ORDER BY a.applied_at DESC LIMIT 25").fetchall()
-    cal, reasons = calibration(conn), skip_reasons(conn)
 
     tiles = "".join(f'<div class="tile"><div class="v">{esc(v)}</div><div class="k">{esc(k)}</div></div>' for k, v in [
         ("jobs tracked", total), ("applied", applied),
@@ -111,15 +112,10 @@ def render(conn: sqlite3.Connection, today: str) -> str:
     open_t = table(["#", "status", "company", "title", "location", "score", "why"],
                    [[esc(r["id"]), esc(r["status"]), esc(r["company"]), link(r["url"], r["title"]),
                      esc(r["location"]), esc(r["score"]), esc(r["why"])] for r in open_rows],
-                   "Nothing in progress. Run /job-search.", {0, 5})
+                   "Nothing in progress. Open a job posting in Chrome and use the side panel.", {0, 5})
     recent_t = table(["applied", "company", "title", "outcome"],
                      [[esc((r["applied_at"] or "")[:10]), esc(r["company"]), link(r["url"], r["title"]),
                        esc(r["outcome"] or "waiting")] for r in recent], "No applications yet.")
-    cal_t = table(["scorer said", "you decided", "approved", "applied", "interviews"],
-                  [[v, esc(c["decided"]), pct(c["approval_rate"]), esc(c["applied"]), esc(c["interviews"])]
-                   for v, c in cal.items()], "", {1, 2, 3, 4})
-    reasons_t = table(["skip reason", "times"], [[esc(r["reason"]), esc(r["count"])] for r in reasons],
-                      "No skips yet.", {1})
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -135,7 +131,6 @@ def render(conn: sqlite3.Connection, today: str) -> str:
 <section id="open"><h2>In progress</h2>{open_t}</section>
 <div class="cols">
 <section id="recent"><h2>Recent applications</h2>{recent_t}</section>
-<section id="calibration"><h2>Scorer vs. your decisions</h2>{cal_t}<br>{reasons_t}</section>
 </div>
 </main></body></html>
 """

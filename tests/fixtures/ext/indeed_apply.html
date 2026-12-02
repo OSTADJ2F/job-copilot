@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Answer screener questions from the employer | Indeed.com</title>
+<!-- Synthetic Indeed Apply (smartapply.indeed.com) employer-questions step, modelled on its React
+     markup: ia-* page classes, one question per .ia-Questions-item, radios visually hidden inside
+     their labels, optional questions marked "(optional)", and a Continue button. -->
+<style>
+  body { font-family: sans-serif; }
+  .ia-Questions-item { margin: 20px 0; }
+  .css-radio-label { display: flex; align-items: center; gap: 8px; padding: 6px 0; position: relative; }
+  .css-radio-input { position: absolute; opacity: 0; width: 1px; height: 1px; margin: 0; }
+  .css-radio-dot { width: 18px; height: 18px; border: 2px solid #767676; border-radius: 50%; }
+  .css-optional { color: #595959; }
+</style></head>
+<body>
+<div id="ia-container">
+  <div class="ia-BasePage">
+    <div class="ia-BasePage-heading"><h1 class="ia-BasePage-heading-title">Answer these questions from the employer</h1></div>
+    <div class="ia-BasePage-main">
+      <div class="ia-Questions">
+        <div class="ia-Questions-item" id="q_0">
+          <div class="css-1jlre6g">
+            <label for="input-q_0" id="label-input-q_0" class="css-ae8mc5">
+              <span class="css-ppxtlp"><span data-testid="rich-text"><span>How many years of Python experience do you have?</span></span></span>
+            </label>
+            <input id="input-q_0" name="q_0" type="number" inputmode="numeric" aria-invalid="false" required class="css-1sk6eli">
+          </div>
+        </div>
+        <div class="ia-Questions-item" id="q_1">
+          <fieldset class="css-1kmk5qw" aria-required="true">
+            <legend class="css-ae8mc5"><span data-testid="rich-text"><span>Will you be able to reliably commute to Toronto, ON for this job?</span></span></legend>
+            <label class="css-radio-label" for="input-q_1-0"><input type="radio" id="input-q_1-0" name="q_1" value="0" class="css-radio-input" required><span class="css-radio-dot"></span><span>Yes, I can make the commute</span></label>
+            <label class="css-radio-label" for="input-q_1-1"><input type="radio" id="input-q_1-1" name="q_1" value="1" class="css-radio-input" required><span class="css-radio-dot"></span><span>Yes, I am planning to relocate</span></label>
+            <label class="css-radio-label" for="input-q_1-2"><input type="radio" id="input-q_1-2" name="q_1" value="2" class="css-radio-input" required><span class="css-radio-dot"></span><span>No</span></label>
+          </fieldset>
+        </div>
+        <div class="ia-Questions-item" id="q_2">
+          <div class="css-1jlre6g">
+            <label for="input-q_2" id="label-input-q_2" class="css-ae8mc5">
+              <span data-testid="rich-text"><span>What is the highest level of education you have completed?</span></span>
+            </label>
+            <select id="input-q_2" name="q_2" required class="css-12dv8xz">
+              <option value="" disabled selected>Select an option</option>
+              <option value="0">High school or equivalent</option>
+              <option value="1">Associate</option>
+              <option value="2">Bachelor's</option>
+              <option value="3">Master's</option>
+              <option value="4">Doctorate</option>
+            </select>
+          </div>
+        </div>
+        <div class="ia-Questions-item" id="q_3">
+          <div class="css-1jlre6g">
+            <label for="input-q_3" id="label-input-q_3" class="css-ae8mc5">
+              <span data-testid="rich-text"><span>Please list 2-3 dates and time ranges that you could do an interview.</span></span>
+              <span class="css-optional"> (optional)</span>
+            </label>
+            <textarea id="input-q_3" name="q_3" rows="4" class="css-1sk6eli"></textarea>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div class="ia-BasePage-footer">
+      <button class="ia-continueButton css-1hx0o4b" type="button"><span>Continue</span></button>
+    </div>
+  </div>
+</div>
+</body></html>

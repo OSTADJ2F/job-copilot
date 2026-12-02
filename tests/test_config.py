@@ -70,7 +70,7 @@ def test_empty_answers_file_is_empty_list(tmp_path):
 def test_init_creates_data_files(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBFLOW_HOME", str(tmp_path))
     assert main(["init", "--json"]) == 0
-    for name in ("profile.yaml", "preferences.yaml", "answers.yaml", "companies.yaml"):
+    for name in ("profile.yaml", "preferences.yaml", "answers.yaml"):
         assert (tmp_path / "data" / name).exists()
 
 
@@ -81,3 +81,76 @@ def test_init_twice_leaves_existing_files_untouched(tmp_path, monkeypatch):
     prof.write_text("mine: true\n", encoding="utf-8")
     main(["init"])
     assert prof.read_text(encoding="utf-8") == "mine: true\n"
+
+
+def test_save_answers_round_trips_unknown_keys_and_non_string_answers(tmp_path):
+    path = tmp_path / "answers.yaml"
+    data = [{"q": "a", "answer": True, "kind": "factual", "options_seen": [], "scope": "global", "source": "user",
+             "note": "keep me", "added": "2026-01-02"},
+            {"q": "b", "answer": ["x", "y"], "kind": "factual", "options_seen": ["x", "y", "z"], "scope": "job:7",
+             "source": "profile"},
+            {"q": "c", "answer": 3, "kind": "eeo"}]
+    path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    config.save_answers(path, config.load_answers(path))
+    got = yaml.safe_load(path.read_text(encoding="utf-8"))
+    assert got[0] == data[0] and got[1] == data[1]
+    assert got[2] == {"q": "c", "answer": 3, "kind": "eeo", "options_seen": [], "scope": "global", "source": "user"}
+    assert list(got[0]) == ["q", "answer", "kind", "options_seen", "scope", "source", "note", "added"]
+    assert [a.answer for a in config.load_answers(path)] == [True, ["x", "y"], 3]
+
+
+def test_a_failed_write_leaves_the_bank_intact(tmp_path, monkeypatch):
+    path = tmp_path / "answers.yaml"
+    config.save_answers(path, [config.Answer(q="a", answer="Yes")])
+    before = path.read_bytes()
+
+    def boom(*a, **k):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(config.yaml, "safe_dump", boom)
+    with pytest.raises(OSError):
+        config.save_answers(path, [config.Answer(q="a", answer="No"), config.Answer(q="b", answer="x")])
+    assert path.read_bytes() == before
+    assert [p.name for p in tmp_path.iterdir()] == ["answers.yaml"]   # no temp file left behind
+    # a crash between writing the temp file and the rename keeps the old bank too
+    monkeypatch.undo()
+
+    def no_replace(*a, **k):
+        raise OSError("killed")
+
+    monkeypatch.setattr(config.os, "replace", no_replace)
+    with pytest.raises(OSError):
+        config.save_answers(path, [config.Answer(q="a", answer="No")])
+    assert path.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == ["answers.yaml"]
+
+
+def test_bad_eeo_fallback_is_rejected_by_check(tmp_path):
+    p = tmp_path / "profile.yaml"
+    p.write_text(yaml.safe_dump({"identity": {"first_name": "A", "last_name": "B", "email": "a@x.test"},
+                                 "eeo_if_no_decline": {"gender": "Male"}}), encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="eeo_if_no_decline"):
+        config.load_profile(p)
+
+
+SECRET_LABELS = [
+    "Create a password", "Passcode", "PIN", "Social Security Number (SSN)", "SSN", "Social insurance number",
+    "SIN", "Numéro d'assurance sociale", "National ID number", "National Insurance number", "Passport number",
+    "Driver's licence number", "Driver’s License #", "Driving licence no.", "Tax ID", "TIN", "ITIN",
+    "Bank account number", "Banking details", "Transit number", "Institution number", "Routing number",
+    "Account number", "IBAN", "SWIFT code", "SWIFT/BIC", "Sort code", "Credit card number", "Debit card", "CVV",
+    "Security question", "Mother's maiden name (security answer)"]
+NOT_SECRET_LABELS = [
+    "Date of birth", "Do you have a valid driver's licence?", "Years of Swift experience",
+    "Can you commute by public transit?", "LinkedIn profile URL", "Banking industry experience",
+    "Since when have you lived in Toronto?", "Postal code", "Phone number", "Email address",
+    "Spinnaker or ArgoCD experience", "Preferred name"]
+
+
+@pytest.mark.parametrize("label", SECRET_LABELS)
+def test_secret_catches_passwords_ids_bank_and_card_numbers(label):
+    assert config.SECRET.search(label), label
+
+
+@pytest.mark.parametrize("label", NOT_SECRET_LABELS)
+def test_secret_leaves_ordinary_questions_and_date_of_birth(label):
+    assert not config.SECRET.search(label), label

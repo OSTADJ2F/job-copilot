@@ -10,7 +10,7 @@ from pathlib import Path
 from . import config
 
 TEMPLATES = Path(__file__).parent / "templates"
-DATA_FILES = ("profile.yaml", "preferences.yaml", "answers.yaml", "companies.yaml")
+DATA_FILES = ("profile.yaml", "preferences.yaml", "answers.yaml")
 
 
 class CommandError(Exception):
@@ -96,7 +96,7 @@ def main(argv=None) -> int:
 def _load_commands() -> None:
     """Import modules that register commands. Kept lazy so `init` works with no DB."""
     import importlib
-    for mod in ("jobflow.commands", "jobflow.apply_cmds"):
+    for mod in ("jobflow.commands", "jobflow.helper_cmds"):
         try:
             importlib.import_module(mod)
         except ModuleNotFoundError as e:

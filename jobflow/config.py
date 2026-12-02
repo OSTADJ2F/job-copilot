@@ -10,8 +10,22 @@ from typing import Any
 import yaml
 
 ANSWER_KINDS = {"factual", "freetext", "eeo", "consent"}
-ANSWER_SOURCES = {"user", "profile", "model-approved"}
+ANSWER_SOURCES = {"user", "profile", "model-approved", "inferred"}
 PROFILE_REQUIRED = ("identity.first_name", "identity.last_name", "identity.email")
+
+# A question whose answer is a secret: a password or PIN, a government ID number, bank details or a card. Its answer
+# is never saved to the answers bank or recorded, and the fill plan never fills or infers it. A date of birth is a
+# fact, not a secret. Labels can hold line breaks and non-breaking spaces, hence \s.
+SECRET = re.compile(
+    r"passw(?:or)?d|passcode|pass\s*phrase|\bpin\b|security\s+(?:code|question|answer)"
+    r"|social\s+security|\bssn\b|social\s+insurance|\bsin\b|assurance\s+sociale"
+    r"|national\s+(?:id\b|identity\s+(?:no\b|num|card)|identification|insurance)|passport"
+    r"|driv(?:er|ing)['’]?s?\s+licen[cs]e\s*(?:no\b|num|#)"
+    r"|\btax\s+(?:id\b|identification|no\b|num)|\bi?tin\b"
+    r"|\bbank(?:ing)?\s+(?:account|details|info|number|transit|branch|routing)"
+    r"|\b(?:routing|transit|institution|account)\s*(?:no\b|num|#|code)|\biban\b"
+    r"|\bswift(?:\s*/\s*bic)?\s+(?:code|no\b|num|#)|\bswift\s*/\s*bic\b|\bbic\b|\bsort\s+code"
+    r"|\b(?:credit|debit)\s+card|\bcard\s*(?:no\b|num|#)|\bcv[cv]2?\b", re.IGNORECASE)
 
 
 class ConfigError(ValueError):
@@ -140,6 +154,10 @@ class Answer:
     options_seen: list = field(default_factory=list)
     scope: str = "global"
     source: str = "user"
+    extra: dict = field(default_factory=dict, repr=False)   # keys of the YAML entry this tool does not know: kept
+
+
+_ANSWER_KEYS = tuple(f.name for f in fields(Answer) if f.name != "extra")   # in file order
 
 
 def load_answers(path: Path) -> list[Answer]:
@@ -150,7 +168,8 @@ def load_answers(path: Path) -> list[Answer]:
     for i, item in enumerate(raw):
         if not isinstance(item, dict) or "q" not in item or "answer" not in item:
             raise ConfigError(f"answers.yaml: entry {i + 1} needs 'q' and 'answer'")
-        a = Answer(**{k: v for k, v in item.items() if k in {f.name for f in fields(Answer)}})
+        a = Answer(**{k: v for k, v in item.items() if k in _ANSWER_KEYS},
+                   extra={k: v for k, v in item.items() if k not in _ANSWER_KEYS})
         if a.kind not in ANSWER_KINDS:
             raise ConfigError(f"answers.yaml: entry {i + 1} has bad kind '{a.kind}'")
         if a.source not in ANSWER_SOURCES:
@@ -161,26 +180,14 @@ def load_answers(path: Path) -> list[Answer]:
 
 
 def save_answers(path: Path, answers: list[Answer]) -> None:
-    rows = [{k: v for k, v in a.__dict__.items()} for a in answers]
-    Path(path).write_text(yaml.safe_dump(rows, sort_keys=False, allow_unicode=True), encoding="utf-8")
-
-
-ATS_NAMES = {"greenhouse", "lever", "ashby"}
-
-
-def load_companies(path: Path) -> list[dict]:
-    raw = _read_yaml(path) or []
-    if not isinstance(raw, list):
-        raise ConfigError("companies.yaml: top level must be a list")
-    for i, c in enumerate(raw):
-        if not isinstance(c, dict) or not c.get("slug") or c.get("ats") not in ATS_NAMES:
-            raise ConfigError(f"companies.yaml: entry {i + 1} needs name, ats ({', '.join(sorted(ATS_NAMES))}) "
-                              "and slug")
-        c.setdefault("name", c["slug"])
-    return raw
-
-
-def save_companies(path: Path, companies: list[dict]) -> None:
-    header = "# Watchlist of companies whose job boards are fetched directly.\n"
-    body = yaml.safe_dump(companies, sort_keys=False, allow_unicode=True, default_flow_style=None)
-    Path(path).write_text(header + body, encoding="utf-8")
+    """Writes the bank through a temp file in the same folder and a rename, so a crash never leaves it half
+    written. Unknown keys of an entry are written back; YAML comments and formatting are not kept."""
+    rows = [{**{k: getattr(a, k) for k in _ANSWER_KEYS}, **{k: v for k, v in a.extra.items() if k not in _ANSWER_KEYS}}
+            for a in answers]
+    path = Path(path)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(yaml.safe_dump(rows, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)

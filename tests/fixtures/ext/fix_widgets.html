@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Field fix widgets</title>
+<!-- One small widget per case of fixField. data-jc-id is set by hand, as the snapshot would. -->
+<body>
+<div id="ta"><label for="txt">Notes</label><input type="text" id="txt" data-jc-id="0:1" value="x"></div>
+<div id="cew"><span>Bio</span><div id="ce" contenteditable="true" data-jc-id="0:2"></div></div>
+<div id="gw"><span>Languages</span><div id="grp">
+  <label><input type="checkbox" id="g1" data-jc-id="0:3" data-jc-group="0:3"> Python</label>
+  <label><input type="checkbox" id="g2" data-jc-group="0:3" checked> I agree to the terms</label>
+</div></div>
+<div id="ccw"><span>Open to remote work</span><div id="cc" role="checkbox" aria-checked="false" tabindex="0" data-jc-id="0:4"></div></div>
+<div id="agw"><span>I agree to the terms</span><input type="checkbox" id="ag" data-jc-id="0:5"></div>
+<form id="plain"><label>Name</label><input id="pa" data-jc-id="0:6"><input id="pb" value="OTHER"><button type="submit">Send</button></form>
+<div id="bw"><span>Story</span><div id="big" contenteditable="true" data-jc-id="0:7"></div></div>
+<form id="gform"><p>Pronouns</p><label><input type="radio" name="g" id="r1" data-jc-id="0:8" data-jc-group="0:8">He</label>
+  <label><input type="radio" name="g" id="r2" data-jc-group="0:8">She</label>
+  <p>Email</p><input id="gemail" value="me@x.test"><button type="submit">Send</button></form>
+<div id="yn"><div id="ynq"><span>Authorized to work here?</span>
+  <button type="button" id="yes" aria-pressed="false">Yes</button><button type="button" id="no" aria-pressed="false">No</button>
+  <input id="ynin" data-jc-id="0:9" readonly value=""></div>
+  <button type="button" id="later">Save for later</button></div>
+<div id="cbw"><label for="cbi">City</label>
+  <input id="cbi" data-jc-id="0:10" autocomplete="off" role="combobox" aria-controls="cbl" aria-expanded="false" aria-autocomplete="list">
+  <ul id="cbl" role="listbox" hidden><li role="option">Toronto</li><li role="option">Tokyo</li></ul></div>
+<div id="cqw"><label for="cq">Do you agree to the privacy policy?</label><select id="cq" data-jc-id="0:11"><option>Pick</option><option>Yes</option></select></div>
+<div id="out">outside</div>
+<script>
+  document.getElementById("cc").addEventListener("click", (e) => {
+    e.currentTarget.setAttribute("aria-checked", String(e.currentTarget.getAttribute("aria-checked") !== "true"));
+  });
+  document.getElementById("later").addEventListener("click", () => { window.__laterClicks = (window.__laterClicks || 0) + 1; });
+  for (const b of document.querySelectorAll("#yn button[aria-pressed]")) b.addEventListener("click", () => {
+    document.getElementById("ynin").value = b.textContent;
+    for (const o of document.querySelectorAll("#yn button[aria-pressed]")) o.setAttribute("aria-pressed", String(o === b));
+  });
+  const cbi = document.getElementById("cbi"), cbl = document.getElementById("cbl");
+  const showList = (on) => { cbl.hidden = !on; cbi.setAttribute("aria-expanded", String(on)); };
+  cbi.addEventListener("input", () => {
+    for (const o of cbl.children) o.hidden = !o.textContent.toLowerCase().startsWith(cbi.value.toLowerCase());
+    showList(!!cbi.value);
+  });
+  for (const o of cbl.children) o.addEventListener("click", () => { cbi.value = o.textContent; showList(false); });
+  document.getElementById("big").textContent = "word ".repeat(5000);
+</script>
+</body></html>

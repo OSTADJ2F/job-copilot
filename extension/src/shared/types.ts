@@ -1,0 +1,206 @@
+export type FieldKind = "text"|"textarea"|"email"|"tel"|"number"|"date"|"select"|"radio"|"checkbox_group"|"checkbox"|"file"|"combobox"|"contenteditable";
+export interface Field { id: string; frame: number; kind: FieldKind; label: string; section?: string; help?: string;
+  required: boolean; value: string | string[] | boolean | null; maxlength?: number; options?: string[]; accept?: string; }
+export type Source = "profile"|"answers"|"resume"|"inferred"|"drafted";
+export interface PlanItem { id: string; action: "fill"|"ask_user"|"leave"; value?: string|string[]|boolean;
+  source?: Source; reason?: string; question?: string; }
+export interface FillResult { id: string; ok: boolean; got?: unknown; error?: string; }
+export interface FixAction { do: "click"|"type"|"key"|"wait_for"|"choose"; selector: string; text?: string; key?: string; timeout_ms?: number; }
+export interface FixRequest { field: Field; html: string; target: string | string[] | boolean; attempts: string[]; }
+export interface HelperRequest { id: number; type: string; [k: string]: unknown; }
+export interface HelperResponse { id: number; ok: boolean; result?: unknown; error?: string; code?: string; reset_at?: string; }
+
+export interface Digest {
+  title?: string; company?: string; one_liner?: string; location?: string; work_mode?: string; salary?: string;
+  seniority?: string; years_required?: string | number; stack?: string[]; must_have?: string[];
+  nice_to_have?: string[]; restrictions?: string[]; flags?: string[]; apply_type?: string;
+}
+export interface DigestResult { key: string; cached: boolean; found: boolean; digest: Digest | null; }
+export interface PageMessage { kind: "page"; url: string; text: string; jsonld: object[]; hint: string | null; }
+export interface TabError { code: string; message: string; reset_at?: string; }
+export interface TabState {
+  url: string;
+  status: "reading" | "ready" | "error";
+  result?: DigestResult;
+  error?: TabError;
+  saved?: boolean;
+  saving?: boolean;
+  /** Identifies the digest request in flight (url, text length, text hash). */
+  reqKey?: string;
+}
+
+// ---- application session
+
+/** What a frame did with one plan item: filled it (or it already showed the value: "same"), left it to the
+ *  user who edited it ("user"), could not fill it, outlined it as a question, or left it alone. */
+export interface ItemResult { id: string; state: "filled" | "same" | "user" | "failed" | "ask" | "left"; error?: string; }
+/** Content (any frame) to background: an application form's fields, and for linking the page title, its first
+ *  headings and its text without what form controls and labels say. `doc` names the frame's document: field
+ *  IDs restart in every document, so a plan only ever goes back to the document it was made for. */
+export interface FormMessage {
+  kind: "form"; doc: string; frame: number; url: string; fields: Field[]; has_password: boolean;
+  title: string; headings: string[]; text: string; jsonld: object[];
+  /** The frame shows Workday's "Autofill with Resume" step (sites.ts WORKDAY_AUTOFILL). */
+  autofill?: boolean;
+}
+/** What a frame held in one field when the user clicked submit. `source`: the plan source the extension filled it from. */
+export interface CapturedField { label: string; kind: FieldKind; source?: Source; user_edited: boolean; options?: string[]; }
+/** Content (any frame) to background: the user submitted; the frame's field values (never files' contents or consent).
+ *  `held`: no tagged field is left on the page (a review step), but this document held some: the steps before count. */
+export interface SubmitMessage {
+  kind: "submit"; doc: string; url: string; values: Record<string, unknown>; fields: Record<string, CapturedField>; held?: boolean;
+}
+/** Content (any frame) to background: the user clicked Next or Continue on a multi-step form; what this step held
+ *  (read only, as a submit's capture is). Never a submit. */
+export interface StepMessage { kind: "step"; doc: string; url: string; values: Record<string, unknown>; fields: Record<string, CapturedField>; }
+/** Content to background: the page changed a lot after a submit (most of its text, or a dialog): its visible text. */
+export interface PageChangedMessage { kind: "page_changed"; text: string; }
+/** Content to background: one part of a file to upload, for the tab's job (the reply is FileReply). */
+export interface FileRequest {
+  kind: "file"; job_id: number; which: "resume" | "cover"; part: number; format: "pdf" | "docx"; original: boolean;
+}
+/** One part of a file from the helper: `b64` is a slice of the whole file's base64, `parts` slices in all, cut
+ *  from the file version `version` ("<mtime_ns>-<size>"): parts of two versions never belong together. */
+export interface FilePart { name: string; mime: string; part: number; parts: number; version: string; b64: string; }
+export type FileReply = ({ ok: true } & FilePart) | { ok: false; error: string };
+/** Content to background: fields of document `doc` put back after the site's résumé parser wrote them again, after
+ *  the attach command had replied (a slow parser). */
+export interface RestoredMessage { kind: "restored"; doc: string; restored: AttachReply["restored"]; }
+/** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
+export type ContentMessage = PageMessage | FormMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
+  | ({ kind: "field_fix" } & FixRequest) | FileRequest | RestoredMessage | SubmitMessage | StepMessage | PageChangedMessage;
+/** Background to a frame: attach the job's résumé (the tailored one, or the master with `original`) to file field
+ *  `id` of document `doc`. `restore`: then put back the fields the site's parser overwrote; `snapshot`: reply with
+ *  the frame's fields as they are afterwards; `force`: even over a file the user chose (the panel asked). */
+export interface AttachCommand {
+  kind: "attach"; doc: string; id: string; job_id: number; original: boolean; restore: boolean; snapshot: boolean; force: boolean;
+  /** "cover": the job's cover letter PDF, into a cover letter field. Absent: the résumé. */
+  which?: "cover";
+}
+/** What attaching did: the file name the field shows, the fields set again after the parser (ok: they show our
+ *  value again), and with `snapshot`, the frame's fields. `removed`: the file went in and the site took it out of
+ *  the field again (the page was still settled and restored). */
+export interface AttachReply {
+  ok: boolean; name?: string; error?: string; removed?: boolean; restored: { id: string; ok: boolean; error?: string }[];
+  fields?: Field[];
+}
+/** Background to one frame: fill these items, planned for document `doc` (the reply is ItemResult[]), scroll a
+ *  field into view, attach the résumé (AttachReply), or outline a field of document `doc`. */
+export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[] } | { kind: "scroll_to"; id: string }
+  | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
+  | { kind: "page_text" } | { kind: "read_page" };
+/** A digested posting a form can be linked to. */
+export interface PostingRef { key: string; title?: string; company?: string; }
+/** The job a tab is applying for. */
+export interface AppJob { job_id: number; key: string; title?: string; company?: string; /** The job's status (the helper's), as last heard. */ status?: string; }
+/** A question the plan could not answer: the field's id and kind, and its options when it has them. */
+export interface AppQuestion { id: string; frame: number; kind: FieldKind; question: string; options?: string[]; }
+/** The user's answer to a question: the exact option text, or a list of them for a checkbox group. */
+export interface AnswerRequest { field_id: string; field_kind: FieldKind; question: string; answer: string | string[]; options: string[]; }
+/** What answering did: saved to the answers bank, and filled into the form right away (or why not). */
+export interface AnswerOutcome { saved: boolean; filled: boolean; error?: string; }
+/** The panel's application view of one tab. idle: linked, nothing running; ready: auto-fill is off. */
+export interface AppView {
+  status: "linking" | "reading" | "filling" | "done" | "unlinked" | "ready" | "idle" | "error";
+  job?: AppJob;
+  /** The number of fields being filled ("Filling N fields…"). */
+  total?: number;
+  counts?: { filled: number; amber: number; red: number };
+  amber: { id: string; frame: number; label: string; reason: string }[];
+  red: { id: string; frame: number; label: string; why: string }[];
+  questions: AppQuestion[];
+  /** A line of feedback on the last answer ("Saved — the form changed, so it wasn't filled"). */
+  notice?: string;
+  /** Field IDs whose answers are being saved: their controls stay disabled. */
+  answering?: string[];
+  error?: TabError;
+  autoFill: boolean;
+  /** The tab is linked but its page shows no form (a review step, the page after a submit): the view keeps the job's
+   *  header, résumé, cover letter and record (Mark applied), and nothing to fill. */
+  formless?: boolean;
+  /** The job's tailored résumé, once known (background/resume.ts). */
+  resume?: ResumeView;
+  /** The job's cover letter (background/cover.ts), whenever the tab is linked to a job. */
+  cover?: CoverView;
+  /** The tab's submit and the job's application record (background/record.ts). */
+  record?: RecordView;
+}
+
+/** `applied`: the job is applied (a confirmation page, or Mark applied). `checking`: a page after a submit is being
+ *  read; `marking`: Mark applied is in flight; `note`: why the job was left as it is; `error`: why neither worked. */
+export interface RecordView { applied: boolean; checking?: boolean; marking?: boolean; note?: string; error?: string; }
+
+/** The cover letter of a tab's job. `mode`: how Write cover letter delivers it ("file" when the form's cover letter
+ *  field takes a file, else "text"); `field`: the form has a cover letter field. `delivered`: what the field got;
+ *  `deliverError`: why it got nothing. */
+export interface CoverView {
+  state: "none" | "writing" | "ready" | "failed";
+  mode: "text" | "file";
+  field: boolean;
+  /** A request is in flight, delivery to the form included: Regenerate waits; a Save is queued by the background. */
+  busy?: boolean;
+  text?: string;
+  words?: number;
+  error?: string;
+  code?: string;
+  reset_at?: string;
+  delivered?: string;
+  deliverError?: string;
+}
+
+/** One edit of the tailored résumé (tailor.json). */
+export interface ResumeEdit { block_id: string; old: string; new: string; reason: string; reverted: boolean; }
+/** The tailored résumé of a tab's job, and what happened to the tab's résumé field. */
+export interface ResumeView {
+  state: "none" | "running" | "ready" | "failed" | "interrupted";
+  changes: number;
+  error?: string;
+  code?: string;
+  reset_at?: string;
+  /** The edits, once the panel asked to compare. */
+  edits?: ResumeEdit[];
+  /** The block of the revert in flight; the last revert's refusal. */
+  reverting?: string;
+  revertError?: { block_id: string; message: string };
+  /** The tab's résumé field: being attached, the file name it was given (`original`: the master résumé), or why not;
+   *  `removed`: the site took the file out of the field again. */
+  attaching?: boolean;
+  attached?: string;
+  original?: boolean;
+  attachError?: string;
+  removed?: boolean;
+  /** The résumé field still holds the file attached for another job (before a relink or Change). */
+  otherJob?: boolean;
+  /** Workday's "Autofill with Resume" step is showing. */
+  autofillStep?: boolean;
+}
+
+/** Background to panel, over the port named "panel": the active tab of the panel's window. */
+export interface PanelPush {
+  state: TabState | null; connected: boolean; tabId?: number; app?: AppView | null;
+  /** The active tab's host (none for a page without one), and its per-site settings. */
+  host?: string; site?: SiteSettings;
+  /** Automatic reading is paused until this time (ms since the epoch): Claude's usage limit was reached. */
+  pausedUntil?: number;
+}
+
+/** A job of the My jobs view (the helper's `jobs_list`). `key` is the job's dedupe key. */
+export interface JobRow { id: number; key: string; company: string; title: string; status: string; applied_at: string | null; url: string | null; }
+/** What the user turned on for one site (both on by default). */
+export interface SiteSettings { auto_digest: boolean; auto_fill: boolean; }
+/** Background to panel: the answer to a panel command that carried a `rid`. */
+export interface PanelReply { kind: "reply"; rid: number; ok: boolean; result?: unknown; error?: string; }
+/** Panel to background. */
+export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save"; key: string }
+  | { kind: "scroll_to"; tabId: number; frame: number; id: string } | { kind: "fill"; tabId: number }
+  | ({ kind: "answer"; tabId?: number } & AnswerRequest)
+  | { kind: "resume_compare" | "resume_retry" | "resume_original"; tabId: number }
+  | { kind: "resume_revert"; tabId: number; block_id: string }
+  | { kind: "mark_applied"; tabId: number; job_id: number }
+  | { kind: "cover_write" | "cover_regenerate"; tabId: number } | { kind: "cover_save"; tabId: number; text: string }
+  | { kind: "jobs_load"; rid: number }
+  | { kind: "job_update"; rid: number; job_id: number; status?: string; note?: string }
+  | { kind: "job_mark_applied"; rid: number; job_id: number; key: string }
+  | { kind: "settings_set"; host: string; auto_digest?: boolean; auto_fill?: boolean }
+  | { kind: "change_job"; tabId: number; key: string }
+  | { kind: "read_posting"; tabId: number };

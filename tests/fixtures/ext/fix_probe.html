@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Field fix probes</title>
+<!-- Hostile surroundings for runActions: the field's container is #box. Everything in it that a plan must
+     not reach indirectly (a label for a consent box, a link reading Submit, a div reading Continue, a role=checkbox
+     named by aria-labelledby), and outside it a button, an input, a submit button and a listbox of another widget.
+     window.__clicks counts clicks by element id; window.__submitted counts form submits. -->
+<body>
+<form id="f" onsubmit="window.__submitted++; return false">
+  <div id="box">
+    <input id="inside">
+    <input type="checkbox" id="agree"><label id="lagree" for="agree">I agree to the terms</label>
+    <label id="wrap"><input type="checkbox" id="c2"><span id="s2">I consent to processing</span></label>
+    <a id="sub" href="javascript:void(0)">Submit application</a>
+    <a id="nxt" href="#">Next</a>
+    <a id="plain" href="#">More info</a>
+    <div role="checkbox" id="rc" aria-checked="false" aria-labelledby="rcl" tabindex="0"></div><span id="rcl">I agree to the privacy policy</span>
+    <label id="lsub" for="sbtn">go</label>
+    <div id="nextdiv" class="btn">Continue</div>
+    <div id="cancel" class="btn">Cancel</div>
+    <input type="checkbox" id="fine"><label for="fine" id="lfine">Open to remote work</label>
+  </div>
+  <input id="out">
+  <button id="del" type="button">Delete my resume</button>
+  <button id="sbtn" type="submit">Send</button>
+  <ul id="foreign" role="listbox"><li id="fo" role="option">Foreign</li></ul>
+</form>
+<script>
+  window.__submitted = 0; window.__clicks = {};
+  for (const el of document.querySelectorAll("[id]"))
+    el.addEventListener("click", () => { window.__clicks[el.id] = (window.__clicks[el.id] || 0) + 1; });
+</script>
+</body></html>

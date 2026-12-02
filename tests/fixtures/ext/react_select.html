@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Job Application for Backend Engineer at Acme</title>
+<!-- Synthetic React-Select (v5) async location search, as on Greenhouse's job boards: an
+     input[role=combobox] whose menu (div[role=listbox] with div[role=option]) lists matches only
+     after typing. A value is accepted only by clicking an option: it then shows in
+     .select__single-value and the hidden input. Leaving the input without picking drops the typed
+     text, like react-select does on blur. Escape closes the menu. window.__menuOpens counts menu
+     renders (each open, and each keystroke while typing). -->
+<style>
+  body { font-family: sans-serif; }
+  .input-wrapper, .field-wrapper { margin: 16px 0; max-width: 480px; }
+  .a11yText { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); padding: 0; border: 0; white-space: nowrap; z-index: 9999; }
+  .select-shell { position: relative; }
+  .select__control { display: flex; align-items: center; min-height: 38px; border: 1px solid #ccc; border-radius: 4px; }
+  .select__value-container { display: grid; flex: 1; padding: 2px 8px; }
+  .select__placeholder, .select__single-value, .select__input-container { grid-area: 1 / 1 / 2 / 3; }
+  .select__placeholder { color: #808080; }
+  .select__input { width: 100%; border: 0; outline: 0; padding: 0; font: inherit; background: transparent; }
+  .select__indicators { display: flex; padding: 0 8px; }
+  .select__menu { position: absolute; top: 100%; left: 0; right: 0; z-index: 1; background: #fff; border: 1px solid #ccc; border-radius: 4px; }
+  .select__option, .select__menu-notice { padding: 8px 12px; }
+</style></head>
+<body>
+<div class="application--form">
+  <h2 class="section-header">Apply for this job</h2>
+  <form id="application-form" novalidate>
+    <div class="input-wrapper">
+      <label id="first_name-label" for="first_name" class="label">First Name<span aria-hidden="true" class="required">*</span></label>
+      <input id="first_name" class="input" aria-required="true" type="text" maxlength="255" value="">
+    </div>
+    <div class="field-wrapper">
+      <div class="select">
+        <label id="candidate-location-label" for="candidate-location" class="label select__label">Location (City)<span aria-hidden="true" class="required">*</span></label>
+        <div class="select-shell">
+          <span id="react-select-candidate-location-live-region" class="a11yText"></span>
+          <span aria-live="polite" aria-atomic="false" aria-relevant="additions text" role="log" class="a11yText"></span>
+          <div class="select__control">
+            <div class="select__value-container">
+              <div class="select__placeholder" id="react-select-candidate-location-placeholder">Start typing...</div>
+              <div class="select__input-container" data-value="">
+                <input class="select__input" autocapitalize="none" autocomplete="off" autocorrect="off" id="candidate-location"
+                       spellcheck="false" tabindex="0" type="text" aria-autocomplete="list" aria-expanded="false" aria-haspopup="true"
+                       aria-labelledby="candidate-location-label" aria-required="true" role="combobox"
+                       aria-describedby="react-select-candidate-location-placeholder" value="">
+              </div>
+            </div>
+            <div class="select__indicators">
+              <span class="select__indicator-separator"></span>
+              <div class="select__indicator select__dropdown-indicator" aria-hidden="true">
+                <svg height="20" width="20" viewBox="0 0 20 20" aria-hidden="true" focusable="false"><path d="M4.5 7.5l5.5 5.5 5.5-5.5z"></path></svg>
+              </div>
+            </div>
+          </div>
+          <input name="candidate-location" type="hidden" value="">
+        </div>
+      </div>
+    </div>
+    <button type="submit" class="btn btn--pill">Submit application</button>
+  </form>
+</div>
+<script>
+  (function () {
+    const CITIES = ["Toronto, ON, Canada", "Toronto, OH, United States", "Torrance, CA, United States",
+                    "Vancouver, BC, Canada", "Montreal, QC, Canada"];
+    const input = document.getElementById("candidate-location");
+    const shell = input.closest(".select-shell");
+    const control = shell.querySelector(".select__control");
+    const valueBox = shell.querySelector(".select__value-container");
+    const placeholder = shell.querySelector(".select__placeholder");
+    const hidden = shell.querySelector("input[type=hidden]");
+    let selected = null;
+    let menu = null;
+
+    function render() {
+      shell.querySelector(".select__single-value")?.remove();
+      if (selected && !input.value) {
+        const v = document.createElement("div");
+        v.className = "select__single-value";
+        v.textContent = selected;
+        valueBox.prepend(v);
+      }
+      placeholder.style.display = selected || input.value ? "none" : "";
+    }
+    function closeMenu() {
+      menu?.remove();
+      menu = null;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-controls");
+    }
+    function openMenu() {
+      closeMenu();
+      window.__menuOpens = (window.__menuOpens || 0) + 1;
+      const q = input.value.trim().toLowerCase();
+      const matches = q ? CITIES.filter((c) => c.toLowerCase().startsWith(q)) : [];
+      menu = document.createElement("div");
+      menu.className = "select__menu";
+      const list = document.createElement("div");
+      list.className = "select__menu-list";
+      list.id = "react-select-candidate-location-listbox";
+      list.setAttribute("role", "listbox");
+      if (!matches.length) {
+        const notice = document.createElement("div");
+        notice.className = "select__menu-notice select__menu-notice--no-options";
+        notice.textContent = q ? "No options" : "Type to search";
+        list.append(notice);
+      }
+      matches.forEach((c, i) => {
+        const o = document.createElement("div");
+        o.className = "select__option";
+        o.id = `react-select-candidate-location-option-${i}`;
+        o.setAttribute("role", "option");
+        o.setAttribute("aria-selected", String(c === selected));
+        o.tabIndex = -1;
+        o.textContent = c;
+        o.addEventListener("mousedown", (e) => e.preventDefault());   // keeps focus in the input
+        o.addEventListener("click", () => choose(c));
+        list.append(o);
+      });
+      menu.append(list);
+      shell.append(menu);
+      input.setAttribute("aria-expanded", "true");
+      input.setAttribute("aria-controls", list.id);
+    }
+    function choose(c) {
+      selected = c;
+      hidden.value = c;
+      input.value = "";
+      closeMenu();
+      render();
+    }
+    input.addEventListener("input", () => { openMenu(); render(); });
+    control.addEventListener("mousedown", (e) => {
+      if (e.target !== input) e.preventDefault();
+      input.focus();
+      if (menu) closeMenu(); else openMenu();
+    });
+    input.addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+    input.addEventListener("blur", () => { closeMenu(); input.value = ""; render(); });
+  })();
+</script>
+</body></html>
