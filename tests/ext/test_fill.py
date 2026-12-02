@@ -84,17 +84,138 @@ def test_workday_dropdown_choice(page_for):
     country = by["Country"]
     assert fill(p, country, "Canada") == {"id": country["id"], "ok": True, "got": "Canada"}
     assert p.inner_text("#input-4") == "Canada" and p.locator("[role=listbox]").count() == 0
-    # the first option starting with the value
-    assert fill(p, country, "United States") == {"id": country["id"], "ok": True, "got": "United States of America"}
+    # the first option starting with the value is picked, but it is not the value: never ok
+    assert fill(p, country, "United States") == {"id": country["id"], "ok": False, "got": "United States of America",
+                                                 "error": "inexact pick: United States of America"}
     # nothing matches: Escape closes the list, the choice is unchanged, focus is handed back
     miss = fill(p, country, "Narnia")
-    assert miss["ok"] is False and miss["got"] == "United States of America"
+    assert miss["ok"] is False and miss["got"] == "United States of America" and miss["error"] == "no matching option"
     p.evaluate(AFTER_FRAMES)
     assert p.locator("[role=listbox]").count() == 0 and p.evaluate("document.activeElement === document.body")
     # the split date: three plain inputs
     for part, v in (("Month", "01"), ("Day", "15"), ("Year", "2027")):
         assert fill(p, by[f"Expected Start Date ({part})"], v)["ok"]
     assert [p.input_value(f"#input-8-dateSection{s}-input") for s in ("Month", "Day", "Year")] == ["01", "15", "2027"]
+
+
+# an editable combobox that lists every option while typing (no filtering), like a short typeahead; the
+# chosen option shows in the input and its hidden id field
+RELOCATE = """() => { document.body.insertAdjacentHTML('beforeend', `
+  <label for="reloc">Open to relocation?</label>
+  <input id="reloc" role="combobox" aria-autocomplete="list" aria-controls="reloc-lb" aria-expanded="false">
+  <input type="hidden" id="reloc-id">
+  <ul id="reloc-lb" role="listbox" hidden><li role="option">Yes</li><li role="option">Yes, within Canada</li>
+    <li role="option">No</li></ul>`);
+  const box = document.getElementById('reloc'), lb = document.getElementById('reloc-lb');
+  const show = (on) => { lb.hidden = !on; box.setAttribute('aria-expanded', String(on)); };
+  box.addEventListener('input', () => show(true));
+  box.addEventListener('keydown', (e) => { if (e.key === 'Escape') show(false); });
+  for (const o of lb.children) o.addEventListener('click', () => {
+    box.value = o.textContent; document.getElementById('reloc-id').value = o.textContent; show(false); }); }"""
+
+# a button combobox showing a stale answer, whose "No" option is ignored by the widget
+STALE = """() => { document.body.insertAdjacentHTML('beforeend', `
+  <span id="sp-l">Sponsorship needed?</span>
+  <button type="button" id="sp" aria-haspopup="listbox" aria-labelledby="sp-l" aria-expanded="false"
+          aria-controls="sp-lb">Not applicable</button>
+  <ul id="sp-lb" role="listbox" hidden><li role="option">Not applicable</li><li role="option">No</li>
+    <li role="option">Yes</li></ul>`);
+  const b = document.getElementById('sp'), lb = document.getElementById('sp-lb');
+  const show = (on) => { lb.hidden = !on; b.setAttribute('aria-expanded', String(on)); };
+  b.addEventListener('click', () => show(lb.hidden));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') show(false); });
+  for (const o of lb.children) o.addEventListener('click', () => {
+    if (o.textContent !== 'No') b.textContent = o.textContent; show(false); }); }"""
+
+
+def test_combobox_readback_is_exact(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate(RELOCATE)
+    p.evaluate(STALE)
+    by = fields(p)
+    reloc, spons = by["Open to relocation?"], by["Sponsorship needed?"]
+    # a stale value that merely starts like the target is not the target
+    assert fill(p, spons, "No") == {"id": spons["id"], "ok": False, "got": "Not applicable",
+                                    "error": "value did not stick"}
+    # options were shown and none was picked: never ok, and the typed query doesn't stay in the box
+    assert fill(p, reloc, "Narnia") == {"id": reloc["id"], "ok": False, "got": "", "error": "no matching option"}
+    assert p.input_value("#reloc") == "" and p.input_value("#reloc-id") == ""
+    assert p.evaluate("document.getElementById('reloc-lb').hidden")
+    assert fill(p, reloc, "Yes, within Canada") == {"id": reloc["id"], "ok": True, "got": "Yes, within Canada"}
+    assert fill(p, reloc, "yes,  WITHIN canada") == {"id": reloc["id"], "ok": True, "got": "Yes, within Canada"}
+    # a free-text typeahead that never shows a popup: the typed text is the value
+    p.evaluate("document.body.insertAdjacentHTML('beforeend', "
+               "'<label for=city>City</label><input id=city role=combobox aria-autocomplete=list>')")
+    city = fields(p)["City"]
+    assert fill(p, city, "Toronto") == {"id": city["id"], "ok": True, "got": "Toronto"}
+
+
+def test_ambiguous_comma_part_picks_nothing(page_for):
+    # "Yes, I will relocate" is not a location: two options start with "Yes", so nothing is clicked
+    p = page_for("plain_article.html")
+    p.evaluate(RELOCATE)
+    reloc = fields(p)["Open to relocation?"]
+    assert fill(p, reloc, "Yes, I will relocate") == {"id": reloc["id"], "ok": False, "got": "",
+                                                       "error": "ambiguous option"}
+    assert p.input_value("#reloc") == "" and p.input_value("#reloc-id") == ""
+    assert p.evaluate("document.getElementById('reloc-lb').hidden")
+    # exactly one option starts with the first comma part: picked, but reported as inexact
+    assert fill(p, reloc, "No, not now") == {"id": reloc["id"], "ok": False, "got": "No", "error": "inexact pick: No"}
+
+
+def test_empty_value_touches_nothing(page_for):
+    p = page_for("workday_step.html", WORKDAY)
+    by = fields(p)
+    country = by["Country"]
+    assert fill(p, country, "Mexico")["ok"]
+    opens = p.evaluate("window.__listboxOpens")
+    assert fill(p, country, "") == {"id": country["id"], "ok": False, "error": "no value"}
+    assert fill(p, country, []) == {"id": country["id"], "ok": False, "error": "no value"}
+    assert p.inner_text("#input-4") == "Mexico" and p.evaluate("window.__listboxOpens") == opens
+    p.fill("#input-5", "Ada")
+    assert fill(p, by["Given Name(s)"], "  ")["error"] == "no value" and p.input_value("#input-5") == "Ada"
+    assert fill(p, by["Have you previously been employed by Acme?"], [])["error"] == "no value"
+
+
+def test_checkbox_group_validated_first_and_consent_left_alone(page_for):
+    p = page_for("consent.html")
+    p.evaluate("""() => document.getElementById('application').insertAdjacentHTML('beforeend', `
+      <fieldset><legend>Contact preferences</legend>
+        <label><input type="checkbox" name="c1" checked> Email me job alerts</label>
+        <label><input type="checkbox" name="c2"> Text me interview reminders</label>
+        <label><input type="checkbox" name="c3" checked> I agree to the privacy policy</label></fieldset>`)""")
+    group = fields(p)["Contact preferences"]
+    state = "() => [1, 2, 3].map(i => document.querySelector(`input[name=c${i}]`).checked)"
+    # an unknown option: nothing changes
+    r = fill(p, group, ["Text me interview reminders", "Carrier pigeon"])
+    assert r["ok"] is False and r["error"] == "option not found: Carrier pigeon"
+    assert p.evaluate(state) == [True, False, True]
+    # exactly the requested set, except the consent box the user ticked, which stays ticked
+    assert fill(p, group, ["Text me interview reminders"]) == {
+        "id": group["id"], "ok": True, "got": ["Text me interview reminders", "I agree to the privacy policy"]}
+    assert p.evaluate(state) == [False, True, True]
+
+
+def test_consent_option_refused_in_every_kind(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate("""() => document.body.insertAdjacentHTML('beforeend', `
+      <fieldset><legend>Data processing</legend>
+        <label><input type="radio" name="dp" value="a"> I agree to the privacy policy</label>
+        <label><input type="radio" name="dp" value="b"> Ask me later</label></fieldset>
+      <label for="t">Terms</label><select id="t"><option>Choose</option><option>I accept the terms</option>
+        <option>Not now</option></select>`)""")
+    p.evaluate(RELOCATE)
+    by = fields(p)
+    assert fill(p, by["Data processing"], "I agree to the privacy policy") == {
+        "id": by["Data processing"]["id"], "ok": False, "error": "refused"}
+    assert not p.is_checked("input[value=a]")
+    assert fill(p, by["Terms"], "I accept the terms")["error"] == "refused" and p.input_value("#t") == "Choose"
+    assert fill(p, by["Open to relocation?"], "I consent to relocation")["error"] == "refused"
+    # the only option starting with the value is a consent one: not clicked
+    p.evaluate("document.getElementById('reloc-lb').insertAdjacentHTML('beforeend', "
+               "'<li role=option>Maybe, I acknowledge the risks</li>')")
+    assert fill(p, by["Open to relocation?"], "Maybe")["error"] == "refused"
+    assert p.input_value("#reloc") == "" and p.evaluate("document.getElementById('reloc-lb').hidden")
 
 
 def test_consent_checkbox_refused(page_for):
@@ -181,13 +302,44 @@ def test_user_edit_tracked(page_for):
     # the script's own fills are not user edits, though Chrome marks a radio's change event trusted
     assert fill(p, by["Have you previously been employed by Acme?"], "No")["ok"]
     assert fill(p, by["Family Name"], "Lovelace")["ok"]
+    assert fill(p, by["Country"], "Canada")["ok"]
     assert not edited("Have you previously been employed by Acme?") and not edited("Family Name")
-    # an option picked in a popup counts for the combobox that owns it
-    p.focus("#input-4")
-    p.keyboard.press("ArrowDown")
+    assert not edited("Country")
+    # an option clicked in a popup counts for the combobox that owns it (the popup opened by a script)
+    p.evaluate("document.getElementById('input-4').click()")
     assert not edited("Country")
     p.locator("[role=option]", has_text="Mexico").click()
     assert edited("Country")
+
+
+def test_keyboard_pick_tracked(page_for):
+    # type-ahead, arrows and Enter fire only keydown events
+    p = page_for("workday_step.html", WORKDAY)
+    country = fields(p)["Country"]
+    p.evaluate("__jc.fill.trackUserEdits()")
+    p.focus("#input-4")
+    p.keyboard.press("Shift")
+    p.keyboard.press("Tab")                                         # moving through the form is not an edit
+    assert not p.evaluate("(id) => __jc.fill.userEdited(id)", country["id"])
+    p.focus("#input-4")
+    for key in ("ArrowDown", "ArrowDown", "ArrowDown", "Enter"):    # open, Canada, Mexico, pick
+        p.keyboard.press(key)
+    assert p.inner_text("#input-4") == "Mexico"
+    assert p.evaluate("(id) => __jc.fill.userEdited(id)", country["id"])
+
+
+def test_user_edit_during_a_fill_tracked(page_for):
+    p = page_for("react_select.html")
+    loc = fields(p)["Location (City)"]
+    p.evaluate("__jc.fill.trackUserEdits()")
+    edited = "(id) => __jc.fill.userEdited(id)"
+    assert fill(p, loc, "Toronto, ON, Canada")["ok"] and not p.evaluate(edited, loc["id"])   # our own typing and click
+    # the user types into the field while the script is still typing into it
+    p.evaluate("([f, v]) => { window.__pending = __jc.fill.fillField(f, v); }", [loc, "Vancouver, BC, Canada"])
+    p.wait_for_function("document.activeElement && document.activeElement.id === 'candidate-location'")
+    p.keyboard.type("Z")
+    p.evaluate("window.__pending")
+    assert p.evaluate(edited, loc["id"])
 
 
 def test_outline_field_and_chosen_option(page_for):

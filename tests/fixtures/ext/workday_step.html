@@ -6,7 +6,9 @@
      while the button has focus); the date is split into MM / DD / YYYY inputs inside a named
      role=group; radios are zero-size native inputs behind their labels; "Previous Employee ID" is a
      follow-up question hidden until Yes is picked. Escape closes the popup in a microtask (a React
-     commit) and refocuses the button two animation frames later. window.__listboxOpens counts opens. -->
+     commit) and refocuses the button two animation frames later. While the list is open, ArrowDown /
+     ArrowUp move the highlight (aria-activedescendant) and Enter picks it, with keydown events only.
+     window.__listboxOpens counts opens. -->
 <style>
   body { font-family: sans-serif; }
   [data-automation-id^="formField-"] { margin: 16px 0; }
@@ -94,9 +96,11 @@
     const btn = document.getElementById("input-4");
     const popups = document.querySelector("[data-automation-id=popups]");
     const listbox = () => document.getElementById("listbox-4");
+    let active = -1;   // the highlighted option while the list is open
 
     function open() {
       if (listbox()) return;
+      active = -1;
       window.__listboxOpens = (window.__listboxOpens || 0) + 1;
       const pop = document.createElement("div");
       pop.dataset.automationId = "selectWidget-popup";
@@ -104,8 +108,9 @@
       ul.id = "listbox-4";
       ul.setAttribute("role", "listbox");
       ul.setAttribute("aria-labelledby", "label-4");
-      for (const c of COUNTRIES) {
+      for (const [i, c] of COUNTRIES.entries()) {
         const li = document.createElement("li");
+        li.id = `option-4-${i}`;
         li.setAttribute("role", "option");
         li.setAttribute("aria-selected", String(btn.textContent === c));
         li.dataset.automationId = "promptOption";
@@ -123,6 +128,7 @@
       listbox()?.parentElement.remove();
       btn.setAttribute("aria-expanded", "false");
       btn.removeAttribute("aria-controls");
+      btn.removeAttribute("aria-activedescendant");
     }
     function choose(c) {
       btn.textContent = c;
@@ -139,6 +145,17 @@
     }
     btn.addEventListener("click", () => (listbox() ? close() : open()));
     btn.addEventListener("keydown", (e) => {
+      if (listbox() && (e.key === "ArrowDown" || e.key === "ArrowUp")) {   // move the highlight
+        e.preventDefault();
+        active = Math.max(0, Math.min(COUNTRIES.length - 1, active + (e.key === "ArrowDown" ? 1 : -1)));
+        btn.setAttribute("aria-activedescendant", `option-4-${active}`);
+        return;
+      }
+      if (listbox() && e.key === "Enter" && active >= 0) {   // pick the highlighted option
+        e.preventDefault();
+        choose(COUNTRIES[active]);
+        return;
+      }
       if (e.key.length === 1 || e.key === "ArrowDown" || e.key === "Enter") open();   // type-ahead opens the list
     });
     document.addEventListener("keydown", (e) => { if (e.key === "Escape" && listbox()) dismiss(); });

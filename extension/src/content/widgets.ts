@@ -10,6 +10,8 @@ import { deepActive, deepAll, dismiss, listboxOf, press, restoreFocus, settleClo
 
 export type TextControl = HTMLInputElement | HTMLTextAreaElement;
 
+/** An option or box the extension never chooses: consent is the user's alone. */
+export const CONSENT = /agree|consent|terms|privacy|acknowledge|certify/i;
 const NAV = /submit|next|continue|apply|send/i;
 const BUTTONISH = "button, input[type=submit], input[type=button], input[type=image], input[type=reset], [role=button]";
 const VALUE_TEXT = "[role=option], [role=combobox], [aria-haspopup=listbox]";   // their text is a value, not an action
@@ -18,6 +20,15 @@ const PICK_WAIT_MS = 2000;
 
 export const fold = (s: string | null | undefined): string => norm(s).toLowerCase();
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+let depth = 0;
+/** Runs one of our own clicks. Chrome marks the input/change events a scripted click causes trusted, and
+ *  they fire synchronously inside it, so `inOurClick()` tells them apart from the user's. */
+function ours(click: () => void): void {
+  depth++;
+  try { click(); } finally { depth--; }
+}
+export const inOurClick = (): boolean => depth > 0;
 
 /** The element carrying data-jc-id="<id>" in this document, open shadow roots included. */
 export function fieldElement(id: string, doc: Document = document): HTMLElement | null {
@@ -81,16 +92,15 @@ export function setEditable(el: HTMLElement, v: string): void {
 
 // ---- select
 
-/** Selects the options whose text matches each wanted value. False, with nothing changed, when one has no match. */
-export function setSelect(el: HTMLSelectElement, wanted: string[]): boolean {
-  const opts = [...el.options].filter((o) => !o.disabled);
-  const picks = wanted.map((w) => matchText(opts.map((o) => o.text), w));
-  if (!picks.length || picks.includes(-1)) return false;
-  if (el.multiple) opts.forEach((o, i) => { o.selected = picks.includes(i); });
-  else opts[picks[0]].selected = true;
+/** The options a select can be set to. */
+export const choices = (el: HTMLSelectElement): HTMLOptionElement[] => [...el.options].filter((o) => !o.disabled);
+
+/** Selects exactly `chosen` (a single select: its first), then input and change. */
+export function setSelect(el: HTMLSelectElement, chosen: HTMLOptionElement[]): void {
+  if (el.multiple) for (const o of choices(el)) o.selected = chosen.includes(o);
+  else chosen[0].selected = true;
   el.dispatchEvent(new Event("input", { bubbles: true, composed: true }));
   fireChange(el);
-  return true;
 }
 
 export const readSelect = (el: HTMLSelectElement): string[] => [...el.selectedOptions].map((o) => norm(o.text));
@@ -100,19 +110,25 @@ export const readSelect = (el: HTMLSelectElement): string[] => [...el.selectedOp
 /** Puts a radio or checkbox in the `on` state as a user's click would: on the input itself (no focus, no
  *  scroll), then on its label if a page handler undid that. True when it ends in that state. */
 export function setChecked(m: HTMLInputElement, on: boolean): boolean {
+  if (forbidden(m)) return m.checked === on;   // a label click would reach the input, and so its button, too
   for (const target of [m, ...labelsOf(m)]) {
     if (m.checked === on) break;
-    if (!forbidden(target)) target.click();
+    if (!forbidden(target)) ours(() => target.click());
   }
   return m.checked === on;
 }
 
 // ---- combobox
 
+function clearText(el: TextControl): void {
+  setNative(el, "");
+  fireInput(el, null, "deleteContentBackward");
+}
+
 async function typeInto(el: TextControl, text: string): Promise<void> {
   const key = (type: string, k: string): boolean =>
     el.dispatchEvent(new KeyboardEvent(type, { key: k, bubbles: true, cancelable: true, composed: true }));
-  if (el.value) { setNative(el, ""); fireInput(el, null, "deleteContentBackward"); }
+  if (el.value) clearText(el);
   let sofar = "";
   for (const ch of text) {
     key("keydown", ch);
@@ -123,42 +139,59 @@ async function typeInto(el: TextControl, text: string): Promise<void> {
   }
 }
 
-/** The option to click: text equal to the value, else the first starting with the value, else the first
- *  starting with the value's first comma part ("Toronto" of "Toronto, Ontario"). */
-function pickOption(opts: HTMLElement[], value: string): HTMLElement | null {
+/** The option to click: text equal to the value, else the first starting with the value, else the one
+ *  option starting with the value's first comma part ("Toronto" of "Toronto, Ontario"). Two or more such
+ *  options are "ambiguous" ("Yes" of "Yes, I will relocate"), and nothing is picked. */
+function pickOption(opts: HTMLElement[], value: string): HTMLElement | "ambiguous" | null {
   const texts = opts.map((o) => fold(o.innerText));
   const v = fold(value), head = fold(value.split(",")[0]);
-  const i = [texts.indexOf(v), texts.findIndex((t) => t.startsWith(v)), head ? texts.findIndex((t) => t.startsWith(head)) : -1]
-    .find((n) => n >= 0);
-  return i === undefined ? null : opts[i];
+  if (!v) return null;
+  const i = [texts.indexOf(v), texts.findIndex((t) => t.startsWith(v))].find((n) => n >= 0);
+  if (i !== undefined) return opts[i];
+  const heads = head && head !== v ? opts.filter((_, j) => texts[j].startsWith(head)) : [];
+  return heads.length > 1 ? "ambiguous" : heads[0] ?? null;
 }
 
-export interface ComboPick { picked: string | null; refused: boolean }
+/** picked: an option was clicked (its text in `picked`). refused: the match is a consent option or sits in
+ *  a submit/next button. ambiguous: see pickOption. unpicked: options were shown, none matched. no popup:
+ *  nothing was shown, so the typed text is all there is (a free-text field). */
+export type ComboOutcome = "picked" | "refused" | "ambiguous" | "unpicked" | "no popup";
 
 /**
  * Opens the combobox: an editable input gets the value typed, 40 ms per key; a button, a div or a
  * read-only input is clicked open (as the snapshot probe does). Then waits up to 2 s for a visible
- * matching [role=option] and clicks it, or presses Escape if a popup is open. An option inside a
- * submit/next button is never clicked (`refused`). Focus goes back where it was, without scrolling.
+ * matching [role=option] and clicks it. When none is clicked though a popup showed, the typed query is
+ * cleared and Escape closes the popup. Focus goes back where it was, without scrolling.
  */
-export async function setCombo(el: HTMLElement, value: string): Promise<ComboPick> {
+export async function setCombo(el: HTMLElement, value: string): Promise<{ outcome: ComboOutcome; picked: string }> {
   const doc = el.ownerDocument;
   const before = deepActive(doc);
   const old = new Set(deepAll(doc, "[role=option]"));
+  let shownAny = false;
   const options = (): HTMLElement[] => {   // its own listbox, else options that appeared since we started
     const lb = listboxOf(el);
-    return lb ? visibleOptions(lb) : deepAll(doc, "[role=option]").filter((o) => !old.has(o) && shown(o));
+    const o = lb ? visibleOptions(lb) : deepAll(doc, "[role=option]").filter((x) => !old.has(x) && shown(x));
+    shownAny ||= o.length > 0;
+    return o;
   };
-  if ((el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && !el.readOnly) {
+  const typing = (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && !el.readOnly;
+  if (typing) {
     el.focus({ preventScroll: true });
     await typeInto(el, value);
-  } else if (el.getAttribute("aria-expanded") !== "true") press(el);
-  const opt = await waitFor(el, () => pickOption(options(), value), PICK_WAIT_MS);
-  const refused = !!opt && forbidden(opt);
-  if (opt && !refused) {
-    press(opt, false);
+  } else if (el.getAttribute("aria-expanded") !== "true") ours(() => press(el));
+  const pick = await waitFor(el, () => { const p = pickOption(options(), value); return p === "ambiguous" ? null : p; },
+    PICK_WAIT_MS) ?? pickOption(options(), value);   // still ambiguous after the wait
+  const expanded = (): boolean => el.getAttribute("aria-expanded") === "true";
+  if (pick && pick !== "ambiguous" && !forbidden(pick) && !CONSENT.test(pick.innerText)) {
+    const picked = norm(pick.innerText);
+    ours(() => press(pick, false));
     await settleClosed(el);
-  } else if (options().length || el.getAttribute("aria-expanded") === "true") await dismiss(el);
+    restoreFocus(el, before);
+    return { outcome: "picked", picked };
+  }
+  const popup = shownAny || expanded();
+  if (popup && typing) clearText(el as TextControl);   // an unpicked query never stays in the box
+  if (options().length || expanded()) await dismiss(el);
   restoreFocus(el, before);
-  return { picked: opt && !refused ? norm(opt.innerText) : null, refused };
+  return { outcome: pick === "ambiguous" ? "ambiguous" : pick ? "refused" : popup ? "unpicked" : "no popup", picked: "" };
 }
