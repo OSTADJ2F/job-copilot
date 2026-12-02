@@ -3,10 +3,12 @@ validated against the task's schema, and usage limits reported with their reset 
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import re
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Protocol
@@ -66,6 +68,25 @@ class ClaudeTaskError(HelperError):
 
 class Runner(Protocol):
     async def run(self, task: str, prompt: str, schema: dict) -> dict: ...
+
+
+_BACKGROUND: ContextVar[bool] = ContextVar("jobflow_claude_background", default=False)
+
+
+@contextlib.contextmanager
+def background():
+    """Claude calls made inside this block (in this asyncio task, and in tasks it starts) are background work, such
+    as tailoring a résumé after a Save: SdkRunner runs them through a lane of one call at a time before they take a
+    shared slot, so they never hold every slot ahead of a digest or a fill plan."""
+    token = _BACKGROUND.set(True)
+    try:
+        yield
+    finally:
+        _BACKGROUND.reset(token)
+
+
+def is_background() -> bool:
+    return _BACKGROUND.get()
 
 
 def data_block(name: str, text: str) -> str:
@@ -142,12 +163,14 @@ class SdkRunner:
 
     Each run takes an idle client (or connects one if none is ready), sends one query, and drops
     the client; a replacement connects in the background. At most `max_concurrent` runs at once,
-    and each attempt gets `timeout_s` seconds.
+    and each attempt gets `timeout_s` seconds. Background runs (see `background`) first wait for
+    the background lane, `background_lane` runs at a time, so the other slots stay free for
+    interactive tasks.
     """
 
     def __init__(self, home: Path, warm: int = 2, max_concurrent: int = 3,
                  client_factory: Callable[[ClaudeAgentOptions], Any] | None = None,
-                 timeout_s: float = 120):
+                 timeout_s: float = 120, background_lane: int = 1):
         self.options = build_options(home)
         self.warm = warm
         self.timeout_s = timeout_s
@@ -155,11 +178,18 @@ class SdkRunner:
         self.last_init: dict | None = None   # the latest init message (model, tools, ...)
         self._factory = client_factory or ClaudeSDKClient
         self._slots = asyncio.Semaphore(max_concurrent)
+        self._lane = asyncio.Semaphore(background_lane)
         self._background: set[asyncio.Task] = set()
         self._connecting = 0
         self._closed = False
 
     async def run(self, task: str, prompt: str, schema: dict) -> dict:
+        if not _BACKGROUND.get():
+            return await self._run(task, prompt, schema)
+        async with self._lane:   # before a slot: background work never holds more than the lane's width
+            return await self._run(task, prompt, schema)
+
+    async def _run(self, task: str, prompt: str, schema: dict) -> dict:
         message = prompt + "\nReply with JSON matching this schema:\n" + json.dumps(schema)
         async with self._slots:
             start = time.perf_counter()

@@ -47,6 +47,20 @@ class Backend:
         self.clients.append(client)
         return client
 
+    def next_script(self, prompt):
+        return self.scripts.pop(0) if len(self.scripts) > 1 else self.scripts[0]
+
+
+class Routed(Backend):
+    """Each query replays the script of the first route its prompt starts with."""
+
+    def __init__(self, routes):
+        super().__init__()
+        self.routes = routes
+
+    def next_script(self, prompt):
+        return next(script for start, script in self.routes.items() if prompt.startswith(start))
+
 
 class FakeClient:
     def __init__(self, backend, options):
@@ -65,7 +79,7 @@ class FakeClient:
         self.queried = True
         b = self.backend
         b.prompts.append(prompt)
-        self.script = b.scripts.pop(0) if len(b.scripts) > 1 else b.scripts[0]
+        self.script = b.next_script(prompt)
         b.querying += 1
         b.peak = max(b.peak, b.querying)
 
@@ -75,6 +89,9 @@ class FakeClient:
                 await asyncio.sleep(0.01)
                 if msg is HANG:
                     await asyncio.sleep(3600)
+                if isinstance(msg, asyncio.Event):   # held until the test sets it
+                    await msg.wait()
+                    continue
                 if isinstance(msg, Exception):
                     raise msg
                 yield msg
@@ -255,6 +272,29 @@ async def test_pool_keeps_warm_clients_and_caps_concurrency(tmp_path):
     assert len(used) == 5 and not any(c.connected for c in used)
     await runner.close()
     assert runner.idle == [] and not any(c.connected for c in backend.clients)
+
+
+@pytest.mark.parametrize("tailoring, filling", [(3, 0), (2, 1)])
+async def test_a_digest_is_not_queued_behind_background_tailoring(tmp_path, tailoring, filling):
+    """Three jobs saved quickly (or two, while a form fills): the next digest still gets a slot at once."""
+    release = asyncio.Event()
+    backend = Routed({"tailor": [init(), release, result('{"a": 1}')], "fill": [init(), release, result('{"a": 3}')],
+                      "digest": [init(), result('{"a": 2}')]})
+    runner = runner_for(tmp_path, backend, warm=0)   # 3 slots, as in the helper
+
+    async def tailor(i):
+        with claude.background():
+            return await runner.run("tailor", f"tailor job {i}", SCHEMA)
+
+    busy = [asyncio.create_task(tailor(i)) for i in range(tailoring)]
+    busy += [asyncio.create_task(runner.run("fill_plan", "fill this form", SCHEMA)) for _ in range(filling)]
+    await asyncio.sleep(0.1)
+    assert backend.querying == 1 + filling                                  # one background call at a time
+    assert await asyncio.wait_for(runner.run("digest", "digest this page", SCHEMA), 1) == {"a": 2}
+    release.set()
+    assert await asyncio.gather(*busy) == [{"a": 1}] * tailoring + [{"a": 3}] * filling
+    assert not claude.is_background()
+    await runner.close()
 
 
 async def test_run_takes_a_warm_client(tmp_path):

@@ -8,7 +8,7 @@ import pytest
 import yaml
 from docx import Document
 
-from jobflow.helper import app, store
+from jobflow.helper import app, claude, store
 from jobflow.helper.claude import ClaudeTaskError, FakeRunner, UsageLimitError
 from jobflow.helper.tasks import documents
 from jobflow.resume import resume_map, tailor
@@ -650,6 +650,28 @@ async def test_prepare_is_not_started_twice(ctx_job, fake_render, events):
     third = await app.dispatch(ctx_job, {"id": 3, "type": "prepare", "job_id": jid})
     assert third["result"] == {"state": "ready", "changes": 2}
     assert documents.active(ctx_job, jid) is None and len(events) == 2
+
+
+class LaneRecorder(FakeRunner):
+    """A FakeRunner that notes, for each call, whether it was made as background work."""
+
+    def __init__(self, responses: dict):
+        super().__init__(responses)
+        self.background: list[tuple[str, bool]] = []
+
+    async def run(self, task: str, prompt: str, schema: dict) -> dict:
+        self.background.append((task, claude.is_background()))
+        return await super().run(task, prompt, schema)
+
+
+async def test_tailoring_after_save_runs_in_the_background_lane(ctx_job, fake_render):
+    save_current_map(ctx_job.home)
+    ctx_job.runner = runner = LaneRecorder({"tailor": [TWO_EDITS], "factcheck": [NO_FLAGS],
+                                            "confirm": [{"confirmed": False}]})
+    await prepared(ctx_job, ctx_job.job_id)
+    await app.dispatch(ctx_job, {"id": 2, "type": "confirm", "job_id": ctx_job.job_id, "text": "Thanks"})
+    assert runner.background == [("tailor", True), ("factcheck", True), ("confirm", False)]
+    assert not claude.is_background()
 
 
 async def test_prepare_restarts_a_stale_running_or_failed_state(ctx_job, fake_render, events):

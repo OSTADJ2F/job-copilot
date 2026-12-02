@@ -9,7 +9,7 @@ from collections import OrderedDict
 from pathlib import Path
 
 from jobflow import config, db
-from jobflow.helper import store
+from jobflow.helper import claude, store
 from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.resume import render, resume_map, tailor
 from jobflow.resume import tailor_state as state
@@ -51,7 +51,8 @@ EXPECTED = (HelperError, state.StaleMapError, state.NoResumeError, state.PageCou
 
 async def _run(ctx: Ctx, job_id: int, folder: Path) -> None:
     try:
-        record = await tailor.tailor(ctx.runner, ctx.home, job_id, conn=ctx.conn)
+        with claude.background():   # tailoring, its fact-checks and shortening: one Claude call at a time
+            record = await tailor.tailor(ctx.runner, ctx.home, job_id, conn=ctx.conn)
     except Exception as e:
         log.warning("tailoring the résumé for job %s failed: %s", job_id, e, exc_info=not isinstance(e, EXPECTED))
         record = {"state": "failed", **state.failure(e)}
