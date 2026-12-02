@@ -1,0 +1,62 @@
+"""Message dispatcher: handler registry and the Ctx handed to every handler."""
+import logging
+import sqlite3
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import jobflow
+
+log = logging.getLogger("jobflow.helper")
+
+CODES = ("bad_request", "usage_limit", "claude_error", "internal")
+
+
+@dataclass
+class Ctx:
+    runner: Any  # claude.Runner (added in a later task)
+    conn: sqlite3.Connection
+    emit: Callable[[dict], None]
+    home: Path
+
+
+class HelperError(Exception):
+    """Raised by handlers to report a failure with a specific code (and extra reply fields)."""
+
+    def __init__(self, message: str, code: str = "internal", **extra: Any):
+        super().__init__(message)
+        self.code = code
+        self.extra = extra
+
+
+Handler = Callable[[Ctx, dict], Awaitable[Any]]
+_HANDLERS: dict[str, Handler] = {}
+
+
+def handler(name: str) -> Callable[[Handler], Handler]:
+    def register(fn: Handler) -> Handler:
+        _HANDLERS[name] = fn
+        return fn
+
+    return register
+
+
+async def dispatch(ctx: Ctx, msg: dict) -> dict:
+    mid = msg.get("id")
+    kind = msg.get("type")
+    fn = _HANDLERS.get(kind) if isinstance(kind, str) else None
+    if fn is None:
+        return {"id": mid, "ok": False, "error": f"unknown message type: {kind}", "code": "bad_request"}
+    try:
+        return {"id": mid, "ok": True, "result": await fn(ctx, msg)}
+    except HelperError as e:
+        code = e.code if e.code in CODES else "internal"
+        return {"id": mid, "ok": False, "error": str(e), "code": code, **e.extra}
+    except Exception as e:
+        log.exception("handler %s failed", kind)
+        return {"id": mid, "ok": False, "error": str(e) or type(e).__name__, "code": "internal"}
+
+
+@handler("ping")
+async def ping(ctx: Ctx, msg: dict) -> dict:
+    return {"version": jobflow.__version__}
