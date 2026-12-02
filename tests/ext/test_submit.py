@@ -554,6 +554,16 @@ def test_step_captures_are_dropped_on_relink_and_a_submit_with_nothing_sends_not
     p.evaluate("window.__until(() => window.__log.asks.some((a) => a[0] === 'confirm'))")
 
 
+def test_a_relink_inside_the_combine_window_still_records_the_submit_with_its_steps(page_for):
+    # the review page's Submit, then a relink (or another site) before the 2 s combine timer: what was sent is recorded
+    p = rec(page_for, replies={"submitted": [{"saved": 1}]}, docs=["a"])
+    on_step(p, step("a", {"0:1": "Sam"}, {"0:1": NAME_F}))
+    submit(p, 0, cap("a", {}, {}) | {"held": True})
+    p.evaluate("window.__rec.dropSteps(7)")
+    p.wait_for_timeout(2300)
+    assert [s["values"] for s in asks(p, "submitted")] == [{"0:1": "Sam"}]
+
+
 def test_a_submit_with_no_fields_and_no_held_flag_is_still_ignored(page_for):
     p = rec(page_for, replies={"submitted": [{"saved": 0}]}, docs=["a"])
     on_step(p, step("a", {"0:1": "Sam"}, {"0:1": NAME_F}))

@@ -106,8 +106,11 @@ export class Records {
     if (job) this.steps.add(tabId, job.job_id, m);
   }
 
-  /** The tab's application links again (relink, Change, another site): its steps belong to no job now. */
+  /** The tab's application links again (relink, Change, another site): its steps belong to no job now. A submit still in
+   *  its combine window is recorded first, with them. */
   dropSteps(tabId: number): void {
+    const rec = this.tabs.get(tabId);
+    if (rec?.pending.length) void this.flush(rec);   // takes what it sends before its first await
     this.steps.drop(tabId);
   }
 
