@@ -147,3 +147,79 @@ def test_a_posting_skipped_while_paused_is_read_when_the_pause_ends(page_for, do
     assert posted(p, "digest") == []
     p.wait_for_function("window.__posted.some((m) => m.type === 'digest')", timeout=5000)
     assert [m["url"] for m in posted(p, "digest")] == [URL1]
+
+
+# ---- a top-frame navigation to another site (R48 b)
+
+ATS = "https://careers.other.test/apply"
+CROSS = {"digest": {"byUrl": {URL1: digest_of("url:1")}}, "link": {"found": True, "key": "url:2"},
+         "start_application": {"byKey": {"url:1": STARTED, "url:2": OTHER}}, "fill_plan": "computed"}
+
+
+def commit(p, url, transition, quals=(), tab=7):
+    p.evaluate("([t, u, k, q]) => window.__on.committed[0]({tabId: t, frameId: 0, url: u, transitionType: k, transitionQualifiers: q})",
+               [tab, url, transition, list(quals)])
+
+
+def next_form_links_to(p, url=ATS, tab=7):
+    """The job the next form in the tab is planned for."""
+    n = len(posted(p, "fill_plan"))
+    p.evaluate(SAY, [form(0, [fld("0:0", "Name")]) | {"url": url}, 0, tab])
+    p.wait_for_function("(n) => window.__posted.filter((m) => m.type === 'fill_plan').length > n", arg=n)
+    return posted(p, "fill_plan")[-1]["job_id"]
+
+
+@pytest.mark.parametrize("transition, quals, clicked, keeps", [
+    ("typed", ["from_address_bar"], False, False),
+    ("typed", [], True, False),                         # typed by hand: never Apply, even right after a click
+    ("auto_bookmark", [], True, False),
+    ("generated", ["from_address_bar"], True, False),
+    ("link", [], False, False),                         # a search result or an email link, no Apply click
+    ("link", ["forward_back"], True, False),
+    ("link", [], True, True),                           # the user followed Apply to the company's ATS
+    ("form_submit", [], True, True),
+    ("auto_toplevel", ["client_redirect"], True, True),
+], ids=["typed", "typed-after-click", "bookmark", "generated", "link-without-click", "back", "apply-link", "apply-form",
+        "apply-redirect"])
+def test_a_navigation_to_another_site_keeps_the_tabs_posting_only_when_following_apply(page_for, dom_bundle, transition,
+                                                                                       quals, clicked, keeps):
+    p = background(page_for, dom_bundle, CROSS)
+    commit(p, URL1, "typed")
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])                              # posting 1, read in this tab
+    p.wait_for_function("window.__pushes.at(-1).state && window.__pushes.at(-1).state.status === 'ready'")
+    if clicked:
+        p.evaluate(SAY, [{"kind": "apply_clicked", "url": URL1}, 0])
+    commit(p, ATS, transition, quals)
+    assert next_form_links_to(p) == (42 if keeps else 43)
+
+
+def test_an_apply_click_long_ago_is_not_followed(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, CROSS)
+    commit(p, URL1, "typed")
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
+    p.wait_for_function("window.__pushes.at(-1).state && window.__pushes.at(-1).state.status === 'ready'")
+    p.evaluate(SAY, [{"kind": "apply_clicked", "url": URL1}, 0])
+    p.evaluate("() => { const now = Date.now; Date.now = () => now() + 11 * 60 * 1000; }")
+    commit(p, ATS, "link")
+    assert next_form_links_to(p) == 43
+
+
+def test_a_step_on_the_same_site_keeps_the_tabs_posting(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, CROSS)
+    commit(p, URL1, "typed")
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
+    p.wait_for_function("window.__pushes.at(-1).state && window.__pushes.at(-1).state.status === 'ready'")
+    commit(p, "https://apply.example.test/form", "typed")                  # the same company's site
+    assert next_form_links_to(p, "https://apply.example.test/form") == 42
+
+
+def test_a_tab_opened_by_apply_keeps_its_openers_posting_until_the_user_goes_elsewhere_by_hand(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, CROSS)
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])                              # tab 7 shows posting 1
+    p.wait_for_function("window.__pushes.at(-1).state && window.__pushes.at(-1).state.status === 'ready'")
+    p.evaluate("() => { window.__openerOf = {8: 7}; window.__on.created[0]({id: 8, openerTabId: 7}); }")
+    commit(p, "https://jobs.example.test/redirect?to=ats", "link", tab=8)  # Apply opened tab 8, through a redirect
+    commit(p, ATS, "link", ["server_redirect"], tab=8)
+    assert next_form_links_to(p, tab=8) == 42
+    commit(p, "https://careers.third.test/apply", "typed", ["from_address_bar"], tab=8)
+    assert next_form_links_to(p, "https://careers.third.test/apply", tab=8) == 43

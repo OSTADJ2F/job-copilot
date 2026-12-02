@@ -1,20 +1,55 @@
 import type { PostingRef, TabState } from "../shared/types";
+import { siteOf } from "./site-identity";
 
 /*
  * Per-tab state: the digest the panel shows (cleared when the tab's URL changes), and for linking an
  * application form to its posting:
  * - the last posting digested in each tab, kept across navigations (an Apply link often leads on in the same
  *   tab), but forgotten as soon as a digest of another page starts there, and set again only when that
- *   digest finds a posting;
+ *   digest finds a posting; forgotten too when the top frame goes to another site, unless the user is following
+ *   Apply from it (topCommitted);
  * - the opener's posting at the moment a tab was opened from it (the digest then in flight, if any), never one
- *   the opener reads later.
+ *   the opener reads later; forgotten when the tab goes to another site by hand.
  * A posting older than POSTING_TTL_MS links nothing, so a form far later in the same tab (another site's /apply
  * page) is not filled for it.
  */
 const POSTING_TTL_MS = 60 * 60 * 1000;
+const FOLLOW_MS = 10 * 60 * 1000;
 const postings = new Map<number, { ref: PostingRef; url: string; at: number }>();
 const openers = new Map<number, { posting: Promise<PostingRef | null>; at: number }>();
+const clicks = new Map<number, { url: string; at: number }>();   // tab -> its last Apply click, on the page at `url`
+const tops = new Map<number, string>();                          // tab -> the site its top frame shows
 const fresh = (at: number): boolean => Date.now() - at <= POSTING_TTL_MS;
+
+/** Navigations the user made by hand (typed, bookmarked, from the address bar, back or forward). */
+const BY_HAND = new Set(["typed", "auto_bookmark", "generated", "keyword", "keyword_generated"]);
+const byHand = (type: string | undefined, quals: string[]): boolean =>
+  BY_HAND.has(type ?? "") || quals.includes("from_address_bar") || quals.includes("forward_back");
+/** A navigation a click on Apply leads to: a link, a form submit, or a redirect. */
+const leadsOn = (type: string | undefined, quals: string[]): boolean => !byHand(type, quals)
+  && (type === "link" || type === "form_submit" || quals.includes("client_redirect") || quals.includes("server_redirect"));
+
+/** The user clicked Apply on the tab's page at `url`. */
+export function noteApplyClick(tabId: number, url: string): void {
+  clicks.set(tabId, { url, at: Date.now() });
+}
+
+/** The tab's top frame committed `url`. On another site than the one it showed (or, the first time, than its posting's
+ *  page): the tab's own posting is forgotten unless the user is following Apply from it (an Apply click on that
+ *  posting's page in the last 10 minutes, and a link, form submit or redirect); the opener's posting is forgotten when
+ *  the user went there by hand. `forgot`: the tab's own posting was forgotten (its application links again). */
+export function topCommitted(tabId: number, url: string, type?: string, quals: string[] = []): { moved: boolean; forgot: boolean } {
+  const site = siteOf(url), seen = postings.get(tabId);
+  const was = tops.get(tabId) ?? (seen ? siteOf(seen.url) : undefined);
+  if (site) tops.set(tabId, site);
+  if (!site || was === undefined || site === was) return { moved: false, forgot: false };
+  const click = clicks.get(tabId);
+  const follows = leadsOn(type, quals) && !!seen && click?.url === seen.url && Date.now() - click.at <= FOLLOW_MS;
+  if (byHand(type, quals)) openers.delete(tabId);
+  if (follows || !seen) return { moved: true, forgot: false };
+  postings.delete(tabId);
+  return { moved: true, forgot: true };
+}
 
 /** A digest of `url` found this posting in the tab. */
 export function rememberPosting(tabId: number, url: string, ref: PostingRef): void {
@@ -45,6 +80,8 @@ export async function openerPostingOf(tabId: number): Promise<PostingRef | null>
 export function forgetTab(tabId: number): void {
   postings.delete(tabId);
   openers.delete(tabId);
+  clicks.delete(tabId);
+  tops.delete(tabId);
 }
 
 /** Per-tab digest state, keyed by tab id. Lives only as long as the service worker. */

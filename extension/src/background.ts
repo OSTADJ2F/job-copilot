@@ -6,8 +6,8 @@ import { Resumes, type ResumeStatus } from "./background/resume";
 import { AppSessions, toTabError } from "./background/session";
 import { Sites, hostOf } from "./background/sites";
 import {
-  clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteOpener, openerPostingOf, patchState, postingOf,
-  postingStarted, rememberPosting, requestKey, setState, tabIdsWithState,
+  clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteApplyClick, noteOpener, openerPostingOf, patchState,
+  postingOf, postingStarted, rememberPosting, requestKey, setState, tabIdsWithState, topCommitted,
 } from "./background/tabs";
 import type {
   ContentMessage, DigestResult, FixRequest, FrameCommand, HelperResponse, ItemResult, PageMessage, PanelCommand, PanelPush,
@@ -323,7 +323,10 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
       void sites.ready().then(() => apps.onForm(tabId, frameId, m));   // with the site's auto-fill setting
       return undefined;
     case "apply_clicked":
-      if (frameId === 0) void onApplyClicked(tabId);
+      if (frameId === 0) {
+        noteApplyClick(tabId, m.url);
+        void onApplyClicked(tabId);
+      }
       return undefined;
     case "field_fix": {
       const req: FixRequest = { field: m.field, html: m.html, target: m.target, attempts: m.attempts };
@@ -412,9 +415,12 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     void pushToPanels();
   }
 });
-// A frame that loads a new document drops its fields from the tab's application (the top frame: all of them).
+// A frame that loads a new document drops its fields from the tab's application (the top frame: all of them). The top
+// frame on another site forgets the tab's posting unless the user followed Apply (tabs.ts), and its application links again.
 chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionType, transitionQualifiers }) => {
+  const top = frameId === 0 ? topCommitted(tabId, url, transitionType, transitionQualifiers ?? []) : undefined;
   apps.dropFrames(tabId, frameId, url);
+  if (top?.forgot) void apps.relink(tabId);
   records.onCommitted(tabId, frameId, transitionType, transitionQualifiers);
 });
 
