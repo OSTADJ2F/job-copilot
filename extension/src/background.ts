@@ -20,11 +20,12 @@ const pauseStore: PauseStore = {
   get: async () => (await chrome.storage.session.get("pausedUntil")).pausedUntil as number | undefined,
   set: async (until) => { await (until === null ? chrome.storage.session.remove("pausedUntil") : chrome.storage.session.set({ pausedUntil: until })); },
 };
-const pause = new Pause(pauseStore, () => void pushToPanels());
+const pause = new Pause(pauseStore, () => { void pushToPanels(); if (pause.until() === null) void replaySkipped(); });
 const tracker = new RequestTracker((e) => { if (e.code === "usage_limit") pause.note(e.reset_at); });
 const panels = new Map<chrome.runtime.Port, number | undefined>();   // port -> the window it lives in
 const digesting = new Map<number, Promise<PostingRef | null>>();      // tab -> its digest in flight (what it finds)
 const hosts = new Map<number, string>();                              // tab -> the host its top frame shows
+const skipped = new Map<number, PageMessage>();                       // tab -> the posting it shows, not read (off or paused)
 
 let port: chrome.runtime.Port | null = null;
 let connected = false;
@@ -150,6 +151,7 @@ async function onPage(tabId: number, m: PageMessage, key: string): Promise<Posti
  *  tab's application links again. */
 function digest(tabId: number, m: PageMessage): void {
   const key = requestKey(m.url, m.text);
+  skipped.delete(tabId);
   if (isInFlight(getState(tabId), key)) return;
   postingStarted(tabId, m.url);
   const run = onPage(tabId, m, key).finally(() => { if (digesting.get(tabId) === run) digesting.delete(tabId); });
@@ -157,12 +159,35 @@ function digest(tabId: number, m: PageMessage): void {
   void apps.relink(tabId);
 }
 
+const readsItself = (url: string): boolean => sites.get(hostOf(url)).auto_digest && pause.until() === null;
+
 /** A posting the content script found: read it, unless the user turned auto-digest off for the site or Claude's usage
- *  limit paused it (the panel then offers Read this posting). */
+ *  limit paused it (the panel then offers Read this posting). A posting not read still means the tab shows another
+ *  one now: the posting it remembers from another page no longer counts, and its application links again (to a
+ *  saved job the helper finds, else a digest of the form page, which a pause refuses: no link rather than the wrong
+ *  one). It is read once reading is automatic again, if the tab still shows it (replaySkipped). */
 async function autoDigest(tabId: number, m: PageMessage): Promise<void> {
   await sites.ready();
-  if (!sites.get(hostOf(m.url)).auto_digest || pause.until() !== null) return;
-  digest(tabId, m);
+  if (readsItself(m.url)) {
+    digest(tabId, m);
+    return;
+  }
+  skipped.set(tabId, m);
+  postingStarted(tabId, m.url);
+  void apps.relink(tabId);
+}
+
+/** Reading became automatic again (the pause ended, or auto-digest was turned on): each tab still showing a posting it
+ *  skipped, and not read since, reads it now. */
+async function replaySkipped(): Promise<void> {
+  await sites.ready();
+  for (const [tabId, m] of [...skipped]) {
+    if (!readsItself(m.url)) continue;
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (skipped.get(tabId) !== m) continue;   // read, or replaced, meanwhile
+    if (tab && (tab.url === undefined || tab.url === m.url)) digest(tabId, m);
+    else skipped.delete(tabId);
+  }
 }
 
 /** The panel's Read this posting: the tab's top frame says what its page holds now, and it is digested as usual. */
@@ -350,7 +375,8 @@ chrome.runtime.onConnect.addListener((p) => {
     }
     else if (c?.kind === "settings_set") {
       const { host, auto_digest, auto_fill } = c;
-      sites.set(host, { auto_digest, auto_fill }).catch(() => { /* the panel shows what is kept */ }).then(() => pushToPanels());
+      sites.set(host, { auto_digest, auto_fill }).catch(() => { /* the panel shows what is kept */ })
+        .then(() => { void pushToPanels(); void replaySkipped(); });
     }
     else if (c?.kind === "change_job") void apps.change(c.tabId, c.key);
     else if (c?.kind === "read_posting") void readPosting(c.tabId);
@@ -374,10 +400,12 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   covers.remove(tabId);
   digesting.delete(tabId);
   hosts.delete(tabId);
+  skipped.delete(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // A new URL means the old digest no longer describes the page; the content script sends a fresh one.
   if (info.url) noteHost(tabId, info.url);
+  if (info.url && skipped.get(tabId)?.url !== info.url) skipped.delete(tabId);
   if (info.url && getState(tabId)?.url !== info.url) {
     clearState(tabId);
     void chrome.action.setBadgeText({ tabId, text: "" }).catch(() => {});

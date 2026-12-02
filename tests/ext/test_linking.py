@@ -48,3 +48,102 @@ def test_a_top_frame_navigation_on_a_shared_host_relinks_only_for_another_compan
     assert p.evaluate("window.__apps.job(7).job_id") == 42
     p.evaluate("(u) => window.__apps.dropFrames(7, 0, u)", after)
     assert (p.evaluate("window.__apps.job(7)") is None) == relinks
+
+
+# ---- a posting skipped while automatic reading is off or paused (R48 a)
+
+URL1, URL2 = "https://jobs.example.test/view/1", "https://jobs.example.test/view/2"
+OFF = {"site_settings": {"settings": {"jobs.example.test": {"auto_digest": False, "auto_fill": True}}}}
+
+
+def background(page_for, dom_bundle, replies):
+    p = page_for("plain_article.html")
+    p.evaluate(FAKE_BACKGROUND_CHROME, {"ping": {}, **replies})
+    p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
+    p.evaluate(PANEL)
+    return p
+
+
+def posted(p, kind):
+    return [m for m in p.evaluate("window.__posted") if m["type"] == kind]
+
+
+def digest_of(key):
+    return {"key": key, "cached": False, "found": True, "digest": {"title": key, "company": "Acme"}}
+
+
+def usage_limit(seconds):
+    reset = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+    return {"error": "Claude usage limit reached", "code": "usage_limit", "reset_at": reset}
+
+
+def pause_for(p, seconds):
+    p.evaluate("(r) => window.__helperSays({event: 'resume_status', job_id: 42, state: 'failed', code: 'usage_limit', reset_at: r})",
+               usage_limit(seconds)["reset_at"])
+    p.wait_for_function("window.__pushes.at(-1).pausedUntil")
+
+
+def test_a_posting_skipped_with_auto_digest_off_forgets_the_tabs_old_one(page_for, dom_bundle):
+    # a job board's search page, read by hand for job 1 and applied to; then the user selects job 2 (an SPA URL change)
+    p = background(page_for, dom_bundle, OFF | {
+        "digest": {"byUrl": {URL1: digest_of("url:1")}}, "link": {"found": True, "key": "url:2"},
+        "start_application": {"byKey": {"url:1": STARTED, "url:2": OTHER}}, "fill_plan": "computed"})
+    p.evaluate("(m) => { window.__readPage = m; }", PAGE | {"url": URL1})
+    p.evaluate("() => window.__panelSays({kind: 'read_posting', tabId: 7})")
+    p.wait_for_function("window.__posted.some((m) => m.type === 'digest')")
+    p.evaluate(SAY, [form(0, [fld("0:0", "Name")]) | {"url": URL1}, 0])     # Easy Apply for job 1
+    p.wait_for_function("window.__posted.some((m) => m.type === 'fill_plan')")
+    p.evaluate(SAY, [form(0, []) | {"url": URL1}, 0])                       # the dialog closes
+    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (auto-digest off)
+    p.evaluate(SAY, [form(0, [fld("0:5", "Phone")]) | {"url": URL2}, 0])     # Easy Apply for job 2
+    p.wait_for_function("window.__posted.filter((m) => m.type === 'fill_plan').length === 2")
+    assert [m["url"] for m in posted(p, "digest")] == [URL1]
+    assert [m["key"] for m in posted(p, "start_application")] == ["url:1", "url:2"]   # the helper's link found job 2
+    assert [m["job_id"] for m in posted(p, "fill_plan")] == [42, 43]
+
+
+def test_a_posting_skipped_while_paused_links_nothing_rather_than_the_old_job(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, {
+        "digest": {"byUrl": {URL1: digest_of("url:1"), URL2: usage_limit(3 * 3600)}}, "link": {"found": False},
+        "start_application": STARTED, "fill_plan": "computed"})
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
+    p.evaluate(SAY, [form(0, [fld("0:0", "Name")]) | {"url": URL1}, 0])
+    p.wait_for_function("window.__posted.some((m) => m.type === 'fill_plan')")
+    pause_for(p, 3 * 3600)
+    p.evaluate(SAY, [form(0, []) | {"url": URL1}, 0])
+    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # paused: not read
+    p.evaluate(SAY, [form(0, [fld("0:5", "Phone")]) | {"url": URL2}, 0])
+    p.wait_for_function("window.__posted.filter((m) => m.type === 'digest').length === 2", timeout=3000)   # the form page
+    p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'error'")
+    assert [m["url"] for m in posted(p, "digest")] == [URL1, URL2]
+    assert [m["key"] for m in posted(p, "start_application")] == ["url:1"]
+    assert len(posted(p, "fill_plan")) == 1                                 # never planned for job 1's job
+
+
+def test_a_skipped_posting_is_read_once_auto_digest_is_turned_on(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, OFF | {"digest": digest_of("url:1")})
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
+    p.wait_for_timeout(150)
+    assert posted(p, "digest") == []
+    p.evaluate("() => window.__panelSays({kind: 'settings_set', host: 'jobs.example.test', auto_digest: true})")
+    p.wait_for_function("window.__posted.some((m) => m.type === 'digest')", timeout=3000)
+    assert [m["url"] for m in posted(p, "digest")] == [URL1]
+
+
+def test_a_skipped_posting_is_not_read_after_the_tab_moved_on(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, OFF | {"digest": digest_of("url:1")})
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
+    p.evaluate("() => window.__on.updated[0](7, {url: 'https://jobs.example.test/view/3'})")
+    p.evaluate("() => window.__panelSays({kind: 'settings_set', host: 'jobs.example.test', auto_digest: true})")
+    p.wait_for_timeout(300)
+    assert posted(p, "digest") == []
+
+
+def test_a_posting_skipped_while_paused_is_read_when_the_pause_ends(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, {"digest": digest_of("url:1")})
+    pause_for(p, 1.5)
+    p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
+    p.wait_for_timeout(300)
+    assert posted(p, "digest") == []
+    p.wait_for_function("window.__posted.some((m) => m.type === 'digest')", timeout=5000)
+    assert [m["url"] for m in posted(p, "digest")] == [URL1]
