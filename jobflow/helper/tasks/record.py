@@ -266,11 +266,12 @@ async def jobs_list(ctx: Ctx, msg: dict) -> dict:
 
 @handler("job_update")
 async def job_update(ctx: Ctx, msg: dict) -> dict:
-    """{job_id, status?, note?}: the status first (a refused move writes nothing), then the note; replies the row."""
+    """{job_id, status?, note?}: the status first (a refused move writes nothing), then the note; replies the row.
+    The status is an outcome only (db.OUTCOMES): applied goes through mark_applied, which records the application."""
     job_id = _job_id(ctx, msg, "job_update")
     status, note = msg.get("status"), msg.get("note")
-    if status is not None and not isinstance(status, str):
-        raise HelperError("status must be text", "bad_request")
+    if status is not None and (not isinstance(status, str) or status not in db.OUTCOMES):
+        raise HelperError(f"status must be one of {', '.join(sorted(db.OUTCOMES))}", "bad_request")
     if note is not None and not isinstance(note, str):
         raise HelperError("note must be text", "bad_request")
     note = note.strip() if note else None

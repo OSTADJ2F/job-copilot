@@ -344,6 +344,16 @@ async def test_job_update_bad_transition_is_bad_request(ctx):
         assert not out["ok"] and out["code"] == "bad_request", msg
 
 
+async def test_job_update_sets_only_outcomes(ctx):
+    """Mark applied goes through mark_applied (which records the application); job_update only sets outcomes."""
+    j = add_job(ctx, "k1", "saved")
+    for status in ("applied", "applying", "skipped", "closed", "saved", ["interview"], ""):
+        r = await call(ctx, "job_update", job_id=j, status=status, note="should not be written")
+        assert not r["ok"] and r["code"] == "bad_request" and "interview" in r["error"], status
+    assert db.get_job(ctx.conn, j)["status"] == "saved"
+    assert ctx.conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0] == 0
+
+
 async def test_site_settings_default_true_and_persist(ctx):
     assert (await call(ctx, "site_settings", get=True))["result"] == {"settings": {}}
     r = await call(ctx, "site_settings", host="Jobs.Example.TEST", auto_fill=False)
