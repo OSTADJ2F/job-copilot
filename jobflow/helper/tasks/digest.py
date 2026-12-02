@@ -26,11 +26,14 @@ def _list(max_items: int | None = None) -> dict:
     return s
 
 
+ANCHOR_MAX = 120   # characters of each posting anchor that are used
+# Not maxLength: an anchor a little too long still marks the place, and a schema failure would cost a second call.
+_ANCHOR = {"type": ["string", "null"], "description": f"at most {ANCHOR_MAX} characters, copied exactly from the page"}
+
 DIGEST_SCHEMA = {
     "type": "object",
     "properties": {
         "found": {"type": "boolean"},
-        "posting": _STR,
         "digest": {
             "type": "object",
             "properties": {
@@ -41,8 +44,10 @@ DIGEST_SCHEMA = {
                 "apply_type": {"type": "string", "enum": ["easy_apply", "indeed_apply", "external"]},
             },
         },
+        "start": _ANCHOR,
+        "end": _ANCHOR,
     },
-    "required": ["found", "posting", "digest"],
+    "required": ["found", "digest"],
 }
 
 INSTRUCTIONS = """\
@@ -52,11 +57,10 @@ Find the single job posting on the web page below and summarize it for a job see
 The page URL is in the data block named "url"; the page text is in the block named "page"; structured data from the page (JSON-LD) is in \
 the block named "jsonld". If the page lists several jobs (for example a LinkedIn or Indeed search \
 page), digest only the selected one. If there is no job posting on the page, reply with \
-found=false, an empty posting and an empty digest.
+found=false, an empty digest, and empty start and end.
 
-Reply with these fields:
+Reply with these fields, in this order:
 - found: true if the page holds a job posting.
-- posting: the full text of the posting (description, requirements, benefits), copied from the page.
 - digest, with:
   - title, company
   - one_liner: what the job actually is, in under 15 words
@@ -72,6 +76,13 @@ French), travel, relocation, on-call
   - flags: contract or temp, commission-only, agency or recruiter posting, unpaid, very old posting
   - apply_type: easy_apply (LinkedIn Easy Apply), indeed_apply (Indeed's own apply), or external \
 (the company's site)
+- start: the first words of the posting (its title or first line), exactly as it appears in the page \
+text, at most {anchor} characters.
+- end: the last words of the posting (the end of its description, requirements or benefits, before \
+anything that is not part of it, such as similar jobs, sign-up prompts or a footer), exactly as it \
+appears in the page text, at most {anchor} characters.
+Choose start and end quotes that appear only once in the page text. Do not copy the rest of the \
+posting: the program cuts it from the page text between your two quotes.
 
 Rules: use "not listed" only when salary, location or work mode is missing from the posting; \
 leave out any other field you cannot support. The posting may be in French; write the digest in \
@@ -82,11 +93,41 @@ def _prompt(url: str, text: str, jsonld: list, selected_hint: str | None) -> str
     hint = (f"Selected job ID on this page: {selected_hint}. Digest only the posting with this ID."
             if selected_hint else "")
     return "\n\n".join([
-        INSTRUCTIONS.format(hint=hint),
+        INSTRUCTIONS.format(hint=hint, anchor=ANCHOR_MAX),
         data_block("url", url[:MAX_URL]),
         data_block("page", text[:MAX_TEXT]),
         data_block("jsonld", json.dumps(jsonld, ensure_ascii=False)[:MAX_JSONLD]),
     ])
+
+
+def _squash(text: str) -> tuple[str, list[int]]:
+    """`text` with each run of whitespace as one space, and for each of its characters, its index in `text`."""
+    flat, where = [], []
+    for m in re.finditer(r"(\s+)|\S+", text):
+        if m.group(1):
+            flat.append(" ")
+            where.append(m.start())
+        else:
+            flat.append(m.group())
+            where.extend(range(m.start(), m.end()))
+    return "".join(flat), where
+
+
+def cut_posting(text: str, start: object, end: object) -> str:
+    """The posting: `text` from the start quote to the end of the end quote, as the page has it. The quotes are
+    matched with every run of whitespace as one space; only the first ANCHOR_MAX characters of `start` and the
+    last ANCHOR_MAX of `end` are used. The whole of `text` when a quote is missing, not found, or found only
+    before the start."""
+    if not isinstance(start, str) or not isinstance(end, str):
+        return text
+    start, end = " ".join(start[:ANCHOR_MAX].split()), " ".join(end[-ANCHOR_MAX:].split())
+    flat, where = _squash(text)
+    s = flat.find(start) if start and end else -1
+    e = flat.find(end, s) if s >= 0 else -1
+    if e < 0:
+        log.info("digest: the posting's quotes were not found in the page; keeping the whole page text")
+        return text
+    return text[where[s]:where[e + len(end) - 1] + 1]
 
 
 def _valid_hint(hint: object) -> str | None:
@@ -101,11 +142,12 @@ async def digest(ctx: Ctx, url: str, text: str, jsonld: list, selected_hint: str
     cached = store.get_digest(ctx.conn, key)
     if cached is not None:
         return {"key": key, "cached": True, "found": True, "digest": cached["digest"]}
+    text = text[:MAX_TEXT]
     out = await ctx.runner.run("digest", _prompt(url, text, jsonld or [], selected_hint), DIGEST_SCHEMA)
     found = bool(out.get("found"))
     d = out.get("digest") or {}
-    if found:
-        store.put_digest(ctx.conn, key, url, d, out.get("posting") or "")
+    if found:   # the posting (jd.md, once saved) is cut from the page text, not retyped by Claude
+        store.put_digest(ctx.conn, key, url, d, cut_posting(text, out.get("start"), out.get("end")))
     return {"key": key, "cached": False, "found": found, "digest": d}
 
 

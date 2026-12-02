@@ -216,8 +216,12 @@ page, the side panel offers a **Digest this page** button.
 2. The helper checks its cache (keyed by normalized URL or board job ID). A cached digest returns
    at once.
 3. Otherwise, the **digest** task runs. Claude finds the single posting on the page
-   (on search pages, the selected one) and returns the digest schema below. The full posting text is
-   saved too.
+   (on search pages, the selected one) and returns the digest schema below, then two short verbatim
+   quotes (at most 120 characters each) where the posting starts and ends in the page text. Claude
+   does not retype the posting, which keeps the reply short enough for the 5 s target: the helper cuts
+   the posting text from the page text between the two quotes (matched with whitespace runs counted
+   as one space) and saves it. If either quote is not found, the whole capped page text is saved
+   instead.
 4. The side panel shows the digest. **Save** adds the job to the tracker with status `saved`.
 
 **Digest schema** **(call)**. Every field is optional. "Not listed" is shown only for salary, location
@@ -462,7 +466,7 @@ Raising the model or effort for any task is the user's decision.
 
 | Task | Input | Output |
 |---|---|---|
-| digest | page text, URL, JSON-LD | digest schema + full posting text |
+| digest | page text, URL, JSON-LD | digest schema + start and end quotes of the posting (the helper cuts the posting text from the page, §6.1) |
 | fill plan | fields, profile, answers, posting, résumé texts, cover letter | per-field fill / ask_user / leave |
 | field fix | field HTML, target value, attempts | action list (fixed verbs only) |
 | tailor | posting, digest, editable blocks, profile | edits + reorders |
@@ -471,8 +475,9 @@ Raising the model or effort for any task is the user's decision.
 | confirm | page text after submit | is confirmation, yes or no |
 | résumé map (setup) | all résumé blocks | editable or locked per block |
 
-Every task returns JSON that matches a schema the helper validates, using the SDK's structured output.
-A response that fails validation is retried once.
+Every task returns JSON that matches a schema the helper validates. The SDK's structured output is not
+used: the schema is given in the prompt, the reply is checked with `jsonschema`, and a response that
+fails validation is retried once (with the reason it was rejected).
 
 ### 7.2 Session pool and speed
 
@@ -507,7 +512,7 @@ A response that fails validation is retried once.
 | `data/jobs.db` `jobs` table | Kept. New statuses `saved` and `applying` are added to the transition graph: `saved → applying → applied`, and `saved → skipped`. New columns: `digest` (JSON) and `board_job_id`. The old rows stay as history. |
 | `data/jobs.db` `applications` table | Kept. `resume_variant` now holds the tailored résumé path; new column `cover_letter_path`. |
 | `data/site-settings.json` | New. Per-site auto-digest and auto-fill switches. |
-| `applications/<job-key>/` | `posting.md`, `digest.json`, `resume.docx`, `resume.pdf`, `cover-letter.md` / `.pdf`, `answers-sent.json`, `notes.md` |
+| `applications/<job-key>/` | `jd.md` (the posting text), `digest.json`, `tailor.json`, `resume.docx`, `resume.pdf`, `cover-letter.md` / `.pdf`, `answers-sent.json`. Notes are kept in the `notes` table of `data/jobs.db`, not in the folder. |
 
 ## 9. Retired and kept
 
