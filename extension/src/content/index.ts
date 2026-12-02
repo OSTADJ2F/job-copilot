@@ -31,11 +31,15 @@ async function sendPage(first: boolean): Promise<void> {
   const mine = ++generation;
   const text = await waitForNewText(() => visibleMainText(document), first ? null : lastSent, POLL_MS, NEW_TEXT_TIMEOUT);
   if (mine !== generation) return;   // the URL changed again while waiting
-  const url = location.href;
-  if (!isPosting(document, url)) return;
+  if (!isPosting(document, location.href)) return;
   lastSent = text;
-  const msg: PageMessage = { kind: "page", url, text, jsonld: jsonLd(document), hint: selectedHint(url) };
-  send(msg);
+  send(pageMessage(text));
+}
+
+/** The page as the background digests it (the same for the automatic read and for the panel's Read this posting). */
+function pageMessage(text: string): PageMessage {
+  const url = location.href;
+  return { kind: "page", url, text, jsonld: jsonLd(document), hint: selectedHint(url) };
 }
 
 function schedule(first: boolean): void {
@@ -78,6 +82,10 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   if (m?.kind === "page_text") {   // the page after a submit, once it has settled (the background asks again while this isn't loaded)
     settled(document).then(() => reply(visibleMainText(document, 20000)), () => reply(null));
     return true;
+  }
+  if (m?.kind === "read_page" && window === window.top) {   // the panel's Read this posting
+    reply(pageMessage(visibleMainText(document)));
+    return undefined;
   }
   if (m?.kind === "outline") reply(outlineCommand(m));
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));

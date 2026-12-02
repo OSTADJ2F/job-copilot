@@ -38,3 +38,10 @@ li.reverted { opacity: .55; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .link { padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--accent); cursor: pointer; text-decoration: underline; }
 hr { border: 0; border-top: 1px solid var(--muted); opacity: .4; margin: 10px 0; }
+.nav { margin-bottom: 8px; }
+.nav .save { margin-top: 0; }
+.notice { background: var(--warn-bg); color: var(--warn-fg); padding: 6px 8px; border-radius: 6px; }
+section.jobs ul, section.picker ul { list-style: none; padding-left: 0; }
+li.job { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--muted); }
+.note-box { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 0; font: inherit; }
+.toggle { display: block; margin-bottom: 4px; }

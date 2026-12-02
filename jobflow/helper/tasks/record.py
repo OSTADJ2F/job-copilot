@@ -223,3 +223,97 @@ async def confirm(ctx: Ctx, msg: dict) -> dict:
 @handler("mark_applied")
 async def mark_applied(ctx: Ctx, msg: dict) -> dict:
     return _mark_applied(ctx, _job_id(ctx, msg, "mark_applied"))
+
+
+# ---- My jobs and per-site settings (spec §6.8, §6.6)
+
+LISTED = ("saved", "applying", "applied", *sorted(db.OUTCOMES))   # what My jobs shows
+MAX_JOBS = 200
+MAX_HOST = 253
+SITE_SETTINGS = "site-settings.json"
+
+
+def _row(r) -> dict:
+    return {"id": r["id"], "key": r["dedupe_key"], "company": r["company"], "title": r["title"], "status": r["status"],
+            "applied_at": r["applied_at"], "url": r["url"] or r["apply_url"]}
+
+
+def _job_row(ctx: Ctx, job_id: int) -> dict:
+    return _row(ctx.conn.execute(
+        "SELECT j.*, a.applied_at FROM jobs j LEFT JOIN applications a ON a.job_id = j.id WHERE j.id=?", (job_id,)).fetchone())
+
+
+@handler("jobs_list")
+async def jobs_list(ctx: Ctx, msg: dict) -> dict:
+    """{status?}: the saved, applying and applied-or-later jobs, newest status change first, at most 200."""
+    status = msg.get("status")
+    if status is not None and status not in LISTED:
+        raise HelperError(f"status must be one of {', '.join(LISTED)}", "bad_request")
+    wanted = (status,) if status else LISTED
+    rows = ctx.conn.execute(
+        "SELECT j.*, a.applied_at FROM jobs j LEFT JOIN applications a ON a.job_id = j.id "
+        f"WHERE j.status IN ({','.join('?' * len(wanted))}) "
+        "ORDER BY COALESCE((SELECT MAX(id) FROM events WHERE job_id = j.id), 0) DESC, j.id DESC LIMIT ?",
+        (*wanted, MAX_JOBS)).fetchall()
+    return {"jobs": [_row(r) for r in rows]}
+
+
+@handler("job_update")
+async def job_update(ctx: Ctx, msg: dict) -> dict:
+    """{job_id, status?, note?}: the status first (a refused move writes nothing), then the note; replies the row."""
+    job_id = _job_id(ctx, msg, "job_update")
+    status, note = msg.get("status"), msg.get("note")
+    if status is not None and not isinstance(status, str):
+        raise HelperError("status must be text", "bad_request")
+    if note is not None and not isinstance(note, str):
+        raise HelperError("note must be text", "bad_request")
+    note = note.strip() if note else None
+    if not status and not note:
+        raise HelperError("job_update needs a status or a note", "bad_request")
+    if status:
+        try:
+            db.set_status(ctx.conn, job_id, status)
+        except db.TransitionError as e:
+            raise HelperError(str(e), "bad_request") from None
+    if note:
+        db.add_note(ctx.conn, job_id, note)
+    try:
+        commands.refresh_tracker(ctx.conn)
+    except Exception:   # the change is saved; a tracker file that can't be written must not undo it
+        log.warning("tracker not refreshed", exc_info=True)
+    return _job_row(ctx, job_id)
+
+
+def _site_settings(path: Path) -> dict:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _both(entry) -> dict:
+    entry = entry if isinstance(entry, dict) else {}
+    return {"auto_digest": entry.get("auto_digest") is not False, "auto_fill": entry.get("auto_fill") is not False}
+
+
+@handler("site_settings")
+async def site_settings(ctx: Ctx, msg: dict) -> dict:
+    """{get: true} -> {settings: {host: {auto_digest, auto_fill}}}; {host, auto_digest?, auto_fill?} sets them (both
+    default to true) and replies {host, auto_digest, auto_fill}."""
+    path = Path(ctx.home) / "data" / SITE_SETTINGS
+    if msg.get("get") is True:
+        return {"settings": {h: _both(e) for h, e in _site_settings(path).items()}}
+    host = msg.get("host")
+    host = host.strip().lower() if isinstance(host, str) else ""
+    if not host or len(host) > MAX_HOST:
+        raise HelperError(f"site_settings needs a host of 1-{MAX_HOST} characters", "bad_request")
+    given = {k: msg[k] for k in ("auto_digest", "auto_fill") if k in msg}
+    if any(not isinstance(v, bool) for v in given.values()):
+        raise HelperError("auto_digest and auto_fill must be true or false", "bad_request")
+    settings = _site_settings(path)
+    merged = {**_both(settings.get(host)), **given}
+    settings[host] = merged
+    path.parent.mkdir(parents=True, exist_ok=True)
+    _write_json(path, settings)
+    return {"host": host, **merged}

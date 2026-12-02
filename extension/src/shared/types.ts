@@ -82,7 +82,7 @@ export interface AttachReply {
  *  field into view, attach the résumé (AttachReply), or outline a field of document `doc`. */
 export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[] } | { kind: "scroll_to"; id: string }
   | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
-  | { kind: "page_text" };
+  | { kind: "page_text" } | { kind: "read_page" };
 /** A digested posting a form can be linked to. */
 export interface PostingRef { key: string; title?: string; company?: string; }
 /** The job a tab is applying for. */
@@ -165,7 +165,20 @@ export interface ResumeView {
 }
 
 /** Background to panel, over the port named "panel": the active tab of the panel's window. */
-export interface PanelPush { state: TabState | null; connected: boolean; tabId?: number; app?: AppView | null; }
+export interface PanelPush {
+  state: TabState | null; connected: boolean; tabId?: number; app?: AppView | null;
+  /** The active tab's host (none for a page without one), and its per-site settings. */
+  host?: string; site?: SiteSettings;
+  /** Automatic reading is paused until this time (ms since the epoch): Claude's usage limit was reached. */
+  pausedUntil?: number;
+}
+
+/** A job of the My jobs view (the helper's `jobs_list`). `key` is the job's dedupe key. */
+export interface JobRow { id: number; key: string; company: string; title: string; status: string; applied_at: string | null; url: string | null; }
+/** What the user turned on for one site (both on by default). */
+export interface SiteSettings { auto_digest: boolean; auto_fill: boolean; }
+/** Background to panel: the answer to a panel command that carried a `rid`. */
+export interface PanelReply { kind: "reply"; rid: number; ok: boolean; result?: unknown; error?: string; }
 /** Panel to background. */
 export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save"; key: string }
   | { kind: "scroll_to"; tabId: number; frame: number; id: string } | { kind: "fill"; tabId: number }
@@ -173,4 +186,9 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | { kind: "resume_compare" | "resume_retry" | "resume_original"; tabId: number }
   | { kind: "resume_revert"; tabId: number; block_id: string }
   | { kind: "mark_applied"; tabId: number; job_id: number }
-  | { kind: "cover_write" | "cover_regenerate"; tabId: number } | { kind: "cover_save"; tabId: number; text: string };
+  | { kind: "cover_write" | "cover_regenerate"; tabId: number } | { kind: "cover_save"; tabId: number; text: string }
+  | { kind: "jobs_load"; rid: number }
+  | { kind: "job_update"; rid: number; job_id: number; status?: string; note?: string }
+  | { kind: "settings_set"; host: string; auto_digest?: boolean; auto_fill?: boolean }
+  | { kind: "change_job"; tabId: number; key: string }
+  | { kind: "read_posting"; tabId: number };

@@ -240,3 +240,100 @@ async def test_a_job_that_is_no_longer_open_ignores_submits(ctx_job):
     reply = await sent(ctx_job, {"0:1": "Other"}, {"0:1": field("Years of Python", edited=True)})
     assert reply["result"] == {"saved": 0, "ignored": "not open"}
     assert path.read_text("utf-8") == before and "years of python" not in bank(ctx_job)
+
+
+# ---- My jobs, job updates, site settings (spec §6.8, §6.6)
+
+def add_job(c, key, status, company="Acme", title="Dev"):
+    job_id, _ = db.upsert_job(c.conn, db.Job(dedupe_key=key, company=company, title=title, source="extension",
+                                             url=f"https://{key}.example.test/", status=status))
+    return job_id
+
+
+async def call(c, kind, **msg):
+    return await app.dispatch(c, {"id": 1, "type": kind, **msg})
+
+
+async def test_jobs_list_filters_and_orders(ctx):
+    saved = add_job(ctx, "k-saved", "saved", "Saved Co")
+    add_job(ctx, "k-applying", "applying", "Applying Co")
+    applied = add_job(ctx, "k-applied", "applying", "Applied Co")
+    old = add_job(ctx, "k-old", "applying", "Old Co")
+    for j in (old, applied):
+        db.set_status(ctx.conn, j, "applied")
+    db.set_status(ctx.conn, old, "interview")
+    add_job(ctx, "k-new", "new", "New Co")
+    add_job(ctx, "k-closed", "closed", "Closed Co")
+    add_job(ctx, "k-shortlisted", "shortlisted", "Short Co")
+    db.set_status(ctx.conn, saved, "skipped", reason="x")
+    db.set_status(ctx.conn, saved, "saved")
+    r = (await call(ctx, "jobs_list"))["result"]
+    keys = [row["key"] for row in r["jobs"]]
+    assert keys == ["k-saved", "k-old", "k-applied", "k-applying"], keys   # newest event first; others excluded
+    row = r["jobs"][2]
+    assert set(row) == {"id", "key", "company", "title", "status", "applied_at", "url"}
+    assert row["id"] == applied and row["status"] == "applied" and row["applied_at"] and row["company"] == "Applied Co"
+    assert row["url"] == "https://k-applied.example.test/"
+    assert r["jobs"][3]["applied_at"] is None
+    only = (await call(ctx, "jobs_list", status="interview"))["result"]["jobs"]
+    assert [x["key"] for x in only] == ["k-old"]
+    bad = await call(ctx, "jobs_list", status="closed")
+    assert not bad["ok"] and bad["code"] == "bad_request"
+    assert not (await call(ctx, "jobs_list", status="nonsense"))["ok"]
+    assert not (await call(ctx, "jobs_list", status=5))["ok"]
+
+
+async def test_jobs_list_is_capped_at_200(ctx):
+    for i in range(205):
+        add_job(ctx, f"k{i}", "saved")
+    assert len((await call(ctx, "jobs_list"))["result"]["jobs"]) == 200
+
+
+async def test_job_update_sets_status_and_note(ctx):
+    j = add_job(ctx, "k1", "saved")
+    db.set_status(ctx.conn, j, "applied")
+    r = await call(ctx, "job_update", job_id=j, status="interview", note="Phone screen Tuesday")
+    assert r["ok"], r
+    assert r["result"]["status"] == "interview" and r["result"]["key"] == "k1"
+    assert [n["text"] for n in ctx.conn.execute("SELECT text FROM notes WHERE job_id=?", (j,))] == ["Phone screen Tuesday"]
+    assert (ctx.home / "data" / "tracker.csv").exists()
+    only_note = await call(ctx, "job_update", job_id=j, note="Another")
+    assert only_note["ok"] and only_note["result"]["status"] == "interview"
+
+
+async def test_job_update_bad_transition_is_bad_request(ctx):
+    j = add_job(ctx, "k1", "saved")
+    r = await call(ctx, "job_update", job_id=j, status="offer", note="should not be written")
+    assert not r["ok"] and r["code"] == "bad_request"
+    assert db.get_job(ctx.conn, j)["status"] == "saved"
+    assert ctx.conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0] == 0
+    for msg in ({"job_id": 999, "note": "x"}, {"job_id": j}, {"job_id": j, "note": "  "}, {"job_id": j, "status": 3},
+                {"job_id": "1", "note": "x"}, {"job_id": j, "status": "nonsense"}):
+        out = await call(ctx, "job_update", **msg)
+        assert not out["ok"] and out["code"] == "bad_request", msg
+
+
+async def test_site_settings_default_true_and_persist(ctx):
+    assert (await call(ctx, "site_settings", get=True))["result"] == {"settings": {}}
+    r = await call(ctx, "site_settings", host="Jobs.Example.TEST", auto_fill=False)
+    assert r["result"] == {"host": "jobs.example.test", "auto_digest": True, "auto_fill": False}
+    r = await call(ctx, "site_settings", host="jobs.example.test", auto_digest=False)
+    assert r["result"] == {"host": "jobs.example.test", "auto_digest": False, "auto_fill": False}   # merged
+    await call(ctx, "site_settings", host="other.test", auto_digest=False)
+    path = ctx.home / "data" / "site-settings.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "jobs.example.test": {"auto_digest": False, "auto_fill": False}, "other.test": {"auto_digest": False, "auto_fill": True}}
+    assert (await call(ctx, "site_settings", get=True))["result"]["settings"]["other.test"] == {"auto_digest": False, "auto_fill": True}
+    assert not list(path.parent.glob(".site-settings*"))   # no temp file left
+
+
+async def test_site_settings_bad_input_and_corrupt_file(ctx):
+    for msg in ({"host": ""}, {"host": "  "}, {"host": "a" * 254}, {"host": 3}, {}, {"host": "a.test", "auto_fill": "no"},
+                {"host": "a.test", "auto_digest": 1}):
+        out = await call(ctx, "site_settings", **msg)
+        assert not out["ok"] and out["code"] == "bad_request", msg
+    path = ctx.home / "data" / "site-settings.json"
+    path.write_text("{not json", encoding="utf-8")
+    assert (await call(ctx, "site_settings", get=True))["result"] == {"settings": {}}
+    assert (await call(ctx, "site_settings", host="a.test", auto_fill=False))["ok"]
+    assert json.loads(path.read_text(encoding="utf-8")) == {"a.test": {"auto_digest": True, "auto_fill": False}}

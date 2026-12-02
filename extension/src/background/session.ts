@@ -32,7 +32,7 @@ export interface AppDeps {
   ownPosting(tabId: number): Promise<PostingRef | null>;
   /** This tab's view changed. */
   changed(tabId: number): void;
-  /** Auto-fill is on for this tab's site (Task 21; on by default). */
+  /** Auto-fill is on for this tab's site (the per-site setting; on by default). */
   autoFill(tabId: number): boolean;
   /** The tab was linked to this job (resume.ts learns its résumé's state). */
   linked?(tabId: number, job: AppJob): void;
@@ -200,6 +200,42 @@ export class AppSessions {
     return this.pump(tabId, app);
   }
 
+  /** The panel's Change: the tab applies for the job with this key (a saved or applying job) from now on. Like a
+   *  relink it drops a link in flight (so does a relink that comes meanwhile, which then decides); the tab's form
+   *  is planned again for the new job once it has started. A start that fails keeps the tab's job and shows the error. */
+  change(tabId: number, key: string): Promise<LinkEnd> {
+    const app = this.apps.get(tabId);
+    if (!app) return Promise.resolve("dropped");
+    const was = app.job;
+    app.job = undefined;
+    app.links++;
+    app.version++;
+    const gen = app.links;
+    this.forgetStart(key);
+    this.set(tabId, app, { status: "linking", error: undefined });
+    const done = this.start(key).then((s): LinkEnd => {
+      if (gen !== app.links) return "dropped";
+      const job: AppJob = { job_id: s.job_id, key, title: s.title, company: s.company, ...(s.status ? { status: s.status } : {}) };
+      app.job = job;
+      app.linking = undefined;
+      app.planned = "";
+      app.stopped = false;
+      app.view = { ...blank(app.view.autoFill, job), status: "idle" };
+      this.deps.changed(tabId);
+      this.deps.linked?.(tabId, job);
+      return "linked";
+    }, (e): LinkEnd => {
+      if (gen !== app.links) return "dropped";
+      app.job = was;
+      app.linking = undefined;
+      this.set(tabId, app, { status: "error", error: toTabError(e) });
+      return "failed";
+    });
+    app.linking = { gen, done };
+    void this.pump(tabId, app);   // plans the form for the new job as soon as it is linked
+    return done;
+  }
+
   remove(tabId: number): void {
     this.apps.delete(tabId);
   }
@@ -353,6 +389,7 @@ export class AppSessions {
       this.set(tabId, app, { status: "ready", autoFill: false });
       return;
     }
+    if (!app.view.autoFill && this.deps.autoFill(tabId)) app.view = { ...app.view, autoFill: true };   // switched on since
     const password = [...app.frames.values()].some((m) => m.has_password);
     if (app.stopped && password) return;
     app.stopped = false;

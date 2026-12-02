@@ -1,11 +1,77 @@
-import type { AppView, Digest, PanelCommand, PanelPush, TabError, TabState } from "../shared/types";
+import type { AppView, Digest, JobRow, PanelCommand, PanelPush, PanelReply, TabError, TabState } from "../shared/types";
 import { answerMessage, focusOf, questionList, refocus } from "./questions";
 import { coverSection } from "./cover";
+import { changePicker, jobsSection, newJobsState } from "./jobs";
 import { recordSection } from "./record";
 import { resumeSection } from "./resume";
+import { offersRead, pauseText, readButton, siteSection } from "./site";
 
 const app = document.getElementById("app")!;
 let port: chrome.runtime.Port;
+
+// ---- requests the panel makes of the background (jobs): answered by rid
+
+let nextRid = 1;
+const pending = new Map<number, { ok(r: unknown): void; fail(e: Error): void }>();
+
+function call(make: (rid: number) => PanelCommand): Promise<unknown> {
+  const rid = nextRid++;
+  return new Promise((ok, fail) => {
+    pending.set(rid, { ok, fail });
+    try { port.postMessage(make(rid)); } catch (e) { pending.delete(rid); fail(e as Error); }
+  });
+}
+
+function onReply(m: PanelReply): void {
+  const p = pending.get(m.rid);
+  if (!p) return;
+  pending.delete(m.rid);
+  if (m.ok) p.ok(m.result); else p.fail(new Error(m.error || "failed"));
+}
+
+// ---- which view: This page, or My jobs
+
+type View = "page" | "jobs";
+let view = "page" as View;
+let last: PanelPush = { state: null, connected: true };
+const jobs = newJobsState();
+/** The Change picker of a tab's application view, with the jobs it offers. */
+let picker: { tabId: number; rows?: JobRow[]; error?: string } | null = null;
+
+const rowsOf = (r: unknown): JobRow[] => (Array.isArray((r as { jobs?: unknown })?.jobs) ? (r as { jobs: JobRow[] }).jobs : []);
+
+function loadJobs(): void {
+  call((rid) => ({ kind: "jobs_load", rid })).then(
+    (r) => { jobs.rows = rowsOf(r); jobs.error = undefined; },
+    (e: Error) => { jobs.error = e.message; },
+  ).then(() => { if (view === "jobs") draw(); });
+}
+
+function updateJob(jobId: number, change: { status?: string; note?: string }): void {
+  jobs.busy.add(jobId);
+  jobs.failed.delete(jobId);
+  draw();
+  call((rid) => ({ kind: "job_update", rid, job_id: jobId, ...change })).then(
+    () => { if (change.note) jobs.drafts.delete(jobId); jobs.busy.delete(jobId); loadJobs(); },
+    (e: Error) => { jobs.busy.delete(jobId); jobs.failed.set(jobId, e.message); if (view === "jobs") draw(); },
+  );
+}
+
+function openPicker(tabId: number): void {
+  const mine: NonNullable<typeof picker> = { tabId };
+  picker = mine;
+  call((rid) => ({ kind: "jobs_load", rid })).then(
+    (r) => { mine.rows = rowsOf(r); },
+    (e: Error) => { mine.error = e.message; },
+  ).then(() => { if (picker === mine) draw(); });
+  draw();
+}
+
+function show(next: View): void {
+  view = next;
+  if (next === "jobs") loadJobs();
+  draw();
+}
 
 /** All text goes in through textContent: digest text comes from web pages. */
 function el(tag: string, cls: string, text?: string): HTMLElement {
@@ -103,7 +169,16 @@ function appView(a: AppView, tabId: number): HTMLElement[] {
   const out: (HTMLElement | null)[] = [];
   if (a.job) {
     const what = joined([a.job.title, a.job.company], " at ") || `job ${a.job.job_id}`;
-    out.push(el("h1", "applying", `Applying for: ${what}`));   // Change (picking another saved job) comes with Task 21
+    const head = el("h1", "applying", `Applying for: ${what}`);
+    const change = el("button", "link", "Change");
+    change.addEventListener("click", () => openPicker(tabId));
+    head.append(" ", change);
+    out.push(head);
+    if (picker?.tabId === tabId) {
+      out.push(changePicker(picker.rows, picker.error, a.job.key,
+        (key) => { picker = null; port.postMessage({ kind: "change_job", tabId, key } satisfies PanelCommand); draw(); },
+        () => { picker = null; draw(); }));
+    }
   }
   const now = status(a);
   if (now) out.push(el("p", "status", now));
@@ -130,9 +205,10 @@ function appView(a: AppView, tabId: number): HTMLElement[] {
 
 // ---- rendering
 
-function render(push: PanelPush): void {
+function pageNodes(push: PanelPush): HTMLElement[] {
   const s = push.state;
   const nodes: HTMLElement[] = [];
+  if (push.pausedUntil !== undefined) nodes.push(el("p", "notice", pauseText(push.pausedUntil)));
   if (!push.connected) {
     const p = el("p", "error");
     p.append("Helper not connected — run ", el("code", "", "jf helper-install"), ", then reload the extension");
@@ -151,10 +227,40 @@ function render(push: PanelPush): void {
     // A helper-down error is already explained above.
     if (s.error && s.error.code !== "helper_disconnected") nodes.push(el("p", "error", resetMessage(s)));
   }
-  // Every push rebuilds the page: keep focus (and the caret) in the answer control the user is in.
+  // Automatic reading is off for the site or paused: the user reads the posting by hand.
+  if (push.tabId !== undefined && push.connected && offersRead(push.site?.auto_digest !== false, push.pausedUntil !== undefined, s)) {
+    nodes.push(readButton(push.tabId, (c) => port.postMessage(c satisfies PanelCommand)));
+  }
+  if (push.host && push.site) {
+    nodes.push(el("hr", ""), siteSection(push.host, push.site, (c) => port.postMessage(c satisfies PanelCommand)));
+  }
+  return nodes;
+}
+
+const NAV: [View, string][] = [["page", "This page"], ["jobs", "My jobs"]];
+
+function nav(): HTMLElement {
+  const bar = el("div", "actions nav");
+  for (const [id, label] of NAV) {
+    const b = el("button", id === view ? "save" : "link", label);
+    b.addEventListener("click", () => { if (id !== view) show(id); });
+    bar.append(b);
+  }
+  return bar;
+}
+
+function draw(): void {
+  const nodes = [nav(), ...(view === "jobs" ? [jobsSection(jobs, { update: updateJob, reload: loadJobs })] : pageNodes(last))];
+  // Every draw rebuilds the page: keep focus (and the caret) in the answer control the user is in.
   const focus = focusOf(app, document.activeElement);
   app.replaceChildren(...nodes);
   if (focus) refocus(app, focus);
+}
+
+function render(push: PanelPush): void {
+  last = push;
+  if (picker && picker.tabId !== push.tabId) picker = null;
+  if (view === "page") draw();   // My jobs does not change with the tab: it keeps the notes being typed
 }
 
 function connect(): void {
@@ -164,11 +270,16 @@ function connect(): void {
   chrome.windows.getCurrent().then((w) => {
     if (w.id !== undefined) p.postMessage({ kind: "hello", windowId: w.id } satisfies PanelCommand);
   });
-  port.onMessage.addListener((m: PanelPush | { event: string }) => {
+  port.onMessage.addListener((m: PanelPush | PanelReply | { event: string }) => {
     if ("event" in m) return;   // helper events (progress etc.) are not shown yet
+    if ("kind" in m) { onReply(m); return; }
     render(m);
   });
-  port.onDisconnect.addListener(() => setTimeout(connect, 500));   // the worker was restarted
+  port.onDisconnect.addListener(() => {   // the worker was restarted
+    for (const p of pending.values()) p.fail(new Error("the extension restarted"));
+    pending.clear();
+    setTimeout(connect, 500);
+  });
 }
 
 render({ state: null, connected: true });

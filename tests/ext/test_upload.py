@@ -653,7 +653,7 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
   const helper = [];
   window.__on = {}; window.__posted = []; window.__toFrames = []; window.__pushes = [];
   window.__helperSays = (m) => helper.forEach((f) => f(m));
-  const answer = (m) => { const r = replies[m.type]; if (r === undefined) return;
+  const answer = (m) => { const r = replies[m.type] ?? (m.type === 'site_settings' ? {settings: {}} : undefined); if (r === undefined) return;
     const result = m.type === 'fill_plan' ? {items: m.fields.map((f) => ({id: f.id, action: f.kind === 'file' ? 'leave' : 'fill', value: 'v', source: 'profile'}))} : r;
     setTimeout(() => helper.forEach((f) => f({id: m.id, ok: true, result})), 0); };
   window.chrome = {
