@@ -196,6 +196,18 @@ def test_combobox_values_read_as_displayed(page_for):
     assert by_label(snap(p))["Country"]["value"] == "Canada"
 
 
+def test_empty_combobox_value_never_label_or_hint_text(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate("""() => document.body.insertAdjacentHTML('beforeend', `
+      <div class="field">
+        <div id="city-label">City</div>
+        <input id="city" role="combobox" aria-autocomplete="list" aria-labelledby="city-label">
+        <span class="hint">Start typing your city</span>
+      </div>`)""")
+    city = by_label(snap(p))["City"]
+    assert city["kind"] == "combobox" and city["value"] == ""
+
+
 def test_react_select_lazy_options_left_unchosen(page_for):
     p = page_for("react_select.html")
     loc = by_label(snap(p))["Location (City)"]

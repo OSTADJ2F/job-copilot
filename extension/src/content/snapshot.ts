@@ -27,6 +27,8 @@ const STAND_IN = new Set<FieldKind>(["radio", "checkbox", "file", "select"]);
 const REQUIRED = /✱|^\s*\*|\*[\s:]*$/;
 const PROMPT = /^(-+|(please\s+)?(select|choose|pick)\b)/i;   // "Select One", "Select...", "-- choose --"
 const NOT_VALUE = "[class*=placeholder], [data-placeholder], [aria-live], [role=log], [role=status]";
+const VALUE_NODES = "[class*=single-value], [class*=singleValue], [class*=multi-value], [class*=multiValue], [aria-selected=true]";
+const TOGGLE = "button, svg, [class*=indicator], [class*=Indicator], [class*=toggle], [class*=Toggle]";
 const OPEN_WAIT_MS = 400;
 const CLOSE_WAIT_MS = 500;
 const counters = new WeakMap<Document, number>();
@@ -179,20 +181,26 @@ async function comboOptions(el: HTMLElement, open: boolean): Promise<string[]> {
   const userOnIt = (!!active && el.contains(active)) || el.getAttribute("aria-expanded") === "true";
   if (userOnIt || (el instanceof HTMLButtonElement && el.type === "submit" && el.form)) return [];
   probed.set(el, []);   // claimed now, so an overlapping snapshot doesn't probe it too
-  const found = await probe(el);
+  const found = await probe(el).catch((e) => { probed.delete(el); throw e; });   // a failed probe isn't remembered
   probed.set(el, found);
   return found;
 }
 
-/** What an input combobox shows beside its input (react-select empties the input on a pick): the text
- *  of its control without the input, placeholder or live-region text, up to the field's label. */
+/** What an input combobox shows as its choice beside the input (react-select empties the input on a pick):
+ *  only value-like nodes (single-value, multi-value chips, aria-selected) of its own control, climbing no
+ *  further than the ancestor that holds its toggle. Label, hint and popup text never count. */
 function chosenText(el: HTMLInputElement): string {
-  const described = new Set((el.getAttribute("aria-describedby") ?? "").split(/\s+/).filter(Boolean));
-  const skip = (n: Element): boolean => n.matches(NOT_VALUE) || described.has(n.id);
+  const root = el.getRootNode() as Root;
+  const ids = `${el.getAttribute("aria-labelledby") ?? ""} ${el.getAttribute("aria-describedby") ?? ""}`.split(/\s+/).filter(Boolean);
+  const notValue = [...labelsOf(el), ...ids.map((id) => root.getElementById(id))].filter((e): e is HTMLElement => !!e);
+  const usable = (n: Element): boolean => !n.closest("label, [role=listbox]") && !notValue.some((x) => x.contains(n));
   let box = el.parentElement;
   for (let i = 0; i < 3 && box && !box.matches("label") && !box.querySelector("label"); i++, box = box.parentElement) {
-    const t = lines(box, undefined, skip).join(" ");
-    if (t) return t;
+    const found = [...box.querySelectorAll(VALUE_NODES)].filter(usable);
+    const outer = found.filter((n) => !found.some((o) => o !== n && o.contains(n)));   // a chip, not also its label part
+    const texts = outer.map((n) => lines(n, undefined, (x) => x.matches(NOT_VALUE)).join(" ")).filter(Boolean);
+    if (texts.length) return texts.join(", ");
+    if (box.querySelector(TOGGLE)) break;   // the control ends at its toggle
   }
   return "";
 }
