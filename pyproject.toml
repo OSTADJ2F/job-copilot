@@ -3,7 +3,7 @@ name = "jobflow"
 version = "0.1.0"
 description = "Job search, autofill and tracking tools driven by Claude Code skills"
 requires-python = ">=3.13"
-dependencies = ["httpx", "PyYAML", "playwright", "claude-agent-sdk", "jsonschema", "python-docx", "pypdf"]
+dependencies = ["PyYAML", "playwright", "claude-agent-sdk", "jsonschema", "python-docx", "pypdf"]
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio"]

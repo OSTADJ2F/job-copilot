@@ -7,10 +7,7 @@
       "Edit(data/profile.yaml)",
       "Edit(data/preferences.yaml)",
       "Edit(data/answers.yaml)",
-      "Edit(data/companies.yaml)",
       "Edit(applications/**)",
-      "Write(data/scoring/**)",
-      "Edit(data/scoring/**)",
       "Write(applications/_incoming.json)",
       "Write(applications/**)",
       "Write(data/answers_incoming.json)"

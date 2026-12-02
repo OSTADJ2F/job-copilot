@@ -260,3 +260,13 @@ def test_add_from_json_list_adds_each(home, capsys, tmp_path):
     assert code == 1
     assert [r["id"] for r in out["added"]] == [1, 2]
     assert out["errors"][0]["index"] == 3
+
+
+def test_answer_add_refuses_a_password_question(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("JOBFLOW_HOME", str(tmp_path))
+    main(["init"])
+    f = tmp_path / "a.json"
+    f.write_text(json.dumps([{"q": "Create a password", "answer": "x"}]), encoding="utf-8")
+    capsys.readouterr()
+    assert main(["answer", "add", "--from-json", str(f), "--json"]) == 1
+    assert "password" in capsys.readouterr().out.lower()

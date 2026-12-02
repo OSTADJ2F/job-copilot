@@ -63,21 +63,6 @@ def _resolve(path: str) -> Path:
     return p
 
 
-_REQ_HEADING = re.compile(r"requirements|qualifications|what you.?ll need|what we.?re looking for|you have|"
-                          r"about you|who you are|must have|minimum|experience you", re.I)
-
-
-def excerpt(text: str, limit: int = 3000, head: int = 1000) -> str:
-    """Cut a long posting to `limit` chars, keeping the requirements section when it starts late."""
-    if len(text) <= limit:
-        return text
-    m = _REQ_HEADING.search(text, head)
-    if not m or m.start() < limit - 500:
-        return text[:limit]
-    marker = "\n[...]\n"
-    return text[:head] + marker + text[m.start():m.start() + limit - head - len(marker)]
-
-
 def _read_text(path: str) -> str:
     try:
         return _resolve(path).read_text(encoding="utf-8-sig")
@@ -318,131 +303,49 @@ def cmd_export(a) -> dict:
     return {"path": str(tracker_path()), "rows": n}
 
 
-# ---- fetch / companies -----------------------------------------------------
+# ---- answers bank ----------------------------------------------------------
 
-def require_setup() -> config.Preferences:
-    """fetch and batch refuse to run on the template files."""
-    try:
-        config.load_profile(config.data_dir() / "profile.yaml")
-    except config.ConfigError as e:
-        raise CommandError(f"setup not finished ({e}); run /job-setup first")
-    prefs = _prefs()
-    if not prefs.titles_include:
-        raise CommandError("no target titles in preferences.yaml (titles_include); run /job-setup first")
-    return prefs
+SECRET = re.compile(r"passw(or)?d|passcode|\bpin\b|security (code|question|answer)|social security|\bssn\b|"
+                    r"national insurance|passport (no|number)|bank account|routing number|card number|\bcvv\b", re.I)
 
 
-def _companies_path() -> Path:
-    return config.data_dir() / "companies.yaml"
-
-
-def _fetch_args(p):
-    p.add_argument("--source", help="only sources whose name contains this text")
-    p.add_argument("--import", dest="import_file",
-                   help="JSON list of postings (url, title, company, location, remote, salary_min, "
-                        "salary_max, posted_at, description, source) to run through the same pipeline")
-
-
-@command("fetch", "Pull all sources, dedupe, filter, prescore")
-@args_for(_fetch_args)
-def cmd_fetch(a) -> dict:
-    from . import search
-    from .sources import registry
-    conn = open_db()
-    prefs = require_setup()
-    if a.import_file:
-        from .sources.importfile import ImportSource
-        path = _resolve(a.import_file)
-        if not path.exists():
-            raise CommandError(f"{a.import_file} not found")
-        return search.run_fetch(conn, [ImportSource(path)], prefs, client=None)
-    sources = registry.build_sources(config.load_companies(_companies_path()), prefs)
-    if a.source:
-        sources = [s for s in sources if a.source.lower() in s.name.lower()]
-    if not sources:
-        raise CommandError("no sources to fetch: add companies with `jobflow companies add <name or careers URL>` "
-                           "or turn an aggregator on in preferences.yaml `sources`")
-    with registry.make_client() as client:
-        return search.run_fetch(conn, sources, prefs, client)
-
-
-def _triage_args(p):
-    p.add_argument("file", help="JSON list of connector search results (url, title, company, location)")
-
-
-@command("triage", "Which connector results are new and pass the filters (worth a details call)")
-@args_for(_triage_args)
-def cmd_triage(a) -> dict:
-    """Connector searches return titles only; full descriptions cost one call each. Fetch details only
-    for results that are not already tracked and pass the title/location filters."""
-    from . import search
-    from .sources.importfile import ImportSource
-    conn = open_db()
-    prefs = require_setup()
-    path = _resolve(a.file)
-    if not path.exists():
-        raise CommandError(f"{a.file} not found")
-    src = ImportSource(path)
-    index = search.JobIndex(conn)
-    worth, known, filtered = [], 0, 0
-    for raw in src.fetch():
-        row, _ = index.find(raw, pipeline.dedupe_key(raw.company, raw.title, raw.location))
-        if row:
-            known += 1
-        elif pipeline.hard_filter(raw, prefs):
-            filtered += 1
-        else:
-            worth.append(raw.url)
-    return {"fetch_details": worth, "known": known, "filtered": filtered, "errors": src.item_errors}
-
-
-def _companies_args(p):
+def _answer_args(p):
     p.add_argument("action", choices=["add", "list"])
-    p.add_argument("target", nargs="?", help="company name or careers-page URL")
-    p.add_argument("--name", help="display name when adding by URL")
+    p.add_argument("--from-json", help='JSON list [{"q", "answer", "kind"?, "options"?, "scope"?}]')
 
 
-@command("companies", "Manage the company watchlist")
-@args_for(_companies_args)
-def cmd_companies(a) -> dict:
-    from .sources import registry
-    open_db()
-    path = _companies_path()
-    watch = config.load_companies(path)
+@command("answer", "Save answers to the answers bank")
+@args_for(_answer_args)
+def cmd_answer(a) -> dict:
+    path = config.data_dir() / "answers.yaml"
+    bank = config.load_answers(path)
     if a.action == "list":
-        return {"companies": watch}
-    if not a.target:
-        raise CommandError("give a company name or its careers-page URL")
-    hit = registry.detect_ats(a.target)
-    if hit:
-        ats, slug = hit
-        name = a.name or slug
-    else:
-        with registry.make_client() as client:
-            found = registry.probe(a.target, client)
-        if not found:
-            raise CommandError(f"no public Greenhouse, Lever or Ashby board found for '{a.target}'; "
-                               "pass its careers page URL instead")
-        ats, slug, _ = found
-        name = a.name or a.target
-    if any((c["ats"], c["slug"]) == (ats, slug) for c in watch):
-        return {"name": name, "ats": ats, "slug": slug, "added": False}
-    watch.append({"name": name, "ats": ats, "slug": slug})
-    config.save_companies(path, watch)
-    return {"name": name, "ats": ats, "slug": slug, "added": True}
+        return {"answers": [{k: v for k, v in x.__dict__.items() if k != "extra"} for x in bank]}
+    if not a.from_json:
+        raise CommandError("give --from-json with a list of answers")
+    items = json.loads(_read_text(a.from_json))
+    if not isinstance(items, list):
+        raise CommandError("--from-json must hold a JSON list")
+    saved = 0
+    for i, it in enumerate(items, 1):
+        if not isinstance(it, dict) or not it.get("q") or it.get("answer") in (None, ""):
+            raise CommandError(f"entry {i} needs q and answer")
+        if SECRET.search(str(it["q"])):
+            raise CommandError(f"entry {i} asks for a password or other secret; those are never saved. "
+                               "Use the assisted path and let the user type it")
+        kind = it.get("kind", "factual")
+        if kind not in config.ANSWER_KINDS:
+            raise CommandError(f"entry {i}: kind must be one of {', '.join(sorted(config.ANSWER_KINDS))}")
+        ans = config.Answer(q=config.normalize_question(it["q"]), answer=it["answer"], kind=kind,
+                            options_seen=list(it.get("options") or []), scope=it.get("scope", "global"),
+                            source=it.get("source", "user"))
+        bank = [b for b in bank if not (b.q == ans.q and b.scope == ans.scope)] + [ans]
+        saved += 1
+    config.save_answers(path, bank)
+    return {"saved": saved, "total": len(bank)}
 
 
-# ---- scoring ---------------------------------------------------------------
-
-VERDICTS = {"apply", "maybe", "skip"}
-DESC_LIMIT = 3000
-
-
-def _scoring_dir() -> Path:
-    d = config.data_dir() / "scoring"
-    d.mkdir(parents=True, exist_ok=True)
-    return d
-
+# ---- scorer-vs-decisions numbers (the dashboard's calibration table) -------
 
 DECISIONS = "('approved','skipped','applied')"     # applying straight from the shortlist is an approval
 
@@ -455,12 +358,6 @@ def _decisions(conn):
         "e.note AS reason, e.id AS event_id FROM events e JOIN jobs j ON j.id = e.job_id "
         f"WHERE e.id IN (SELECT max(id) FROM events WHERE to_status IN {DECISIONS} GROUP BY job_id) "
         "ORDER BY e.id DESC").fetchall()
-
-
-def _feedback(conn, n: int) -> list[dict]:
-    """One row per job: its latest decision, with the score and verdict the scorer gave it."""
-    return [{k: r[k] for k in ("id", "company", "title", "score", "verdict", "decision", "reason")}
-            for r in _decisions(conn)[:n]]
 
 
 def calibration(conn) -> dict:
@@ -489,126 +386,3 @@ def skip_reasons(conn, n: int = 5) -> list[dict]:
             counts[key] = counts.get(key, 0) + 1
     top = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]
     return [{"reason": k, "count": c} for k, c in top]
-
-
-def _feedback_args(p):
-    p.add_argument("--last", type=int, default=20)
-
-
-@command("feedback", "Recent approve/skip decisions, for the scorer")
-@args_for(_feedback_args)
-def cmd_feedback(a) -> dict:
-    return {"feedback": _feedback(open_db(), a.last)}
-
-
-def _batch_args(p):
-    p.add_argument("--size", type=int, default=15, help="jobs per batch file")
-    p.add_argument("--max", type=int, default=60, help="jobs in total")
-    p.add_argument("--rescore", action="store_true",
-                   help="also re-score undecided jobs (scored, shortlisted) after a profile or preference change")
-
-
-@command("batch", "Write scoring batches for new jobs")
-@args_for(_batch_args)
-def cmd_batch(a) -> dict:
-    conn = open_db()
-    prefs = require_setup()
-    # jobs added by hand (no prescore) first: the user picked those
-    statuses = "('new','scored','shortlisted')" if a.rescore else "('new')"
-    rows = conn.execute(f"SELECT * FROM jobs WHERE status IN {statuses} "
-                        "ORDER BY prescore IS NOT NULL, prescore DESC, id LIMIT ?", (a.max,)).fetchall()
-    d = _scoring_dir()
-    for old in d.glob("batch-*"):
-        old.unlink()
-    if not rows:
-        return {"jobs": 0, "batches": []}
-    rubric = {k: getattr(prefs, k) for k in ("titles_include", "titles_exclude", "must_have", "nice_to_have",
-                                             "dealbreakers", "locations", "remote", "min_salary")}
-    feedback = _feedback(conn, 20)
-    paths = []
-    for n, start in enumerate(range(0, len(rows), a.size), 1):
-        jobs = []
-        for r in rows[start:start + a.size]:
-            desc = ""
-            if r["jd_path"] and (config.home() / r["jd_path"]).exists():
-                desc = excerpt((config.home() / r["jd_path"]).read_text(encoding="utf-8"), DESC_LIMIT)
-            jobs.append({k: r[k] for k in ("id", "company", "title", "location", "remote", "salary_min",
-                                           "salary_max", "posted_at", "prescore")} | {"description": desc})
-        path = (d / f"batch-{n}.json").resolve()
-        scores = (d / f"batch-{n}.scores.jsonl").resolve()
-        path.write_text(json.dumps({"scores_file": str(scores), "rubric": rubric, "feedback": feedback,
-                                    "jobs": jobs}, ensure_ascii=False, indent=1), encoding="utf-8")
-        paths.append(str(path))
-    return {"jobs": len(rows), "batches": paths}
-
-
-def _check_score(item) -> dict:
-    if not isinstance(item, dict):
-        raise ValueError("each line must be a JSON object")
-    if not isinstance(item.get("id"), int):
-        raise ValueError("'id' must be a job id number")
-    s = item.get("score")
-    if not isinstance(s, int) or isinstance(s, bool) or not 0 <= s <= 100:
-        raise ValueError("'score' must be a whole number 0-100")
-    flags = item.get("flags") or []
-    if not isinstance(flags, list):
-        raise ValueError("'flags' must be a list")
-    # the verdict follows from the score, so a posting cannot talk its way onto the shortlist
-    verdict = "apply" if s >= 70 else "maybe" if s >= 50 else "skip"
-    return {"id": item["id"], "score": s, "verdict": verdict,
-            "why": str(item.get("why") or "")[:120], "flags": [str(f) for f in flags]}
-
-
-def _score_args(p):
-    src = p.add_mutually_exclusive_group(required=True)
-    src.add_argument("--file", help="JSONL file of scores")
-    src.add_argument("--stdin", action="store_true", help="read JSONL from stdin")
-    p.add_argument("--batch", help="batch file the scores belong to; ids outside it are rejected")
-
-
-@command("score", "Store scorer output (JSONL)")
-@args_for(_score_args)
-def cmd_score(a) -> dict:
-    import sys
-    text = sys.stdin.read() if a.stdin else _read_text(a.file)
-    allowed = None
-    if a.batch:
-        allowed = {j["id"] for j in json.loads(_read_text(a.batch))["jobs"]}
-    conn = open_db()
-    stored, errors = 0, []
-    for n, line in enumerate(text.splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            item = _check_score(json.loads(line))
-            if allowed is not None and item["id"] not in allowed:
-                raise ValueError(f"job {item['id']} is not in this batch")
-            job = db.get_job(conn, item["id"])
-            db.update_job(conn, item["id"], score=item["score"], verdict=item["verdict"], why=item["why"],
-                          flags=json.dumps(item["flags"]))
-            if job["status"] == "new":
-                db.set_status(conn, item["id"], "scored")
-            stored += 1
-        except (ValueError, db.NotFound, db.TransitionError) as e:
-            errors.append({"line": n, "error": str(e)})
-    refresh_tracker(conn)
-    return {"stored": stored, "errors": errors, "_exit": 1 if errors else 0}
-
-
-@command("shortlist", "Keep the best scored jobs on the shortlist")
-def cmd_shortlist(a) -> dict:
-    """Top N over scored + shortlisted; a better new job displaces the weakest one."""
-    conn = open_db()
-    size = _prefs().shortlist_size
-    top = [r["id"] for r in conn.execute(
-        "SELECT id FROM jobs WHERE status IN ('scored','shortlisted') AND verdict IN ('apply','maybe') "
-        "ORDER BY score DESC, id LIMIT ?", (size,))]
-    current = [r["id"] for r in conn.execute("SELECT id FROM jobs WHERE status='shortlisted' ORDER BY id")]
-    dropped = [i for i in current if i not in top]
-    added = [i for i in top if i not in current]
-    for job_id in dropped:
-        db.set_status(conn, job_id, "scored")
-    for job_id in added:
-        db.set_status(conn, job_id, "shortlisted")
-    refresh_tracker(conn)
-    return {"shortlisted": added, "dropped": dropped, "total_shortlisted": len(top)}

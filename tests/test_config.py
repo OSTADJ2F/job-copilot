@@ -122,3 +122,11 @@ def test_a_failed_write_leaves_the_bank_intact(tmp_path, monkeypatch):
     with pytest.raises(OSError):
         config.save_answers(path, [config.Answer(q="a", answer="No")])
     assert path.read_bytes() == before and [p.name for p in tmp_path.iterdir()] == ["answers.yaml"]
+
+
+def test_bad_eeo_fallback_is_rejected_by_check(tmp_path):
+    p = tmp_path / "profile.yaml"
+    p.write_text(yaml.safe_dump({"identity": {"first_name": "A", "last_name": "B", "email": "a@x.test"},
+                                 "eeo_if_no_decline": {"gender": "Male"}}), encoding="utf-8")
+    with pytest.raises(config.ConfigError, match="eeo_if_no_decline"):
+        config.load_profile(p)

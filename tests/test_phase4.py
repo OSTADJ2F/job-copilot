@@ -38,19 +38,6 @@ def run(capsys, *args):
 
 # ---- Task 17: feedback and calibration ----------------------------------------------------------
 
-def test_feedback_one_row_per_job_latest_decision(conn, capsys):
-    a = job(conn, 1, "apply", 80)
-    b = job(conn, 2, "maybe", 60)
-    db.set_status(conn, a, "approved")
-    db.set_status(conn, a, "skipped", reason="changed my mind: on-site")
-    db.set_status(conn, b, "skipped", reason="too junior")
-    _, out = run(capsys, "feedback")
-    rows = {r["id"]: r for r in out["feedback"]}
-    assert len(out["feedback"]) == 2
-    assert rows[a]["decision"] == "skipped" and rows[a]["reason"] == "changed my mind: on-site"
-    assert rows[a]["verdict"] == "apply" and rows[a]["score"] == 80
-
-
 def test_stats_approval_rate_by_verdict(conn, capsys):
     a1, a2, a3 = (job(conn, i, "apply", 80) for i in (1, 2, 3))
     m1 = job(conn, 4, "maybe", 60)
@@ -139,40 +126,6 @@ def _profile(home, variants=None):
 VARIANTS = {"data (engineer|scientist)": "resumes/data.pdf"}
 
 
-def test_resume_variant_chosen_by_title(home):
-    from jobflow import config
-    from jobflow.apply_cmds import resume_for
-    _profile(home, VARIANTS)
-    prof = config.load_profile(home / "data" / "profile.yaml")
-    name, path = resume_for(prof, "Senior Data Engineer")
-    assert name == "data (engineer|scientist)" and path == (home / "data" / "resumes" / "data.pdf").resolve()
-
-
-def test_default_resume_when_no_variant_matches(home):
-    from jobflow import config
-    from jobflow.apply_cmds import resume_for
-    _profile(home, VARIANTS)
-    prof = config.load_profile(home / "data" / "profile.yaml")
-    assert resume_for(prof, "Backend Engineer") == ("default", (home / "data" / "resumes" / "resume.pdf").resolve())
-
-
-def test_packet_records_resume_variant(home, conn, capsys):
-    from jobflow.commands import job_dir
-    _profile(home, VARIANTS)
-    jid = job(conn, 1, "apply", 90, status="approved", company="Acme", title="Data Engineer")
-    d = job_dir(jid, "Acme", "Data Engineer")
-    d.mkdir(parents=True)
-    (d / "form.json").write_text(json.dumps([
-        {"key": "first_name", "label": "First Name", "type": "text", "required": True, "selector": "#first_name"},
-        {"key": "resume", "label": "Resume", "type": "file", "selector": "#resume"}]), encoding="utf-8")
-    code, out = run(capsys, "packet", str(jid))
-    assert code == 0, out
-    assert db.get_application(conn, jid)["resume_variant"] == "data (engineer|scientist)"
-    pk = json.loads((d / "packet.json").read_text(encoding="utf-8"))
-    assert pk["resume_path"].endswith("data.pdf")
-    assert [f["value"] for f in pk["fields"] if f["key"] == "resume"][0].endswith("data.pdf")
-
-
 def test_check_rejects_bad_variant_pattern(home, capsys):
     _profile(home, {"data (": "resumes/data.pdf"})
     code, out = run(capsys, "check")
@@ -214,19 +167,6 @@ def test_interview_later_rejected_still_counts(conn, capsys):
     assert out["by_verdict"]["apply"]["interviews"] == 1
 
 
-def test_form_names_the_chosen_resume(home, conn, capsys, monkeypatch):
-    from jobflow import apply_cmds
-    from jobflow.forms import schema
-    _profile(home, VARIANTS)
-    (home / "data" / "resumes" / "data.pdf").unlink()            # the variant was never copied
-    jid = job(conn, 1, "apply", 90, status="approved", title="Data Engineer")
-    monkeypatch.setattr(apply_cmds, "get_fields", lambda j: [schema.Field(
-        key="resume", label="Resume", type="file", required=True, options=[], selector="#resume")])
-    code, out = run(capsys, "form", str(jid))
-    assert code == 0 and out["resume_found"] is False
-    assert out["resume_path"] == "resumes/data.pdf" and out["resume_variant"] == "data (engineer|scientist)"
-
-
 def test_dashboard_error_does_not_fail_a_committed_change(home, conn, capsys, monkeypatch):
     import sqlite3
     from jobflow import dashboard
@@ -241,39 +181,3 @@ def test_dashboard_error_does_not_fail_a_committed_change(home, conn, capsys, mo
 
 # ---- triage: which connector results deserve a details call -------------------------------------
 
-def test_triage_lists_only_new_results_that_pass_the_filters(home, conn, capsys):
-    pr = yaml.safe_load((home / "data" / "preferences.yaml").read_text(encoding="utf-8"))
-    pr.update(titles_include=["software developer"], titles_exclude=["senior"], locations=["Canada"])
-    (home / "data" / "preferences.yaml").write_text(yaml.safe_dump(pr), encoding="utf-8")
-    _profile(home)
-    job(conn, 9, company="Known Co", title="Software Developer", url="https://jobs.test/known")
-    db.update_job(conn, 1, location="Toronto, ON")
-    items = [
-        {"url": "https://to.indeed.test/a", "title": "Junior Software Developer", "company": "PK", "location": "Calgary, AB"},
-        {"url": "https://to.indeed.test/b", "title": "Senior Software Developer", "company": "X", "location": "Toronto, ON"},
-        {"url": "https://to.indeed.test/c", "title": "Software Developer", "company": "Y", "location": "Austin, TX"},
-        {"url": "https://to.indeed.test/d", "title": "Software Developer", "company": "Known Co", "location": "Toronto, ON"},
-        {"url": "https://to.indeed.test/e", "title": "Accountant", "company": "Z", "location": "Halifax, NS"},
-    ]
-    f = home / "data" / "scoring" / "indeed.json"
-    f.parent.mkdir(parents=True, exist_ok=True)
-    f.write_text(json.dumps(items), encoding="utf-8")
-    code, out = run(capsys, "triage", str(f))
-    assert code == 0, out
-    assert out["fetch_details"] == ["https://to.indeed.test/a"]
-    assert out["known"] == 1 and out["filtered"] == 3
-
-
-def test_batch_rescore_includes_undecided_scored_jobs(home, conn, capsys):
-    _profile(home)
-    pr = yaml.safe_load((home / "data" / "preferences.yaml").read_text(encoding="utf-8"))
-    pr["titles_include"] = ["engineer"]
-    (home / "data" / "preferences.yaml").write_text(yaml.safe_dump(pr), encoding="utf-8")
-    a = job(conn, 1, "skip", 20, status="scored")
-    b = job(conn, 2, "maybe", 55, status="shortlisted")
-    c = job(conn, 3, "apply", 80, status="approved")
-    _, out = run(capsys, "batch")
-    assert out["jobs"] == 0
-    _, out = run(capsys, "batch", "--rescore")
-    ids = {j["id"] for j in json.loads(open(out["batches"][0], encoding="utf-8").read())["jobs"]}
-    assert ids == {a, b}
