@@ -356,6 +356,20 @@ def test_auto_fill_off_for_a_site_shows_the_fill_button_and_fills_when_asked(pag
     assert p.evaluate("window.__pushes.at(-1).app.autoFill") is True
 
 
+def test_an_iframe_only_form_follows_its_tabs_site_settings(page_for, dom_bundle):
+    # after a worker restart only the form's iframe reports: the tab's URL (the company's page) still names the site
+    p = background(page_for, dom_bundle, {
+        "site_settings": {"settings": {"careers.acme.example.test": {"auto_digest": True, "auto_fill": False}}},
+        "start_application": STARTED, "fill_plan": "computed", "link": {"found": True, "key": "url:acme"}})
+    frame_form = form(3, [fld("3:0")]) | {"url": "https://boards.greenhouse.io/embed/job_app?for=acme"}
+    p.evaluate("""([m, url]) => new Promise((reply) => {
+      const r = window.__on.message[0](m, {tab: {id: 7, url}, frameId: 3}, reply); if (r !== true) setTimeout(() => reply(null), 50); })""",
+               [frame_form, "https://careers.acme.example.test/jobs/1"])
+    p.wait_for_function("window.__pushes.at(-1).app && ['ready', 'done'].includes(window.__pushes.at(-1).app.status)")
+    assert p.evaluate("window.__pushes.at(-1).app.status") == "ready"
+    assert not [m for m in p.evaluate("window.__posted") if m["type"] == "fill_plan"]
+
+
 def test_the_panels_jobs_requests_are_answered_with_their_rid_and_change_relinks(page_for, dom_bundle):
     url = "https://acme.example.test/apply"
     jobs = {"jobs": [row()]}

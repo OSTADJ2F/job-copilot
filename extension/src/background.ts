@@ -315,7 +315,7 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
   const tabId = sender.tab?.id;
   const frameId = sender.frameId ?? 0;
   if (tabId === undefined) return undefined;
-  if (frameId === 0) noteHost(tabId, sender.tab?.url);
+  noteHost(tabId, sender.tab?.url);   // the tab's URL, whichever frame wrote (an iframe's form follows its tab's site)
   switch (m?.kind) {
     case "page":
       if (frameId === 0 && sender.tab?.url === m.url) void autoDigest(tabId, m);   // else the tab has navigated on since
