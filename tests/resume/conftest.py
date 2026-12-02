@@ -1,12 +1,25 @@
-"""Résumé fixtures: a small master résumé shaped like a real one (Word-made, tables for layout)."""
+"""Résumé fixtures: a small master résumé shaped like a real one (Word-made, tables for layout), a home
+holding it with a current résumé map, and a fake PDF renderer."""
+import json
+import shutil
+import threading
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import NamedTuple
 
 import pytest
+import yaml
 from docx import Document
 from docx.opc.constants import RELATIONSHIP_TYPE as RT
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
 from docx.shared import Pt, RGBColor
+
+from jobflow import commands, db
+from jobflow.cli import main
+from jobflow.resume import render
+from jobflow.resume.blocks import extract_blocks, file_sha256, plain_text
+from jobflow.resume.resume_map import save_map
 
 # The template's bullet list. Word gives every bullet list in a document the same numId, so both lists
 # here share it too.
@@ -78,3 +91,97 @@ def make_resume_docx(path: Path) -> Path:
 @pytest.fixture
 def docx(tmp_path) -> Path:
     return make_resume_docx(tmp_path / "master" / "resume.docx")
+
+
+# The blocks of make_resume_docx a résumé map makes editable: the summary, the bullets and the skills values.
+SUMMARY_ID, SKILL_IDS = "p2.r0-0", ("p11.r1-1", "p12.r1-1")
+EDITABLE = [SUMMARY_ID, "p5.r0-0", "p6.r0-0", "p7.r0-0", "p9.r0-0", "p10.r0-0", *SKILL_IDS]
+
+
+def _role(block_id: str) -> str:
+    if block_id not in EDITABLE:
+        return "locked"
+    return "summary" if block_id == SUMMARY_ID else "skills_value" if block_id in SKILL_IDS else "bullet"
+
+
+def fixture_map(master: Path, pages: int | None = 1) -> dict:
+    """A current résumé map for a make_resume_docx résumé, with its page count cached when `pages` is given."""
+    blocks = {b.id: {"editable": b.id in EDITABLE, "role": _role(b.id), "text": b.text}
+              for b in extract_blocks(master)}
+    out = {"sha256": file_sha256(master), "blocks": blocks}
+    if pages is not None:
+        out["pages"] = pages
+    return out
+
+
+def save_current_map(home: Path, pages: int | None = 1) -> dict:
+    """Save fixture_map for the master résumé in `home` as data/resume-map.yaml."""
+    built = fixture_map(Path(home) / "data" / "resumes" / "resume.docx", pages)
+    save_map(home, built)
+    return built
+
+
+@dataclass
+class FakeRender:
+    """Stands in for render.render_pdf: writes a stub PDF and returns the next scripted page count, or `default`
+    once the script runs out. Records each call's paths, the text of the .docx it was given, and whether it ran
+    on the main thread (the event loop's, in tests)."""
+    pages: list[int] = field(default_factory=list)
+    default: int = 1
+    calls: list[tuple[Path, Path]] = field(default_factory=list)
+    texts: list[str] = field(default_factory=list)
+    on_main_thread: list[bool] = field(default_factory=list)
+
+    def __call__(self, docx: Path, pdf: Path, timeout_s: int = 60, **_) -> int:
+        docx, pdf = Path(docx), Path(pdf)
+        self.calls.append((docx, pdf))
+        self.texts.append(plain_text(docx))
+        self.on_main_thread.append(threading.current_thread() is threading.main_thread())
+        pdf.parent.mkdir(parents=True, exist_ok=True)
+        pdf.write_bytes(b"%PDF-1.4\n% stub\n")
+        return self.pages.pop(0) if self.pages else self.default
+
+
+@pytest.fixture
+def fake_render(monkeypatch) -> FakeRender:
+    """render.render_pdf replaced by a FakeRender, so no test starts Word or LibreOffice."""
+    fake = FakeRender()
+    monkeypatch.setattr(render, "render_pdf", fake)
+    return fake
+
+
+class ResumeHome(NamedTuple):
+    home: Path
+    job_id: int
+
+
+POSTING = "Acme is hiring a backend developer in Toronto. Python, PostgreSQL and Kubernetes required."
+DIGEST = {"title": "Backend Developer", "company": "Acme", "stack": ["Python", "PostgreSQL", "Kubernetes"]}
+
+
+@pytest.fixture
+def home_with_resume(tmp_path, monkeypatch, docx, fake_render) -> ResumeHome:
+    """An initialised home: a profile, the `docx` fixture as the master résumé, a current résumé map (page count
+    cached as 1), and one `applying` job with a posting and a digest. Renders are faked."""
+    home = tmp_path / "home"
+    monkeypatch.setenv("JOBFLOW_HOME", str(home))
+    main(["init"])
+    data = home / "data"
+    profile = yaml.safe_load((data / "profile.yaml").read_text(encoding="utf-8"))
+    profile["identity"].update(first_name="Sam", last_name="Rivera", email="sam@example.test")
+    profile["skills"]["core"] = ["Python", "PostgreSQL", "Docker", "Go"]
+    (data / "profile.yaml").write_text(yaml.safe_dump(profile, sort_keys=False, allow_unicode=True),
+                                       encoding="utf-8")
+    (data / "resumes").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(docx, data / "resumes" / "resume.docx")
+    save_current_map(home)
+    conn = db.connect(data / "jobs.db")
+    try:
+        job_id, _ = db.upsert_job(conn, db.Job(
+            dedupe_key="url:jobs.example.test/acme/1", company="Acme", title="Backend Developer",
+            source="extension", location="Toronto, ON", url="https://jobs.example.test/acme/1",
+            apply_url="https://jobs.example.test/acme/1", status="applying", digest=json.dumps(DIGEST)))
+        commands.save_description(conn, job_id, POSTING)
+    finally:
+        conn.close()
+    return ResumeHome(home, job_id)

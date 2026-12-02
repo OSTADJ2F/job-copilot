@@ -1,7 +1,8 @@
 """The résumé map: which blocks of the résumé tailoring may edit.
 
 Claude classifies each block once; code then forces the safe locks whatever Claude says. The map is
-kept in data/resume-map.yaml, keyed by the résumé file's sha256, so a changed résumé needs a new map."""
+kept in data/resume-map.yaml, keyed by the résumé file's sha256, so a changed résumé needs a new map.
+Tailoring caches the résumé's page count there too, as the top-level `pages`."""
 import json
 import os
 import re
@@ -11,6 +12,7 @@ from pathlib import Path
 import yaml
 from docx import Document
 
+from jobflow import config
 from jobflow.helper.claude import Runner, data_block
 from jobflow.resume.blocks import Block, _scan, file_sha256, is_bold
 
@@ -143,6 +145,36 @@ def save_map(home: Path, resume_map: dict) -> None:
 
 def is_current(resume_map: dict | None, resume: Path) -> bool:
     return bool(resume_map) and resume_map.get("sha256") == file_sha256(resume)
+
+
+def master_resume(home: Path) -> Path:
+    """The master résumé: profile `resumes.default` (relative to data/) when it is a .docx, else
+    data/resumes/resume.docx. The template's default is a .pdf, which cannot be tailored."""
+    data = Path(home) / "data"
+    try:
+        raw = config._read_yaml(data / "profile.yaml")
+    except (config.ConfigError, OSError, UnicodeDecodeError):
+        raw = None
+    if isinstance(raw, dict):
+        chosen = config.Profile(raw).get("resumes.default")
+        if isinstance(chosen, str) and chosen.lower().endswith(".docx"):
+            return data / chosen
+    return data / "resumes" / "resume.docx"
+
+
+def get_pages(resume_map: dict | None) -> int | None:
+    """The résumé's page count cached in its map, or None."""
+    pages = (resume_map or {}).get("pages")
+    return pages if isinstance(pages, int) and not isinstance(pages, bool) and pages > 0 else None
+
+
+def set_pages(home: Path, sha: str, pages: int) -> None:
+    """Cache the page count of the résumé whose sha256 is `sha` in its saved map (atomically). A map made for
+    another résumé since then is left alone."""
+    current = load_map(home)
+    if current is not None and current.get("sha256") == sha:
+        current["pages"] = pages
+        save_map(home, current)
 
 
 def set_editable(resume_map: dict, resume: Path, block_id: str, editable: bool,

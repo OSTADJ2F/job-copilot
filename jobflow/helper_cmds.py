@@ -58,18 +58,9 @@ def cmd_helper_install(a) -> dict:
 
 
 def _resume_file() -> Path:
-    """The résumé to map: profile `resumes.default` (relative to data/) when it is a .docx, else
-    data/resumes/resume.docx. The template's default is a .pdf, which cannot be tailored."""
-    default = "resumes/resume.docx"
-    try:
-        raw = config._read_yaml(config.data_dir() / "profile.yaml")
-    except config.ConfigError:
-        raw = None
-    if isinstance(raw, dict):
-        chosen = config.Profile(raw).get("resumes.default")
-        if isinstance(chosen, str) and chosen.lower().endswith(".docx"):
-            default = chosen
-    return config.data_dir() / default
+    """The résumé to map: the master résumé tailoring uses (see resume_map.master_resume)."""
+    from .resume import resume_map
+    return resume_map.master_resume(config.home())
 
 
 def _resume_map_args(p) -> None:
