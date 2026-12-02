@@ -1,8 +1,8 @@
 import type { FormMessage, ItemResult, PlanItem } from "../shared/types";
 import { isApplicationForm, isPosting, onBoard } from "./detect";
-import { applyItems, type Ask } from "./fill";
+import { applyItems, DOC, type Ask } from "./fill";
 import { norm } from "./labels";
-import { jsonLd, visibleMainText } from "./pagetext";
+import { formFreeText, headingsOf, jsonLd } from "./pagetext";
 import { formSignals, hasPassword, snapshotFields } from "./snapshot";
 
 /*
@@ -54,7 +54,8 @@ export class FormSession {
   private active = false;   // this document has held an application form
   private sent = "";        // the field IDs last sent, sorted
   private busy = 0;
-  private running: Promise<void> | null = null;
+  private lock: Promise<unknown> = Promise.resolve();   // reads and fills take turns
+  private reading: Promise<void> | null = null;          // a read waiting for its turn or running
   private again = false;
   private stopWatch = (): void => {};
 
@@ -71,30 +72,36 @@ export class FormSession {
     this.stopWatch();
   }
 
-  /** Reads the form again (one read at a time; a request during one runs once more after it). */
+  /** Reads the form again. Reads and fills take turns, so a combobox probe and a fill never overlap; a request
+   *  while a read waits or runs reads once more after it. */
   check(): Promise<void> {
-    if (this.running) {
+    if (this.reading) {
       this.again = true;
-      return this.running;
+      return this.reading;
     }
-    this.running = (async () => {
+    this.reading = this.turn(async () => {
       do {
         this.again = false;
         await this.read().catch((e) => console.debug("Job Copilot: reading the form failed", e));
       } while (this.again);
-    })().finally(() => { this.running = null; });
-    return this.running;
+    }).finally(() => { this.reading = null; });
+    return this.reading;
   }
 
-  /** Applies plan items (after a read in progress, so a combobox probe and a fill never overlap), then looks
-   *  again once the page settles, for fields the fill revealed. */
-  async fill(items: PlanItem[], ask?: Ask): Promise<ItemResult[]> {
+  /** Applies plan items made for document `doc` (in its turn), then looks again once the page settles, for
+   *  fields the fill revealed. */
+  async fill(items: PlanItem[], ask?: Ask, doc?: string): Promise<ItemResult[]> {
     try {
-      await this.running;
-      return await this.during(() => applyItems(items, { ask }));
+      return await this.turn(() => this.during(() => applyItems(items, { ask, doc })));
     } finally {
       setTimeout(() => void this.check(), this.opts.quietMs ?? QUIET_MS);
     }
+  }
+
+  private turn<T>(work: () => Promise<T>): Promise<T> {
+    const run = this.lock.then(work);
+    this.lock = run.catch(() => undefined);
+    return run;
   }
 
   /** Sends the form's fields when their IDs changed; a form that went away (a dialog closed) is sent once with
@@ -109,8 +116,8 @@ export class FormSession {
     const ids = fields.map((f) => f.id).sort().join(" ");
     if (ids === this.sent) return;
     this.sent = ids;
-    this.port.send({ kind: "form", frame, url, fields, has_password: hasPassword(this.doc),
-      text: visibleMainText(this.doc), jsonld: jsonLd(this.doc) });
+    this.port.send({ kind: "form", doc: DOC, frame, url, fields, has_password: hasPassword(this.doc),
+      title: this.doc.title, headings: headingsOf(this.doc), text: formFreeText(this.doc), jsonld: jsonLd(this.doc) });
   }
 
   private async during<T>(work: () => Promise<T>): Promise<T> {

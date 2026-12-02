@@ -11,16 +11,20 @@ import type {
  * what it did, which becomes the panel's view. Plans run one at a time per tab; forms that arrive meanwhile
  * are planned together afterwards. The same questions again (new field IDs, but the same kinds, labels,
  * sections and options: the page re-rendered them) are not planned again until the tab loads a new page, so
- * a page that re-renders after every fill can't loop. A not_application_form refusal (a password field in
- * some frame) stops filling silently until no frame shows a password. Everything outside (helper, frames,
- * tabs, panel) comes in through AppDeps, so this runs in tests.
+ * a page that re-renders after every fill can't loop. Field IDs restart in every document, so each frame's
+ * plan goes back only while that frame still shows the document the plan was made for (`doc`). A
+ * not_application_form refusal (a password field in some frame) stops filling silently until no frame shows
+ * a password. Everything outside (helper, frames, tabs, panel) comes in through AppDeps, so this runs in tests.
  */
+
+type LinkEnd = "linked" | "failed" | "dropped";
 
 export interface AppDeps {
   /** A helper request. */
   ask(type: string, payload: object): Promise<unknown>;
-  /** Sends one frame its items; resolves with what it did, or null when the frame is gone. */
-  fill(tabId: number, frameId: number, items: PlanItem[]): Promise<ItemResult[] | null>;
+  /** Sends one frame its items, planned for its document `doc`; resolves with what it did, or null when the
+   *  frame is gone. */
+  fill(tabId: number, frameId: number, doc: string, items: PlanItem[]): Promise<ItemResult[] | null>;
   /** The posting digested in the tab that opened this one / earlier in this tab (waiting for one in flight). */
   openerPosting(tabId: number): Promise<PostingRef | null>;
   ownPosting(tabId: number): Promise<PostingRef | null>;
@@ -39,6 +43,8 @@ interface App {
   job?: AppJob | null;
   /** Bumped by relink(), so a link that was in flight meanwhile is not kept. */
   links: number;
+  /** The link in flight for generation `links` (see linkTab). */
+  linking?: { gen: number; done: Promise<LinkEnd> };
   view: AppView;
   stopped: boolean;
   running: boolean;
@@ -163,14 +169,17 @@ export class AppSessions {
     }
   }
 
-  /** The tab started reading a posting (perhaps another one): its next form links again, after that digest. A
-   *  link in flight now is dropped and done again. */
-  relink(tabId: number): void {
+  /** The tab started reading a posting (perhaps another one): while it shows a form it links again at once
+   *  (after that digest), even while a fill is running, and a link in flight now is dropped. A form of another
+   *  job is then planned again. */
+  relink(tabId: number): Promise<void> {
     const app = this.apps.get(tabId);
-    if (!app) return;
+    if (!app) return Promise.resolve();
     app.job = undefined;
     app.links++;
     app.version++;
+    if (unionFields(app.frames).length) void this.linkTab(tabId, app);
+    return this.pump(tabId, app);
   }
 
   remove(tabId: number): void {
@@ -188,13 +197,42 @@ export class AppSessions {
     return p;
   }
 
-  /** Field fix for a frame of the tab, with the tab's job; no job, no actions. */
+  /** Field fix for a frame of the tab, with the tab's job: while the tab is (re)linking, it waits for that link
+   *  (joining it, or starting it); no job, no actions. */
   async fieldFix(tabId: number, req: FixRequest): Promise<FixAction[]> {
-    const job = this.apps.get(tabId)?.job;
+    const app = this.apps.get(tabId);
+    if (!app) return [];
+    for (let i = 0; i < 3 && app.job === undefined && unionFields(app.frames).length; i++) {
+      if (await this.linkTab(tabId, app) !== "dropped") break;
+    }
+    const job = app.job;
     if (!job) return [];
     const r = (await this.deps.ask("field_fix", { job_id: job.job_id, field: req.field, html: req.html, target: req.target,
       attempts: req.attempts })) as { actions?: FixAction[] };
     return Array.isArray(r?.actions) ? r.actions : [];
+  }
+
+  /** Links the tab: one link per relink generation, shared by the pump, relink and field fix. "dropped": a
+   *  relink came meanwhile (its own link decides); "failed": the error is shown, and the next form tries again. */
+  private linkTab(tabId: number, app: App): Promise<LinkEnd> {
+    if (app.job !== undefined) return Promise.resolve("linked");
+    if (app.linking?.gen === app.links) return app.linking.done;
+    const gen = app.links;
+    this.set(tabId, app, { status: "linking", error: undefined });
+    const done = this.link(tabId, app.last!).then((job): LinkEnd => {
+      if (gen !== app.links) return "dropped";
+      app.job = job;
+      app.linking = undefined;
+      this.set(tabId, app, job ? { status: "idle", job } : { status: "unlinked" });
+      return "linked";
+    }, (e): LinkEnd => {
+      if (gen !== app.links) return "dropped";
+      app.linking = undefined;   // the next form links again
+      this.set(tabId, app, { status: "error", error: toTabError(e) });
+      return "failed";
+    });
+    app.linking = { gen, done };
+    return done;
   }
 
   private set(tabId: number, app: App, patch: Partial<AppView>): void {
@@ -216,20 +254,8 @@ export class AppSessions {
   private async cycle(tabId: number, app: App): Promise<void> {
     app.seen = app.version;
     if (!unionFields(app.frames).length) return;   // the forms went away: nothing to link or fill
-    if (app.job === undefined) {
-      const links = app.links;
-      this.set(tabId, app, { status: "linking", error: undefined });
-      let job: AppJob | null;
-      try {
-        job = await this.link(tabId, app.last!);
-      } catch (e) {
-        if (links === app.links) this.set(tabId, app, { status: "error", error: toTabError(e) });
-        return;
-      }
-      if (links !== app.links) return;   // relinked meanwhile: the pump runs this again
-      app.job = job;
-      this.set(tabId, app, job ? { status: "idle", job } : { status: "unlinked" });
-    }
+    // relinked meanwhile ("dropped"): the pump runs this again; failed: the error shows until the next form
+    if (app.job === undefined && await this.linkTab(tabId, app) !== "linked") return;
     const job = app.job;
     if (!job) return;
     const force = app.force;
@@ -242,7 +268,8 @@ export class AppSessions {
     if (app.stopped && password) return;
     app.stopped = false;
     app.seen = app.version;   // the fields planned now are the latest
-    const fields = unionFields(app.frames);
+    const planned = new Map(app.frames);   // each frame's document as planned
+    const fields = unionFields(planned);
     const asked = `${job.key}\n${questions(fields)}`;   // the same questions for another job are planned again
     if (!fields.length || (asked === app.planned && !force)) return;
     this.set(tabId, app, { status: "reading", error: undefined });
@@ -265,8 +292,10 @@ export class AppSessions {
     const results = new Map<string, ItemResult>();
     const total = items.filter((i) => i.action === "fill").length;
     this.set(tabId, app, { status: "filling", total, ...summarize(items, fields, results) });
-    await Promise.all([...route(items, app.frames)].map(async ([frame, mine]) => {
-      const done = await this.deps.fill(tabId, frame, mine).catch(() => null);
+    await Promise.all([...route(items, planned)].map(async ([frame, mine]) => {
+      const doc = planned.get(frame)!.doc;
+      if (app.frames.get(frame)?.doc !== doc) return;   // the frame shows another document now: its IDs mean other fields
+      const done = await this.deps.fill(tabId, frame, doc, mine).catch(() => null);
       for (const r of done ?? []) results.set(r.id, r);
       this.set(tabId, app, summarize(items, fields, results));
     }));
@@ -282,7 +311,8 @@ export class AppSessions {
   }
 
   private async helperLink(m: FormMessage): Promise<PostingRef | null> {
-    const r = (await this.deps.ask("link", { url: m.url, text: m.text })) as { found?: boolean; key?: string };
+    const r = (await this.deps.ask("link", { url: m.url, title: m.title, headings: m.headings, text: m.text })) as
+      { found?: boolean; key?: string };
     return r?.found && r.key ? { key: r.key } : null;
   }
 

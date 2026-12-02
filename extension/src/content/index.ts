@@ -1,5 +1,5 @@
 import { isPosting, selectedHint, watchUrl } from "./detect";
-import { trackUserEdits } from "./fill";
+import { trackUserEdits } from "./edits";
 import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
 import { FormSession, watchApplyClicks } from "./session";
@@ -55,7 +55,7 @@ trackUserEdits();
 const session = new FormSession(document, { frame, send });
 chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   if (m?.kind === "fill") {
-    session.fill(m.items, ask).then(reply, () => reply([]));
+    session.fill(m.items, ask, m.doc).then(reply, () => reply([]));   // a plan for another document does nothing
     return true;   // replies once the fills are done
   }
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));

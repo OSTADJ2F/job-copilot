@@ -1,14 +1,16 @@
 import type { Field, FillResult, FixAction, FixRequest, ItemResult, PlanItem, Source } from "../shared/types";
 import { ROUND_MS, runActions } from "./actions";
+import { userOwns } from "./edits";
 import { norm, optionLabel } from "./labels";
 import { outline, type OutlineColor } from "./mark";
 import { scopeOf } from "./scope";
-import { afterFrames, comboValue, deepAll, describedField, listboxOf } from "./snapshot";
+import { afterFrames, comboValue, describedField } from "./snapshot";
 import { checkValue, list, refusal, text, truthy, type Value } from "./verify";
 import {
-  CONSENT, choices, fieldElement, fold, groupMembers, inOurClick, matchText, setChecked, setCombo,
-  setEditable, setSelect, setText,
+  CONSENT, choices, fieldElement, fold, groupMembers, matchText, setChecked, setCombo, setEditable, setSelect, setText,
 } from "./widgets";
+
+export { trackUserEdits, userEdited } from "./edits";
 
 /*
  * fillField writes one planned value into its field, waits for the page to settle, and reads the value
@@ -17,16 +19,12 @@ import {
  * consent-labelled choice of any kind: checkbox, group option, radio, select or combobox option (in a
  * checkbox group the other options are still set). An empty value ("", or [] for a single-value field)
  * touches nothing.
- * trackUserEdits records the fields the user typed into, clicked or used the keyboard on, so a refill can
- * leave them alone. applyItems carries out a fill plan's items in one frame: never over a user's edit, never
+ * applyItems carries out a fill plan's items in one frame: never over a user's edit (edits.ts), never
  * re-typing a value that is already there, with field fix for what did not stick.
  */
 
 const TEXT_KINDS = new Set(["text", "textarea", "email", "tel", "number", "date"]);
-const NOT_EDITS = new Set(["Tab", "Shift", "Control", "Alt", "Meta", "Escape"]);   // moving around, not answering
-const edited = new Set<string>();
 let queue: Promise<unknown> = Promise.resolve();
-let tracking = false;
 
 const refused = (id: string): FillResult => ({ id, ok: false, error: "refused" });
 const readBack = (id: string, got: unknown, ok: boolean): FillResult =>
@@ -193,62 +191,24 @@ async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?:
   return { id, ok: false, got, error: "value did not stick" };
 }
 
-// ---- user edits
-
-/** The field an event belongs to: the nearest element on its path with data-jc-id or data-jc-group, or for
- *  an option in a popup, the combobox whose listbox that is. */
-function fieldOf(e: Event): string | null {
-  for (const n of e.composedPath()) {
-    if (!(n instanceof HTMLElement)) continue;
-    const id = n.getAttribute("data-jc-id") ?? n.getAttribute("data-jc-group");
-    if (id) return id;
-    if (n.getAttribute("role") === "listbox") {
-      const owner = deepAll(n.ownerDocument, "[data-jc-id]").find((c) => listboxOf(c) === n);
-      return owner?.getAttribute("data-jc-id") ?? null;
-    }
-  }
-  return null;
-}
-
-/** Starts recording trusted input, change, click and keydown events on fields and their popups (once per
- *  frame). Tab, modifier keys and Escape don't count. Events fired inside one of our own clicks are ours. */
-export function trackUserEdits(): void {
-  if (tracking) return;
-  tracking = true;
-  const note = (e: Event): void => {
-    if (!e.isTrusted || inOurClick() || (e instanceof KeyboardEvent && NOT_EDITS.has(e.key))) return;
-    const id = fieldOf(e);
-    if (id) edited.add(id);
-  };
-  for (const type of ["input", "change", "click", "keydown"]) document.addEventListener(type, note, true);
-}
-
-export const userEdited = (id: string): boolean => edited.has(id);
-
-/** The user edited this field, or a field the page has since rendered again as this one (gone from the page,
- *  same kind, label and section: a step the user went back to). */
-function userOwns(field: Field): boolean {
-  if (edited.has(field.id)) return true;
-  for (const id of edited) {
-    const was = describedField(id);
-    if (was && was.kind === field.kind && was.label === field.label && was.section === field.section && !fieldElement(id)) return true;
-  }
-  return false;
-}
-
 // ---- a fill plan's items
 
 const STATED = new Set<Source | undefined>(["profile", "answers", "resume"]);
 const NO_FIX = new Set(["refused", "not found", "no value"]);
 
+/** This document's name. Field IDs restart in every document, so a plan names the document it was made for. */
+export const DOC = [...crypto.getRandomValues(new Uint32Array(2))].map((n) => n.toString(36).padStart(7, "0")).join("");
+
 /**
  * Carries out a fill plan's items in this frame (`fields`: the snapshot's descriptions; default: the latest
- * snapshot's). A field the user edited is never written, outlined or asked about again; a field already
- * showing the value is not written again. Filled fields are outlined green (stated) or amber (inferred,
- * drafted). A fill that did not stick goes to fixField when `ask` is given (at most its two rounds), else it
- * is outlined red, as is every ask_user field. Refused fields are outlined red; leave items are untouched.
+ * snapshot's). A plan made for another document (`doc` given and not DOC) is dropped whole. A field the user
+ * edited is never written, outlined or asked about again; a field already showing the value is not written
+ * again. Filled fields are outlined green (stated) or amber (inferred, drafted). A fill that did not stick goes
+ * to fixField when `ask` is given (at most its two rounds), else it is outlined red, as is every ask_user
+ * field. Refused fields are outlined red; leave items are untouched.
  */
-export async function applyItems(items: PlanItem[], opts: { ask?: Ask; fields?: Field[] } = {}): Promise<ItemResult[]> {
+export async function applyItems(items: PlanItem[], opts: { ask?: Ask; fields?: Field[]; doc?: string } = {}): Promise<ItemResult[]> {
+  if (opts.doc !== undefined && opts.doc !== DOC) return [];
   const given = new Map((opts.fields ?? []).map((f) => [f.id, f]));
   const out: ItemResult[] = [];
   for (const item of items) out.push(await applyOne(item, given.get(item.id) ?? describedField(item.id), opts.ask));

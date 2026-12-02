@@ -2,7 +2,7 @@ import { RequestTracker } from "./background/requests";
 import { AppSessions, toTabError } from "./background/session";
 import {
   clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteOpener, openerPostingOf, patchState, postingOf,
-  rememberPosting, requestKey, setState, tabIdsWithState,
+  postingStarted, rememberPosting, requestKey, setState, tabIdsWithState,
 } from "./background/tabs";
 import type {
   ContentMessage, DigestResult, FixRequest, FrameCommand, HelperResponse, ItemResult, PageMessage, PanelCommand, PanelPush,
@@ -12,7 +12,7 @@ import type {
 const HOST = "com.jobcopilot.helper";
 const tracker = new RequestTracker();
 const panels = new Map<chrome.runtime.Port, number | undefined>();   // port -> the window it lives in
-const digesting = new Map<number, Promise<void>>();                   // tab -> its digest in flight
+const digesting = new Map<number, Promise<PostingRef | null>>();      // tab -> its digest in flight (what it finds)
 
 let port: chrome.runtime.Port | null = null;
 let connected = false;
@@ -88,9 +88,9 @@ function connect(): void {
 
 // ---- digest ---------------------------------------------------------------
 
-async function onPage(tabId: number, m: PageMessage, key: string): Promise<void> {
+/** Digests the page; resolves with the posting it found (null: none, or the request failed). */
+async function onPage(tabId: number, m: PageMessage, key: string): Promise<PostingRef | null> {
   setState(tabId, { url: m.url, status: "reading", reqKey: key });
-  apps.relink(tabId);
   void pushToPanels();
   // Only the latest request for the tab may write its outcome.
   const patch = (p: Parameters<typeof patchState>[2]) => {
@@ -101,23 +101,30 @@ async function onPage(tabId: number, m: PageMessage, key: string): Promise<void>
       url: m.url, text: m.text, jsonld: m.jsonld, selected_hint: m.hint,
     })) as DigestResult;
     patch({ status: "ready", result });
+    if (!result.found) return null;
+    const ref: PostingRef = { key: result.key, title: result.digest?.title, company: result.digest?.company };
     // The tab's posting, unless a newer digest started in the tab (a tab that went on to its Apply page keeps it).
     const now = getState(tabId);
-    if (result.found && (!now || now.reqKey === key)) {
-      rememberPosting(tabId, { key: result.key, title: result.digest?.title, company: result.digest?.company });
-    }
+    if (!now || now.reqKey === key) rememberPosting(tabId, m.url, ref);
+    return ref;
   } catch (e) {
     patch({ status: "error", error: toTabError(e) });
+    return null;
+  } finally {
+    void pushToPanels();
   }
-  void pushToPanels();
 }
 
-/** Digests the page unless the same request is in flight; remembered while in flight so linking can wait. */
+/** Digests the page unless the same request is in flight. A posting the tab remembered from another page is
+ *  forgotten at once; the digest is kept while in flight, so linking (and a tab opened now) waits for it; the
+ *  tab's application links again. */
 function digest(tabId: number, m: PageMessage): void {
   const key = requestKey(m.url, m.text);
   if (isInFlight(getState(tabId), key)) return;
+  postingStarted(tabId, m.url);
   const run = onPage(tabId, m, key).finally(() => { if (digesting.get(tabId) === run) digesting.delete(tabId); });
   digesting.set(tabId, run);
+  void apps.relink(tabId);
 }
 
 async function onSave(key: string): Promise<void> {
@@ -144,22 +151,15 @@ async function ownPosting(tabId: number): Promise<PostingRef | null> {
   return postingOf(tabId);
 }
 
-/** The posting the opener tab showed when this tab was opened, else the opener's current one. */
-async function openerPosting(tabId: number): Promise<PostingRef | null> {
-  const kept = openerPostingOf(tabId);
-  if (kept) return kept;
-  const opener = (await chrome.tabs.get(tabId).catch(() => undefined))?.openerTabId;
-  return opener === undefined ? null : ownPosting(opener);
-}
-
-async function fillFrame(tabId: number, frameId: number, items: PlanItem[]): Promise<ItemResult[] | null> {
-  const cmd: FrameCommand = { kind: "fill", items };
+async function fillFrame(tabId: number, frameId: number, doc: string, items: PlanItem[]): Promise<ItemResult[] | null> {
+  const cmd: FrameCommand = { kind: "fill", doc, items };
   const r: unknown = await chrome.tabs.sendMessage(tabId, cmd, { frameId }).catch(() => null);
   return Array.isArray(r) ? (r as ItemResult[]) : null;
 }
 
 const apps = new AppSessions({
-  ask, openerPosting, ownPosting,
+  ask, ownPosting,
+  openerPosting: openerPostingOf,   // what the opener showed when this tab opened, never a later posting
   fill: fillFrame,
   changed: () => void pushToPanels(),
   autoFill: () => true,   // Task 21: per-site setting
@@ -220,7 +220,9 @@ chrome.runtime.onConnect.addListener((p) => {
 chrome.tabs.onActivated.addListener(() => void pushToPanels());
 chrome.windows.onFocusChanged.addListener(() => void pushToPanels());
 chrome.tabs.onCreated.addListener((tab) => {
-  if (tab.id !== undefined && tab.openerTabId !== undefined) noteOpener(tab.id, tab.openerTabId);
+  // the opener's posting now: its digest in flight, else what it remembers
+  const opener = tab.openerTabId;
+  if (tab.id !== undefined && opener !== undefined) noteOpener(tab.id, digesting.get(opener) ?? Promise.resolve(postingOf(opener)));
 });
 chrome.tabs.onRemoved.addListener((tabId) => {
   clearState(tabId);

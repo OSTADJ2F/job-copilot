@@ -2,30 +2,45 @@ import type { PostingRef, TabState } from "../shared/types";
 
 /*
  * Per-tab state: the digest the panel shows (cleared when the tab's URL changes), and for linking an
- * application form to its posting, the last posting digested in each tab (kept across navigations, since an
- * Apply link often leads on in the same tab) and the opener's posting at the moment a tab was opened from it
- * (the opener may move on to another posting before the form loads). A posting older than POSTING_TTL_MS
- * links nothing, so a form far later in the same tab (another site's /apply page) is not filled for it.
+ * application form to its posting:
+ * - the last posting digested in each tab, kept across navigations (an Apply link often leads on in the same
+ *   tab), but forgotten as soon as a digest of another page starts there, and set again only when that
+ *   digest finds a posting;
+ * - the opener's posting at the moment a tab was opened from it (the digest then in flight, if any), never one
+ *   the opener reads later.
+ * A posting older than POSTING_TTL_MS links nothing, so a form far later in the same tab (another site's /apply
+ * page) is not filled for it.
  */
 const POSTING_TTL_MS = 60 * 60 * 1000;
-interface Seen { ref: PostingRef; at: number }
-const postings = new Map<number, Seen>();
-const openers = new Map<number, Seen>();
-const fresh = (s: Seen | undefined): PostingRef | null => (s && Date.now() - s.at <= POSTING_TTL_MS ? s.ref : null);
+const postings = new Map<number, { ref: PostingRef; url: string; at: number }>();
+const openers = new Map<number, { posting: Promise<PostingRef | null>; at: number }>();
+const fresh = (at: number): boolean => Date.now() - at <= POSTING_TTL_MS;
 
-export function rememberPosting(tabId: number, ref: PostingRef): void {
-  postings.set(tabId, { ref, at: Date.now() });
+/** A digest of `url` found this posting in the tab. */
+export function rememberPosting(tabId: number, url: string, ref: PostingRef): void {
+  postings.set(tabId, { ref, url, at: Date.now() });
 }
 
-export const postingOf = (tabId: number): PostingRef | null => fresh(postings.get(tabId));
-
-/** A tab was opened from `openerTabId`: it keeps the posting the opener showed then. */
-export function noteOpener(tabId: number, openerTabId: number): void {
-  const seen = postings.get(openerTabId);
-  if (seen) openers.set(tabId, seen);
+/** A digest of `url` starts in the tab: a posting remembered from another page no longer counts. */
+export function postingStarted(tabId: number, url: string): void {
+  if (postings.get(tabId)?.url !== url) postings.delete(tabId);
 }
 
-export const openerPostingOf = (tabId: number): PostingRef | null => fresh(openers.get(tabId));
+export function postingOf(tabId: number): PostingRef | null {
+  const seen = postings.get(tabId);
+  return seen && fresh(seen.at) ? seen.ref : null;
+}
+
+/** A tab was opened from another: `posting` is what the opener showed then (its digest in flight, or its
+ *  posting). */
+export function noteOpener(tabId: number, posting: Promise<PostingRef | null>): void {
+  openers.set(tabId, { posting, at: Date.now() });
+}
+
+export async function openerPostingOf(tabId: number): Promise<PostingRef | null> {
+  const seen = openers.get(tabId);
+  return seen && fresh(seen.at) ? await seen.posting : null;
+}
 
 export function forgetTab(tabId: number): void {
   postings.delete(tabId);

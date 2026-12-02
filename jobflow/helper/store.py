@@ -108,21 +108,40 @@ def _says(text: str, words: str) -> bool:
     return bool(words) and re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text) is not None
 
 
-def link_job(conn: sqlite3.Connection, url: str, text: str) -> dict | None:
+def _tokens(s: str) -> list[str]:
+    return [t for t in re.split(r"[\W_]+", fold(s)) if t]
+
+
+def _in_url(url: str, company: str) -> bool:
+    """The company names the URL's host or path: its words as consecutive parts ("blue-origin"), or run together
+    as one part ("blueorigin")."""
+    p = urlparse(url)
+    parts, words = _tokens(f"{p.hostname or ''} {p.path}"), _tokens(company)
+    if not words:
+        return False
+    return "".join(words) in parts or any(parts[i:i + len(words)] == words for i in range(len(parts)))
+
+
+def link_job(conn: sqlite3.Connection, url: str, text: str, title: str = "",
+             headings: list[str] | tuple[str, ...] = ()) -> dict | None:
     """The saved or applying job an application page belongs to, or None.
 
     A job whose posting or apply URL is this page's URL (normalized, so /apply and /application drop) wins.
-    Otherwise both its company and its title must appear in the page text as whole words (case and spacing
-    aside); of several, the longest title wins, then the newest job.
+    Otherwise its company must be named where a page names its employer, as whole words: the URL's host or path,
+    the page title or a heading (never the form's own text, where "LinkedIn URL" or "Check this box" sit), and
+    its title must appear as whole words in the page title, a heading or the page text. Of several, the longest
+    title wins, then the newest job.
     """
     rows = conn.execute(f"SELECT id, dedupe_key, company, title, url, apply_url FROM jobs "
                         f"WHERE status IN ({','.join('?' * len(LINKABLE))}) ORDER BY id DESC", LINKABLE).fetchall()
     page = norm_url(url)
     hit = next((r for r in rows if page and page in (norm_url(r["url"]), norm_url(r["apply_url"]))), None)
     if hit is None:
-        body = fold(text)
+        named = fold("\n".join([title, *headings]))
+        body = fold("\n".join([title, *headings, text]))
         found = [r for r in rows if PLACEHOLDER not in (fold(r["company"]), fold(r["title"]))
-                 and _says(body, fold(r["company"])) and _says(body, fold(r["title"]))]
+                 and (_in_url(url, r["company"]) or _says(named, fold(r["company"])))
+                 and _says(body, fold(r["title"]))]
         hit = max(found, key=lambda r: len(fold(r["title"])), default=None)   # max keeps the first (newest) of a tie
     if hit is None:
         return None

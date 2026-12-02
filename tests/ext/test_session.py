@@ -85,6 +85,33 @@ def test_refill_keeps_an_edit_to_a_field_the_page_rendered_again(page_for):
     assert out == [{"id": email["id"], "state": "filled"}]
 
 
+def test_an_edit_before_the_first_snapshot_is_kept(page_for):
+    p = page_for("workday_step.html", WORKDAY)
+    p.evaluate("__jc.fill.trackUserEdits()")                               # at content-script load
+    p.fill("#input-5", "My Own")                                           # typed before any snapshot
+    p.click("label[for=input-9-yes]")                                      # a radio, through its label
+    p.click("#input-4")
+    p.locator("[role=option]", has_text="Mexico").click()                  # an option of a custom dropdown
+    by = fields(p)
+    items = [{"id": by[label]["id"], "action": "fill", "value": value, "source": "profile"} for label, value in
+             [("Given Name(s)", "Other"), ("Have you previously been employed by Acme?", "No"), ("Country", "Canada"),
+              ("Family Name", "Lovelace")]]
+    out = p.evaluate("(items) => __jc.fill.applyItems(items)", items)
+    assert [r["state"] for r in out] == ["user", "user", "user", "filled"]
+    assert p.input_value("#input-5") == "My Own" and p.is_checked("#input-9-yes") and p.inner_text("#input-4") == "Mexico"
+    assert p.evaluate("(id) => __jc.fill.userEdited(id)", by["Given Name(s)"]["id"]) is True
+
+
+def test_apply_items_made_for_another_document_are_dropped(page_for):
+    p = page_for("lever_apply.html")
+    name = fields(p)["Full name"]
+    items = [{"id": name["id"], "action": "fill", "value": "Sam Rivera", "source": "profile"}]
+    assert p.evaluate("(items) => __jc.fill.applyItems(items, {doc: 'another page'})", items) == []
+    assert p.input_value("input[name=name]") == ""
+    out = p.evaluate("(items) => __jc.fill.applyItems(items, {doc: __jc.fill.DOC})", items)
+    assert out == [{"id": name["id"], "state": "filled"}] and p.input_value("input[name=name]") == "Sam Rivera"
+
+
 def test_refill_leaves_a_field_already_holding_the_value(page_for):
     p = page_for("lever_apply.html")
     email = fields(p)["Email"]
@@ -189,6 +216,23 @@ def test_session_fill_then_rechecks_for_fields_its_fill_revealed(page_for):
     assert len(p.evaluate("window.__sent[1].fields")) == len(p.evaluate("window.__sent[0].fields")) + 1
 
 
+def test_a_read_never_overlaps_a_fill(page_for):
+    # the first fill's re-check falls while a second fill (field fix waiting on Claude) is still running
+    p = page_for("lever_apply.html")
+    p.evaluate(SESSION, [50])
+    p.wait_for_function("window.__sent.length === 1")
+    r = p.evaluate("""async () => {
+      const s = window.__session, reads = [], read = s.read.bind(s);
+      s.read = async () => { reads.push(s.busy); return read(); };
+      const id = (label) => window.__sent[0].fields.find((f) => f.label.startsWith(label)).id;
+      await s.fill([{id: id('Full name'), action: 'fill', value: 'A', source: 'profile'}]);
+      const slowAsk = async () => { await new Promise((r) => setTimeout(r, 400)); return []; };
+      await s.fill([{id: id('Please tell us'), action: 'fill', value: 'Billboard', source: 'profile'}], slowAsk);
+      await new Promise((r) => setTimeout(r, 150));
+      return reads; }""")
+    assert len(r) >= 1 and set(r) == {0}
+
+
 def test_settle_waits_for_quiet_ignores_attributes_and_busy_and_is_capped(page_for):
     p = page_for("plain_article.html")
     r = p.evaluate("""async () => {
@@ -248,6 +292,7 @@ def test_content_script_wiring(browser, dom_bundle):
         ctx.route(url, lambda r: r.fulfill(status=200, content_type="text/html", body=body))
         p = ctx.new_page()
         p.goto(url)
+        p.evaluate("document.body.insertAdjacentHTML('afterbegin', '<h2>Software Engineer</h2>')")
         p.evaluate(FAKE_CHROME)
         p.add_script_tag(path=str(dom_bundle.parent / "content.js"))
         p.wait_for_function("window.__msgs.some((m) => m.kind === 'form')", timeout=6000)
@@ -256,13 +301,21 @@ def test_content_script_wiring(browser, dom_bundle):
         assert kinds.index("page") < kinds.index("form") and "frame" in kinds   # the posting goes for its digest first
         sent = next(m for m in msgs if m["kind"] == "form")
         assert sent["url"] == url and sent["frame"] == 3 and all(f["id"].startswith("3:") for f in sent["fields"])
+        # for linking: the page title, its headings, and its text without what form controls and labels say
+        assert sent["title"] == "Lever apply" and sent["headings"] == ["Software Engineer"]   # h1-h3 only
+        assert "Submit your application" in sent["text"] and "Full name" not in sent["text"]
+        assert "LinkedIn URL" not in sent["text"] and "BuiltIn" not in sent["text"]
+        assert len(sent["doc"]) >= 8
         name = next(f for f in sent["fields"] if f["label"] == "Full name")
-        # the background's fill command: applied in this frame, results as the reply
+        # the background's fill command for this document: applied, results as the reply
         item = {"id": name["id"], "action": "fill", "value": "Sam Rivera", "source": "profile"}
-        assert p.evaluate(COMMAND, [{"kind": "fill", "items": [item]}]) == [{"id": name["id"], "state": "filled"}]
+        fill = {"kind": "fill", "doc": sent["doc"], "items": [item]}
+        assert p.evaluate(COMMAND, [fill | {"doc": "an earlier page"}]) == []              # a plan for another document
+        assert p.input_value("input[name=name]") == ""
+        assert p.evaluate(COMMAND, [fill]) == [{"id": name["id"], "state": "filled"}]
         assert p.input_value("input[name=name]") == "Sam Rivera"
         p.fill("input[name=name]", "My Own")                                # edits are tracked from page load
-        assert p.evaluate(COMMAND, [{"kind": "fill", "items": [item]}]) == [{"id": name["id"], "state": "user"}]
+        assert p.evaluate(COMMAND, [fill]) == [{"id": name["id"], "state": "user"}]
         assert p.input_value("input[name=name]") == "My Own"
         assert p.evaluate(COMMAND, [{"kind": "scroll_to", "id": name["id"]}]) is True
         # an Apply click on a posting page is reported
@@ -278,9 +331,11 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
   const on = (name) => ({ addListener: (f) => { (window.__on[name] ||= []).push(f); } });
   const helperListeners = [];
   window.__on = {}; window.__posted = []; window.__toFrames = []; window.__pushes = [];
-  const answer = (m) => { const r = replies[m.type]; if (r === undefined) return;
+  // a reply by type; {byUrl: {...}} picks one by the request's url; {delay} holds it; {error, code} fails it
+  const answer = (m) => { let r = replies[m.type]; if (r && r.byUrl) r = r.byUrl[m.url]; if (r === undefined) return;
     const result = m.type === 'fill_plan' ? {items: m.fields.map((f) => ({id: f.id, action: 'fill', value: 'v', source: 'profile'})), counts: {}} : r;
-    setTimeout(() => helperListeners.forEach((f) => f({id: m.id, ok: true, result})), 0); };
+    const reply = r.error ? {id: m.id, ok: false, error: r.error, code: r.code} : {id: m.id, ok: true, result};
+    setTimeout(() => helperListeners.forEach((f) => f(reply)), r.delay || 0); };
   window.chrome = {
     runtime: { onMessage: on('message'), onConnect: on('connect'), lastError: undefined,
       connectNative: () => ({ postMessage: (m) => { window.__posted.push(m); answer(m); },
@@ -290,7 +345,8 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
     windows: { onFocusChanged: on('focus') },
     webNavigation: { onCommitted: on('committed') },
     tabs: { onActivated: on('activated'), onCreated: on('created'), onRemoved: on('removed'), onUpdated: on('updated'),
-      query: async () => [{ id: 7, windowId: 1, active: true }], get: async (id) => ({ id }),
+      query: async () => [{ id: 7, windowId: 1, active: true }],
+      get: async (id) => ({ id, openerTabId: (window.__openerOf || {})[id] }),
       sendMessage: async (tabId, cmd, opts) => { window.__toFrames.push([tabId, opts.frameId, cmd]);
         return cmd.kind === 'fill' ? cmd.items.map((i) => ({id: i.id, state: 'filled'})) : true; } },
   };
@@ -298,7 +354,7 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
 PANEL = """() => { const port = { name: 'panel', postMessage: (m) => window.__pushes.push(m),
     onMessage: { addListener: (f) => { window.__panelSays = f; } }, onDisconnect: { addListener: () => {} } };
   window.__on.connect.forEach((f) => f(port)); window.__panelSays({kind: 'hello', windowId: 1}); }"""
-SAY = "([m, frameId]) => new Promise((reply) => { const r = window.__on.message[0](m, {tab: {id: 7, url: m.url}, frameId}, reply); if (r !== true) setTimeout(() => reply(null), 50); })"
+SAY = "([m, frameId, tabId]) => new Promise((reply) => { const r = window.__on.message[0](m, {tab: {id: tabId ?? 7, url: m.url}, frameId}, reply); if (r !== true) setTimeout(() => reply(null), 50); })"
 
 
 def test_background_wiring(page_for, dom_bundle):
@@ -318,7 +374,7 @@ def test_background_wiring(page_for, dom_bundle):
     types = [m["type"] for m in p.evaluate("window.__posted")]
     assert types == ["ping", "digest", "start_application", "fill_plan"]          # linked through the tab's own digest
     tab, frame, cmd = p.evaluate("window.__toFrames[0]")
-    assert (tab, frame, cmd["kind"], [i["id"] for i in cmd["items"]]) == (7, 3, "fill", ["3:0", "3:1"])
+    assert (tab, frame, cmd["kind"], cmd["doc"], [i["id"] for i in cmd["items"]]) == (7, 3, "fill", "d0", ["3:0", "3:1"])
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'done'")
     push = p.evaluate("window.__pushes.at(-1)")
     assert push["tabId"] == 7 and push["app"]["job"]["title"] == "Backend Developer" and push["app"]["counts"]["filled"] == 2
@@ -341,24 +397,76 @@ def test_background_wiring(page_for, dom_bundle):
     assert p.evaluate("window.__posted.at(-1)")["job_id"] == 42
 
 
+def digest_of(key, delay=0):
+    return {"key": key, "cached": False, "found": True, "digest": {"title": key, "company": "Acme"}, "delay": delay}
+
+
+def test_a_new_tab_links_to_the_posting_its_opener_showed_when_it_opened(page_for, dom_bundle):
+    a, b, form_url = "https://acme.test/jobs/a", "https://acme.test/jobs/b", "https://acme.test/apply/x"
+    replies = {"ping": {}, "start_application": STARTED, "fill_plan": "computed", "link": {"found": False},
+               "digest": {"byUrl": {a: digest_of("url:a", delay=300), b: digest_of("url:b"),
+                                    form_url: {"key": "url:x", "cached": False, "found": False, "digest": {}}}}}
+    p = page_for("plain_article.html")
+    p.evaluate(FAKE_BACKGROUND_CHROME, replies)
+    p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
+    page = {"kind": "page", "text": "Backend Developer at Acme", "jsonld": [], "hint": None}
+    p.evaluate(SAY, [page | {"url": a}, 0, 7])                             # posting A, digest still in flight
+    p.evaluate("() => { window.__openerOf = {8: 7}; window.__on.created[0]({id: 8, openerTabId: 7}); }")   # Apply opened tab 8
+    p.wait_for_function("window.__posted.filter((m) => m.type === 'digest').length === 1")
+    p.wait_for_timeout(400)                                                # A's digest is done
+    p.evaluate(SAY, [page | {"url": b}, 0, 7])                             # then tab 7 moved on to posting B
+    p.wait_for_timeout(100)
+    p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": form_url}, 0, 8])
+    p.wait_for_function("window.__posted.some((m) => m.type === 'start_application' || m.type === 'link')")
+    p.wait_for_timeout(100)
+    assert [m["key"] for m in p.evaluate("window.__posted") if m["type"] == "start_application"] == ["url:a"]
+
+
+def test_a_failed_digest_of_another_posting_forgets_the_tabs_old_one(page_for, dom_bundle):
+    a, b, form_url = "https://acme.test/jobs/a", "https://acme.test/jobs/b", "https://acme.test/apply/x"
+    replies = {"ping": {}, "start_application": STARTED, "fill_plan": "computed", "link": {"found": False},
+               "digest": {"byUrl": {a: digest_of("url:a"), b: {"error": "limit", "code": "usage_limit"},
+                                    form_url: {"key": "url:x", "cached": False, "found": False, "digest": {}}}}}
+    p = page_for("plain_article.html")
+    p.evaluate(FAKE_BACKGROUND_CHROME, replies)
+    p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
+    page = {"kind": "page", "text": "Backend Developer at Acme", "jsonld": [], "hint": None}
+    p.evaluate(SAY, [page | {"url": a}, 0])
+    p.wait_for_timeout(100)
+    p.evaluate(SAY, [page | {"url": b}, 0])                                # B's digest fails
+    p.wait_for_timeout(100)
+    p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": form_url}, 0])
+    p.wait_for_function("window.__posted.filter((m) => m.type === 'digest').length === 3")
+    types = [m["type"] for m in p.evaluate("window.__posted")]
+    assert "start_application" not in types and "link" in types           # never linked to A
+
+
 # ---- the background: linking, one plan for every frame, routing, the panel's view (fake helper and frames)
 
 HARNESS = """(cfg) => {
-  // cfg (window.__cfg, read live): opener / own postings, helper replies by type (a list: one per call), the
-  // ids each frame fails to fill, autoFill
-  const log = {asks: [], fills: [], changed: 0};
+  // cfg (window.__cfg, read live): opener / own postings, helper replies by type (a list: one per call), gates
+  // (a promise per request type to wait for), the ids each frame fails to fill, autoFill
+  const log = {asks: [], fills: [], sent: [], changed: 0};
   window.__cfg = cfg;
+  window.__until = async (cond) => {   // waits for cond(), at most 2 s
+    for (let i = 0; !cond(); i++) {
+      if (i > 400) throw new Error('timed out');
+      await new Promise((r) => setTimeout(r, 5));
+    }
+  };
   const deps = {
     ask: async (type, payload) => {
       log.asks.push([type, payload]);
+      await (window.__cfg.gates || {})[type];
       let r = (window.__cfg.replies || {})[type];
       if (Array.isArray(r)) r = r.shift();
       if (r === undefined) throw Object.assign(new Error('no reply for ' + type), {code: 'internal'});
       if (r.error) throw Object.assign(new Error(r.error), {code: r.code});
       return r;
     },
-    fill: async (tab, frame, items) => {
+    fill: async (tab, frame, doc, items) => {
       log.fills.push([tab, frame, items.map((i) => i.id)]);
+      log.sent.push({frame, doc, values: items.map((i) => i.value)});
       const fail = window.__cfg.fail || [];
       return items.map((i) => i.action !== 'fill' ? {id: i.id, state: i.action === 'ask_user' ? 'ask' : 'left'}
         : fail.includes(i.id) ? {id: i.id, state: 'failed', error: 'value did not stick'} : {id: i.id, state: 'filled'});
@@ -387,9 +495,10 @@ def fld(fid, label=None, kind="text", options=None):
     return f
 
 
-def form(frame, flds, pw=False):
-    return {"kind": "form", "frame": frame, "url": "https://acme.example.test/apply", "fields": flds,
-            "has_password": pw, "text": "Backend Developer at Acme", "jsonld": []}
+def form(frame, flds, pw=False, doc="d0"):
+    return {"kind": "form", "doc": doc, "frame": frame, "url": "https://acme.example.test/apply", "fields": flds,
+            "has_password": pw, "title": "Backend Developer - Acme", "headings": ["Backend Developer"],
+            "text": "Backend Developer at Acme", "jsonld": []}
 
 
 def plan(*items):
@@ -429,7 +538,8 @@ def test_linking_order(page_for, cfg, steps, key):
     assert [a[0] for a in got] == [*steps, "start_application", "fill_plan"]
     assert got[len(steps)][1] == {"key": key}
     if "link" in steps:
-        assert got[0][1] == {"url": "https://acme.example.test/apply", "text": "Backend Developer at Acme"}
+        assert got[0][1] == {"url": "https://acme.example.test/apply", "title": "Backend Developer - Acme",
+                             "headings": ["Backend Developer"], "text": "Backend Developer at Acme"}
     if "digest" in steps:
         assert got[1][1] == {"url": "https://acme.example.test/apply", "text": "Backend Developer at Acme",
                              "jsonld": [], "selected_hint": None}
@@ -578,26 +688,75 @@ def test_a_posting_read_while_linking_replaces_that_link(page_for):
     p = bg(page_for, {"own": {"key": "url:old"}, "replies": {"start_application": STARTED, "fill_plan": plan()}})
     p.evaluate("""async (m) => { let open; window.__cfg.gate = new Promise((r) => { open = r; });
       const done = window.__apps.onForm(7, 0, m);             // links to url:old, held at the gate
-      while (!window.__cfg.asked) await new Promise((r) => setTimeout(r, 5));
+      await window.__until(() => window.__cfg.asked);
       window.__cfg.own = {key: 'url:new'}; window.__cfg.gate = null;
       window.__apps.relink(7);                                // the tab started digesting another posting
       open(); return done; }""", form(0, [fld("0:0")]))
-    assert [a[1] for a in asks(p) if a[0] == "start_application"] == [{"key": "url:old"}, {"key": "url:new"}]
+    assert sorted(a[1]["key"] for a in asks(p) if a[0] == "start_application") == ["url:new", "url:old"]
     assert [a[0] for a in asks(p)].count("fill_plan") == 1
     assert p.evaluate("window.__apps.view(7).job.key") == "url:new"
 
 
-def test_a_tabs_posting_links_for_an_hour_and_its_opener_keeps_the_one_it_showed(page_for):
+def test_a_tabs_posting_memory(page_for):
     p = page_for("plain_article.html")
-    r = p.evaluate("""() => { const t = __jc.tabs, now = Date.now;
-      t.rememberPosting(1, {key: 'linkedin:1'}); t.noteOpener(2, 1);         // tab 2 opened from tab 1
-      t.rememberPosting(1, {key: 'linkedin:9'});                             // then tab 1 moved on
-      const soon = [t.postingOf(1).key, t.openerPostingOf(2).key, t.openerPostingOf(3)];
-      Date.now = () => now() + 61 * 60 * 1000;
-      const later = [t.postingOf(1), t.openerPostingOf(2)];
+    r = p.evaluate("""async () => { const t = __jc.tabs, now = Date.now;
+      t.rememberPosting(1, 'https://a', {key: 'k:a'});
+      t.postingStarted(1, 'https://a');                           // the same page read again: kept
+      const same = t.postingOf(1).key;
+      t.postingStarted(1, 'https://b');                           // another page: forgotten until its digest succeeds
+      const other = t.postingOf(1);
+      t.rememberPosting(1, 'https://b', {key: 'k:b'});
+      let digested; t.noteOpener(2, new Promise((r) => { digested = r; }));   // tab 2 opened from tab 1 mid-digest
+      t.rememberPosting(1, 'https://c', {key: 'k:c'});             // tab 1 moved on before that digest ended
+      digested({key: 'k:b2'});
+      const opener = (await t.openerPostingOf(2)).key, none = await t.openerPostingOf(3);
+      Date.now = () => now() + 61 * 60 * 1000;                    // an hour later nothing links
+      const later = [t.postingOf(1), await t.openerPostingOf(2)];
       Date.now = now; t.forgetTab(1); t.forgetTab(2);
-      return [soon, later, t.postingOf(1)]; }""")
-    assert r == [["linkedin:9", "linkedin:1", None], [None, None], None]
+      return [same, other, opener, none, later, t.postingOf(1)]; }""")
+    assert r == ["k:a", None, "k:b2", None, [None, None], None]
+
+
+def test_a_plan_in_flight_never_reaches_the_next_document(page_for):
+    # the user clicks Next while page 1's plan is still with Claude; page 2's new document reuses the ID 0:0
+    p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": STARTED, "fill_plan": [
+        plan(fill_item("0:0") | {"value": "Sam Rivera"}), plan(fill_item("0:0") | {"value": "90000"})]}})
+    p.evaluate("""async ([a, b]) => { let open; window.__cfg.gates = {fill_plan: new Promise((r) => { open = r; })};
+      const done = window.__apps.onForm(7, 0, a);
+      await window.__until(() => window.__log.asks.some(([t]) => t === 'fill_plan'));
+      window.__apps.dropFrames(7, 0);
+      window.__apps.onForm(7, 0, b);
+      window.__cfg.gates = {}; open(); await done; }""",
+               [form(0, [fld("0:0", "Full name")], doc="page1"), form(0, [fld("0:0", "Desired salary")], doc="page2")])
+    assert p.evaluate("window.__log.sent") == [{"frame": 0, "doc": "page2", "values": ["90000"]}]
+    # a frame's new document (same frame ID, new doc) also never gets the old one's plan
+    p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": STARTED, "fill_plan": [
+        plan(fill_item("3:0") | {"value": "Sam Rivera"}), plan(fill_item("3:0") | {"value": "90000"})]}})
+    p.evaluate("""async ([a, b]) => { let open; window.__cfg.gates = {fill_plan: new Promise((r) => { open = r; })};
+      const done = window.__apps.onForm(7, 3, a);
+      await window.__until(() => window.__log.asks.some(([t]) => t === 'fill_plan'));
+      window.__apps.onForm(7, 3, b);                          // no onCommitted seen: only the doc tells them apart
+      window.__cfg.gates = {}; open(); await done; }""",
+               [form(3, [fld("3:0", "Full name")], doc="iframe1"), form(3, [fld("3:0", "Desired salary")], doc="iframe2")])
+    assert p.evaluate("window.__log.sent") == [{"frame": 3, "doc": "iframe2", "values": ["90000"]}]
+
+
+def test_relink_links_again_at_once_and_field_fix_waits_for_the_job(page_for):
+    p = bg(page_for, {"own": {"key": "url:old"}, "replies": {
+        "start_application": [STARTED, {"job_id": 43, "title": "Platform Engineer", "company": "Globex"}],
+        "fill_plan": plan(), "field_fix": {"actions": [{"do": "click", "selector": "#x"}]}}})
+    on_form(p, 7, 0, form(0, [fld("0:0")]))
+    req = {"field": fld("0:0"), "html": "<input>", "target": "v", "attempts": []}
+    got = p.evaluate("""async (req) => { let open; window.__cfg.gate = new Promise((r) => { open = r; });
+      window.__cfg.own = {key: 'url:new'}; window.__cfg.asked = false;
+      const relinked = window.__apps.relink(7);               // links at once (held at the gate)
+      await window.__until(() => window.__cfg.asked);
+      const fix = window.__apps.fieldFix(7, req);             // a frame asks meanwhile: it waits for the job
+      window.__cfg.gate = null; open(); await relinked; return fix; }""", req)
+    assert got == [{"do": "click", "selector": "#x"}]
+    assert [a[1]["job_id"] for a in asks(p) if a[0] == "field_fix"] == [43]
+    assert [a[1] for a in asks(p) if a[0] == "start_application"] == [{"key": "url:old"}, {"key": "url:new"}]
+    assert p.evaluate("window.__apps.view(7).job.job_id") == 43
 
 
 def test_helper_error_while_linking_shows_and_retries(page_for):

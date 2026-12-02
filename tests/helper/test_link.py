@@ -25,37 +25,61 @@ def test_link_job_matches_saved_job_by_company_and_title(conn):
     jid = _job(conn, "k1", "Acme Corp", "Backend Developer", "saved")
     _job(conn, "k2", "Acme Corp", "Frontend Developer", "applied")        # applied already: never linked
     _job(conn, "k3", "Acme Corp", "Data Engineer", "new")                 # never saved
-    text = "Apply for this job\nBackend  developer at ACME CORP\nToronto, ON\nFrontend Developer · Data Engineer"
-    assert store.link_job(conn, "https://acme.example.test/careers/apply", text) == {
+    text = "Apply for this job\nToronto, ON\nFrontend Developer · Data Engineer"
+    assert store.link_job(conn, "https://acme.example.test/careers/apply", text, title="Careers at ACME CORP",
+                          headings=["Backend  developer"]) == {
         "job_id": jid, "key": "k1", "title": "Backend Developer", "company": "Acme Corp"}
-    # both must appear, as whole words
-    assert store.link_job(conn, "https://x.test/", "Backend Developer at Initech") is None
-    assert store.link_job(conn, "https://x.test/", "Acme Corporation is hiring Backend Developers") is None
+    # the title may be in the page title, a heading or the text; both must appear as whole words
+    assert store.link_job(conn, "https://x.test/", "Backend Developer", title="Initech careers") is None
+    assert store.link_job(conn, "https://x.test/", "hiring Backend Developers", title="Acme Corporation") is None
+
+
+def test_link_job_company_must_be_in_the_url_the_page_title_or_a_heading(conn):
+    _job(conn, "linkedin:1", "LinkedIn", "Software Engineer", "saved", url="https://www.linkedin.com/jobs/view/1/")
+    # Stripe's Lever form names LinkedIn only in its form text ("LinkedIn URL"), which never counts
+    assert store.link_job(conn, "https://jobs.lever.co/stripe/abc/apply", "Stripe\nSoftware Engineer\nLinkedIn URL",
+                          title="Stripe - Software Engineer", headings=["Software Engineer"]) is None
+    assert store.link_job(conn, "https://jobs.lever.co/stripe/abc/apply",          # the reviewer's probe, as sent
+                          "Stripe\nSoftware Engineer\nSubmit your application\nLinkedIn URL\nGitHub URL") is None
+    _job(conn, "k2", "Box", "Product Designer", "saved")
+    assert store.link_job(conn, "https://jobs.ashbyhq.com/figma/1/application",
+                          "Figma\nProduct Designer\nCheck this box if you want job alerts",
+                          title="Product Designer @ Figma", headings=["Product Designer"]) is None
+    # a Greenhouse board: the company in the URL path, the title in an h1
+    jid = _job(conn, "k3", "Acme", "Backend Developer", "saved")
+    assert store.link_job(conn, "https://job-boards.greenhouse.io/acme/jobs/123", "Apply for this job",
+                          title="Job Application", headings=["Backend Developer"])["job_id"] == jid
+    # a URL slug joining or hyphenating the company's words counts too
+    jid4 = _job(conn, "k4", "Blue Origin", "Systems Engineer", "saved")
+    for url in ("https://boards.greenhouse.io/blueorigin/jobs/9", "https://blue-origin.wd5.myworkdayjobs.com/x/apply"):
+        assert store.link_job(conn, url, "", headings=["Systems Engineer"])["job_id"] == jid4, url
 
 
 def test_link_job_prefers_the_url_then_the_longest_title_and_skips_placeholders(conn):
     _job(conn, "k1", "Acme", "Backend Developer", "saved")
     senior = _job(conn, "k2", "Acme", "Senior Backend Developer", "applying")
-    text = "Senior Backend Developer — Acme"                               # both titles appear in it
-    assert store.link_job(conn, "https://x.test/apply", text)["job_id"] == senior
-    # the posting's own URL wins (an application page drops /apply), whatever the text says
+    heads = ["Senior Backend Developer — Acme"]                             # both titles appear in it
+    assert store.link_job(conn, "https://x.test/apply", "", headings=heads)["job_id"] == senior
+    # the posting's own URL wins (an application page drops /apply), whatever the page says
     lever = _job(conn, "k3", "Globex", "Platform Engineer", "saved", url="https://jobs.lever.co/globex/1234")
-    assert store.link_job(conn, "https://jobs.lever.co/globex/1234/apply", text)["job_id"] == lever
-    # a digest without a company or title saves "Unknown": that never matches page text
+    assert store.link_job(conn, "https://jobs.lever.co/globex/1234/apply", "", headings=heads)["job_id"] == lever
+    # a digest without a company or title saves "Unknown": that never matches
     _job(conn, "k4", "Unknown", "Unknown", "saved")
-    assert store.link_job(conn, "https://x.test/", "Unknown error. Try again.") is None
+    assert store.link_job(conn, "https://x.test/", "Try again.", title="Unknown error", headings=["Unknown"]) is None
 
 
 async def test_link_handler_returns_the_match_or_not_found(ctx):
     jid = _job(ctx.conn, "k1", "Acme Corp", "Backend Developer", "saved")
-    r = await app.dispatch(ctx, {"id": 1, "type": "link", "url": "https://x.test/apply",
-                                 "text": "Backend Developer — Acme Corp"})
+    r = await app.dispatch(ctx, {"id": 1, "type": "link", "url": "https://x.test/apply", "title": "Acme Corp careers",
+                                 "headings": ["Backend Developer"], "text": "Apply"})
     assert r == {"id": 1, "ok": True, "result": {"found": True, "job_id": jid, "key": "k1",
                                                  "title": "Backend Developer", "company": "Acme Corp"}}
-    r = await app.dispatch(ctx, {"id": 2, "type": "link", "url": "https://x.test/apply", "text": "Nothing here"})
-    assert r["result"] == {"found": False}
+    r = await app.dispatch(ctx, {"id": 2, "type": "link", "url": "https://x.test/apply", "text": "Backend Developer at Acme Corp"})
+    assert r["result"] == {"found": False}                                  # the company only in the page text
     assert ctx.runner.calls == []                                           # no Claude call
-    for bad in ({"text": "x"}, {"url": "https://x.test/"}, {"url": "", "text": "x"}, {"url": "https://x.test/", "text": 5}):
+    for bad in ({"text": "x"}, {"url": "https://x.test/"}, {"url": "", "text": "x"}, {"url": "https://x.test/", "text": 5},
+                {"url": "https://x.test/", "text": "x", "title": 3}, {"url": "https://x.test/", "text": "x", "headings": "h"},
+                {"url": "https://x.test/", "text": "x", "headings": [1]}):
         reply = await app.dispatch(ctx, {"id": 3, "type": "link", **bad})
         assert reply["ok"] is False and reply["code"] == "bad_request", bad
 

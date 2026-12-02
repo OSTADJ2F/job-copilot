@@ -1,3 +1,5 @@
+import { lines } from "./labels";
+
 const CHROME = "nav, header, footer, aside, [role=navigation], [role=banner]";
 const SKIP_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE"]);
 
@@ -45,6 +47,21 @@ export function visibleMainText(doc: Document, cap = 60000): string {
   const full = doc.body?.innerText ?? "";
   if (full.length <= cap) return full;
   return truncate(mainText(doc), cap);
+}
+
+/** What a form says, rather than the page: its controls, labels, legends, options and lists. */
+const FORM_TEXT = "label, legend, [role=option], [role=listbox], [role=combobox], [contenteditable]:not([contenteditable=false])";
+
+/** The page's visible text without what its form says (see FORM_TEXT; inputs, selects, textareas and buttons
+ *  never count), so "LinkedIn URL" or "Check this box" never names a company. */
+export function formFreeText(doc: Document, cap = 60000): string {
+  return doc.body ? truncate(lines(doc.body, undefined, (el) => el.matches(FORM_TEXT)).join("\n"), cap) : "";
+}
+
+/** The first 10 shown h1-h3 headings' text. */
+export function headingsOf(doc: Document): string[] {
+  return [...doc.querySelectorAll<HTMLElement>("h1, h2, h3")].filter((h) => h.checkVisibility())
+    .map((h) => h.innerText.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, 10);
 }
 
 /** Every parsed application/ld+json block; invalid ones are skipped. */

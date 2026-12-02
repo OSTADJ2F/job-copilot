@@ -34,15 +34,19 @@ export interface TabState {
 /** What a frame did with one plan item: filled it (or it already showed the value: "same"), left it to the
  *  user who edited it ("user"), could not fill it, outlined it as a question, or left it alone. */
 export interface ItemResult { id: string; state: "filled" | "same" | "user" | "failed" | "ask" | "left"; error?: string; }
-/** Content (any frame) to background: an application form's fields, and the page text for linking. */
+/** Content (any frame) to background: an application form's fields, and for linking the page title, its first
+ *  headings and its text without what form controls and labels say. `doc` names the frame's document: field
+ *  IDs restart in every document, so a plan only ever goes back to the document it was made for. */
 export interface FormMessage {
-  kind: "form"; frame: number; url: string; fields: Field[]; has_password: boolean; text: string; jsonld: object[];
+  kind: "form"; doc: string; frame: number; url: string; fields: Field[]; has_password: boolean;
+  title: string; headings: string[]; text: string; jsonld: object[];
 }
 /** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
 export type ContentMessage = PageMessage | FormMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
   | ({ kind: "field_fix" } & FixRequest);
-/** Background to one frame: fill these items (the reply is ItemResult[]), or scroll a field into view. */
-export type FrameCommand = { kind: "fill"; items: PlanItem[] } | { kind: "scroll_to"; id: string };
+/** Background to one frame: fill these items, planned for document `doc` (the reply is ItemResult[]), or
+ *  scroll a field into view. */
+export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[] } | { kind: "scroll_to"; id: string };
 /** A digested posting a form can be linked to. */
 export interface PostingRef { key: string; title?: string; company?: string; }
 /** The job a tab is applying for. */

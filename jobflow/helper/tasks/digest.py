@@ -139,13 +139,20 @@ async def save_handler(ctx: Ctx, msg: dict) -> dict:
     return {"job_id": job_id}
 
 
+MAX_HEADINGS = 10
+MAX_HEADING = 300
+
+
 @handler("link")
 async def link_handler(ctx: Ctx, msg: dict) -> dict:
-    """The saved or applying job an application page belongs to (no Claude call)."""
-    url, text = msg.get("url"), msg.get("text")
-    if not isinstance(url, str) or not url or not isinstance(text, str):
-        raise HelperError("link needs url and text", "bad_request")
-    hit = store.link_job(ctx.conn, url[:MAX_URL], text[:MAX_TEXT])
+    """The saved or applying job an application page belongs to (no Claude call): {url, title, headings, text},
+    the text without what the form's controls and labels say."""
+    url, text, title, headings = msg.get("url"), msg.get("text"), msg.get("title", ""), msg.get("headings", [])
+    if (not isinstance(url, str) or not url or not isinstance(text, str) or not isinstance(title, str)
+            or not isinstance(headings, list) or not all(isinstance(h, str) for h in headings)):
+        raise HelperError("link needs url, text, and optionally a title and a list of headings", "bad_request")
+    hit = store.link_job(ctx.conn, url[:MAX_URL], text[:MAX_TEXT], title[:MAX_HEADING],
+                         [h[:MAX_HEADING] for h in headings[:MAX_HEADINGS]])
     return {"found": True, **hit} if hit else {"found": False}
 
 

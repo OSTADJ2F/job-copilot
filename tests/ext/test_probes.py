@@ -587,16 +587,31 @@ def test_custom_dropdown_never_reaches_a_neighbouring_consent_question(browser, 
         ctx.close()
 
 
-@pytest.mark.parametrize("before, clicks", [("Do you agree to be contacted by text message?", 0),
-                                            ("Contact terms", 0),          # CONSENT alone, not CONSENT_QUESTION
-                                            ("Pick one", 1)])
-def test_own_list_options_are_refused_when_the_text_before_the_list_asks_for_consent(browser, dom_bundle, before, clicks):
-    html = ('<div id=box><label for=inside>Preferred contact</label><input id=inside aria-controls=lb aria-expanded=true></div>'
-            f'<div id=pop><p>{before}</p><ul role=listbox id=lb><li role=option id=oy>Yes</li><li role=option>No</li></ul></div>')
-    ctx, page = open_page(browser, dom_bundle, html)
+# The text just before a field's own list is checked with CONSENT_QUESTION only (Ruling 26's narrow pattern), in
+# a popup (text, then the list) and in the field's own box (its label, its input, the list).
+LIST_LAYOUTS = {
+    "popup": ('<div id=box><label for=inside>Preferred contact</label><input id=inside aria-controls=lb aria-expanded=true></div>'
+              '<div id=pop><p>{}</p><ul role=listbox id=lb><li role=option id=oy>Yes</li><li role=option>No</li></ul></div>'),
+    "own-box": ('<div id=box><label for=inside>{}</label><input id=inside aria-controls=lb aria-expanded=true>'
+                '<ul role=listbox id=lb><li role=option id=oy>Yes</li><li role=option>No</li></ul></div>'),
+}
+LIST_CONSENT = ["Do you agree to be contacted by text message?", "Do you certify that the information provided is accurate?",
+                "Privacy acknowledgement"]
+LIST_NOT_CONSENT = ["Certifications", "Are you AWS certified?", "Do you hold a PMP certification?",
+                    "experience with data processing pipelines", "Privacy engineering experience",
+                    "Terms of employment preferred", "Do you have experience with data retention policies?",
+                    "Contact terms", "Pick one"]
+
+
+@pytest.mark.parametrize("layout", list(LIST_LAYOUTS))
+@pytest.mark.parametrize("before, clicks", [(t, 0) for t in LIST_CONSENT] + [(t, 1) for t in LIST_NOT_CONSENT])
+def test_own_list_options_are_refused_when_the_text_before_the_list_asks_for_consent(browser, dom_bundle, layout, before, clicks):
+    ctx, page = open_page(browser, dom_bundle, LIST_LAYOUTS[layout].format(before))
     try:
         out = page.evaluate(RUN4, [[{"do": "click", "selector": "#oy"}], YES_NO])
         assert page.evaluate("window.__clicks.oy || 0") == clicks
-        assert [s["why"] for s in out["skipped"]] == (["consent"] if clicks == 0 else [])
+        assert len(out["skipped"]) == (1 if clicks == 0 else 0)
+        if layout == "popup":
+            assert [s["why"] for s in out["skipped"]] == (["consent"] if clicks == 0 else [])
     finally:
         ctx.close()

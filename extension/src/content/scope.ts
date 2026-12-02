@@ -202,14 +202,12 @@ export class Bounds {
     return false;
   }
 
-  /** The own listbox's name, or the field's question as the snapshot reads it, asks for consent; or the text
-   *  just before the list names consent (CONSENT too, as for an answer carrier). */
+  /** The own listbox's name, the field's question as the snapshot reads it, or the text just before the list
+   *  asks for consent (CONSENT_QUESTION only: "Privacy engineering experience" is a question like any other). */
   listAsksConsent(): boolean {
     const lb = this.listbox();
-    if (!lb) return false;
-    const before = textBeforeList(lb);
-    return CONSENT.test(before) || CONSENT_QUESTION.test(before) || CONSENT_QUESTION.test([lb.getAttribute("aria-label") ?? "",
-      idText(lb, "aria-labelledby"), this.named(), this.read(this.field)].join(" "));
+    return !!lb && CONSENT_QUESTION.test([lb.getAttribute("aria-label") ?? "", idText(lb, "aria-labelledby"), this.named(),
+      this.read(this.field), textBeforeList(lb)].join(" "));
   }
 
   /** Where the consent and action-text walk up from `t` stops (excluded): its list, its root, or above its part. */
