@@ -26,8 +26,11 @@ STRICT_KINDS = {"select", "radio", "checkbox_group"}
 CHOICE_KINDS = STRICT_KINDS | {"combobox"}
 # The same pattern as the extension's CONSENT (widgets.ts): consent is the user's alone.
 CONSENT = re.compile(r"agree|consent|terms|privacy|acknowledge|certify", re.IGNORECASE)
-EEO = re.compile(r"\b(?:gender|race|racial|ethnic(?:ity)?|hispanic|latin[oax]|veteran|disabilit(?:y|ies)"
-                 r"|sexual orientation|transgender|pronouns?)\b", re.IGNORECASE)
+# EEO and Canadian employment-equity questions: never inferred (nor drafted), never banked.
+EEO = re.compile(r"\b(?:gender|sex|race|racial|racializ(?:ed|ation)|racialis(?:ed|ation)|ethnic(?:ity)?|hispanic"
+                 r"|latin[oax]|veterans?|disabilit(?:y|ies)|disabled|sexual\s+orientation|transgender|pronouns?"
+                 r"|(?:2s)?lgbt\w*|two[\s-]+spirit(?:ed)?|indigenous|aboriginal|first\s+nations?|m[ée]tis|inuit|inuk"
+                 r"|visible\s+minorit(?:y|ies))\b", re.IGNORECASE)
 # A question that asks for consent, whatever its kind; the same pattern as CONSENT_QUESTION in the
 # extension's widgets.ts.
 CONSENT_QUESTION = re.compile(r"\bI (?:hereby )?(?:agree|accept|consent|acknowledge|certify|confirm|understand)\b"

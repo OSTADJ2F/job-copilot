@@ -82,8 +82,10 @@ Work authorization and sponsorship: when the profile's work_auth covers the job'
 "job" block and the posting), answer from it with source profile. When it doesn't, infer the answer \
 and mark it inferred.
 
-EEO questions (gender, race or ethnicity, Hispanic or Latino, veteran status, disability, sexual \
-orientation, transgender identity, pronouns) are never inferred:
+EEO questions (gender or sex, race or ethnicity, Hispanic or Latino, veteran or protected veteran \
+status, disability or "Are you disabled?", sexual orientation, transgender identity, LGBTQ+ or \
+2SLGBTQI+ identity, Two-Spirit, pronouns, and Canadian employment-equity questions: Indigenous or \
+Aboriginal identity (First Nations, Métis, Inuit), visible minority, racialized) are never inferred:
 - Answer from the user's eeo answers entry for the question (source answers), else from the \
 profile's eeo preference for its topic (source profile). A topic missing from eeo counts as decline.
 - To decline, choose the field's decline option, such as "I don't wish to answer".

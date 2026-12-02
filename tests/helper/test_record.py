@@ -94,6 +94,14 @@ async def test_submitted_never_banks_or_records_a_secret(ctx_job):
     assert not any(values[fid] in written for fid in ("0:1", "0:2", "0:3", "0:4"))
 
 
+async def test_submitted_never_banks_employment_equity_answers(ctx_job):
+    labels = ["Are you disabled?", "Do you identify as Indigenous?", "Are you a member of a visible minority?",
+              "What is your sex?", "Protected Veterans Status", "Do you identify as 2SLGBTQI+?"]
+    fields = {f"0:{n}": field(label, "text", "inferred", edited=n % 2 == 0) for n, label in enumerate(labels, 1)}
+    reply = await sent(ctx_job, {fid: "Yes" for fid in fields}, fields)
+    assert reply["result"] == {"saved": 0}
+
+
 async def test_submitted_never_downgrades_an_existing_user_answer(ctx_job):
     config.save_answers(ctx_job.home / "data" / "answers.yaml",
                         [config.Answer(q="willing to relocate", answer="No", kind="factual", source="user")])

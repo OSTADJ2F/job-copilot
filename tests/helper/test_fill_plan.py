@@ -245,6 +245,37 @@ async def test_eeo_is_never_inferred(ctx_job):
     assert "eeo: the user's own answer to an EEO question" in prompt
 
 
+EEO_PROBES = ["Protected Veterans Status", "Sex", "What is your sex?", "Are you disabled?",
+              "Do you identify as LGBTQ+?", "Do you identify as 2SLGBTQI+?", "Do you identify as Indigenous?",
+              "Are you an Aboriginal person?", "First Nations, Métis or Inuit", "Are you a member of a visible minority?",
+              "Do you identify as a racialized person?", "Two-Spirit"]
+NOT_EEO = ["Years of experience", "Preferred name", "Desired start date", "Preferred office (Essex or Middlesex)",
+           "Grace period in days", "Programming languages"]
+
+
+@pytest.mark.parametrize("label", EEO_PROBES)
+def test_eeo_pattern_catches_us_and_canadian_wording(label):
+    assert fp.EEO.search(label), label
+
+
+@pytest.mark.parametrize("label", NOT_EEO)
+def test_eeo_pattern_leaves_ordinary_questions(label):
+    assert not fp.EEO.search(label), label
+
+
+async def test_eeo_probes_are_never_inferred_and_the_prompt_lists_them(ctx_job):
+    labels = EEO_PROBES + NOT_EEO
+    fields = [field(n, label=label) for n, label in enumerate(labels, 1)]
+    got = await plan(ctx_job, fields, [fill(n, "x", source="inferred", reason="r") for n in range(1, len(labels) + 1)])
+    for n, label in enumerate(labels, 1):
+        assert got[f"0:{n}"]["action"] == ("ask_user" if label in EEO_PROBES else "fill"), label
+    prompt = ctx_job.runner.calls[0][1]
+    eeo = prompt.split("EEO questions (", 1)[1].split(") are never inferred", 1)[0]
+    for topic in ("sex", "protected veteran", "disabled", "LGBTQ+", "2SLGBTQI+", "Indigenous", "Aboriginal",
+                  "First Nations", "Métis", "Inuit", "visible minority", "racialized"):
+        assert topic in eeo, topic
+
+
 async def test_prompt_keeps_earlier_guesses_amber(ctx_job):
     prompt = await prompt_of(ctx_job)
     assert "source: inferred" in prompt and "is an earlier guess" in prompt
