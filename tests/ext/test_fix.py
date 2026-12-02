@@ -131,6 +131,25 @@ def test_oversize_container_still_contains_the_field(page_for):
     assert len(html) == 8000 and 'data-jc-id="0:7"' in html
 
 
+def test_group_directly_in_a_form_shows_only_its_own_fragments(page_for):
+    p = page_for("fix_widgets.html")
+    ask = Asker(p, [{"do": "click", "selector": "#gemail"}, {"do": "type", "selector": "#gemail", "text": "x"},
+                    {"do": "click", "selector": "button"}], [{"do": "click", "selector": "#r2"}])
+    res = fix(p, field("0:8", "radio", "Pronouns"), "She")
+    html = ask.requests[0]["html"]
+    assert "He" in html and "She" in html and 'id="r2"' in html
+    assert "me@x.test" not in html and "Send" not in html and "<form" not in html
+    assert p.input_value("#gemail") == "me@x.test"          # round 1 could not reach the other field or the button
+    assert res["ok"] is True and p.evaluate("document.getElementById('r2').checked") is True
+
+
+def test_group_target_with_a_missing_option_is_not_ok(page_for):
+    p = page_for("fix_widgets.html")
+    Asker(p, [{"do": "click", "selector": "#g1"}])
+    res = fix(p, field("0:3", "checkbox_group", "Languages"), ["Python", "Haskell"])
+    assert res["ok"] is False
+
+
 def test_oversize_wrapper_falls_back_to_the_widget(page_for):
     p = page_for("fix_widgets.html")
     p.evaluate("document.getElementById('ta').insertAdjacentHTML('beforeend', '<p>' + 'filler '.repeat(3000) + '</p>')")

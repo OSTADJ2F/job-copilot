@@ -58,8 +58,9 @@ export function checkValue(field: Field, el: HTMLElement, value: Value): { ok: b
   if (kind === "checkbox_group") {
     const members = groupMembers(el, id);
     const labels = members.map(optionLabel);
-    const asked = new Set(list(value).map((w) => matchText(labels, w)));
-    return { ok: members.every((m, j) => CONSENT.test(labels[j]) || m.checked === asked.has(j)),
+    const picks = list(value).map((w) => matchText(labels, w));
+    const asked = new Set(picks);
+    return { ok: !picks.includes(-1) && members.every((m, j) => CONSENT.test(labels[j]) || m.checked === asked.has(j)),
       got: labels.filter((_, j) => members[j].checked) };
   }
   if (kind === "checkbox") {

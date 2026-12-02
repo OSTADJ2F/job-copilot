@@ -43,7 +43,7 @@ export const groupMembers = (anchor: HTMLElement, id: string): HTMLInputElement[
 function submitType(e: Element): boolean {
   if (!(e instanceof HTMLButtonElement || e instanceof HTMLInputElement)) return false;
   const t = (e.getAttribute("type") ?? "").toLowerCase();
-  return t === "submit" || t === "image" || (e.type === "submit" && !!e.form);
+  return t === "submit" || t === "image" || t === "reset" || (e.type === "submit" && !!e.form);
 }
 
 /** Never clicked: a submit-type control, or a button whose text reads submit, next, continue, apply or

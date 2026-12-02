@@ -48,15 +48,15 @@ def test_actions_never_click_submit(page_for):
     p = page_for("workday_step.html")
     p.evaluate("window.__events = 0; document.querySelectorAll('[data-automation-id=pageFooter] button')"
                ".forEach(b => ['click', 'keydown', 'keyup'].forEach(t => b.addEventListener(t, () => window.__events++)))")
+    back = "[data-automation-id=bottom-navigation-back-button]"      # the "field": its widget root is the footer
     out = run(p, "[data-automation-id=pageFooter]", [
         {"do": "click", "selector": "[data-automation-id=bottom-navigation-next-button]"},
         {"do": "click", "selector": "button:last-child"},
-        {"do": "key", "selector": "[data-automation-id=bottom-navigation-next-button]", "key": "Enter"}])
+        {"do": "key", "selector": "[data-automation-id=bottom-navigation-next-button]", "key": "Enter"},
+        {"do": "click", "selector": back}], back)
     assert p.evaluate("window.__events") == 0
-    assert out["ran"] == [] and len(out["skipped"]) == 3
-    out = run(p, "[data-automation-id=pageFooter]", [{"do": "click", "selector": "[data-automation-id=bottom-navigation-back-button]"}])
-    assert out["ran"] == []          # Back leaves the step too
-    assert p.evaluate("window.__events") == 0
+    assert out["ran"] == [] and len(out["skipped"]) == 4
+    assert all("button" in s["why"] or "leaves" in s["why"] for s in out["skipped"])      # refused for what they are
 
 
 def test_actions_scoped_to_container(page_for):
@@ -90,11 +90,11 @@ def test_indirect_reach_is_refused(page_for, selector, action, probe):
     assert out["ran"] == [] and len(out["skipped"]) == 1 and out["skipped"][0]["why"]
 
 
-def test_harmless_label_and_checkbox_still_work(page_for):
+def test_only_the_fields_own_widget_is_touched(page_for):
     p = page_for("fix_probe.html")
     out = run(p, "#box", [{"do": "click", "selector": "#lfine"}, {"do": "type", "selector": "#inside", "text": "ok"}], "#inside")
-    assert len(out["ran"]) == 2
-    assert p.evaluate("document.getElementById('fine').checked") is True
+    assert [a["do"] for a in out["ran"]] == ["type"] and "outside" in out["skipped"][0]["why"]
+    assert p.evaluate("document.getElementById('fine').checked") is False      # another control, even a harmless one
     assert p.input_value("#inside") == "ok"
 
 

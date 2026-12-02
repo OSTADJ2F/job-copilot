@@ -1,8 +1,8 @@
 import type { Field, FillResult, FixAction, FixRequest } from "../shared/types";
-import { runActions } from "./actions";
+import { ROUND_MS, runActions } from "./actions";
 import { norm, optionLabel } from "./labels";
 import { outline, type OutlineColor } from "./mark";
-import { containerOf, htmlOf } from "./scope";
+import { scopeOf } from "./scope";
 import { afterFrames, comboValue, deepAll, listboxOf } from "./snapshot";
 import { checkValue, list, refusal, text, truthy, type Value } from "./verify";
 import {
@@ -160,11 +160,11 @@ async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?:
     if (!el) return { id, ok: false, error: "not found" };
     const no = refusal(field, el, target, true);
     if (no) return no === "refused" ? refused(id) : { id, ok: false, error: no };
-    const container = containerOf(field, el);
+    const scope = scopeOf(field, el);
     for (let round = 1; round <= FIX_ROUNDS; round++) {
-      const actions = await ask({ field, html: htmlOf(container, el), target, attempts: [...attempts] });
+      const actions = await ask({ field, html: scope.html, target, attempts: [...attempts] });
       if (!actions.length) { attempts.push(`round ${round}: no actions`); break; }
-      const { skipped } = await runActions(container, actions, el);
+      const { skipped } = await runActions(scope.lookup, actions, el, ROUND_MS, scope.roots);
       await afterFrames(el.ownerDocument.defaultView ?? window);
       const r = checkValue(field, el, target);
       got = r.got;
