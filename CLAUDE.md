@@ -8,10 +8,11 @@ tracker. This folder holds both, plus the `jobflow` command line. Design:
 
 ## Install
 
-From this folder, once:
+From this folder, once (Python 3.13 or later, Node.js, Chrome):
 
 ```
-pip install -e .
+python -m venv .venv
+.venv/Scripts/python.exe -m pip install -e ".[dev]"
 npm --prefix extension install
 npm --prefix extension run build
 .venv/Scripts/python.exe -m jobflow helper-install --json
@@ -20,7 +21,9 @@ npm --prefix extension run build
 Then in Chrome: `chrome://extensions`, turn on Developer mode, Load unpacked, pick `extension/dist`.
 Run `/job-setup` to build the profile from the résumé, then `jf resume-map` to classify which résumé
 blocks tailoring may edit, and `jf helper-selftest` to check the helper reaches Claude. After code
-changes, run `npm --prefix extension run build` and reload the extension.
+changes, run `npm --prefix extension run build` and reload the extension. Tests:
+`.venv/Scripts/python.exe -m pytest -q` (the `dev` extra brings pytest and Playwright; the extension
+tests drive the installed Chrome).
 
 ## How to run the tool
 
