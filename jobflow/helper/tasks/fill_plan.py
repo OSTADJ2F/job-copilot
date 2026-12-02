@@ -17,7 +17,10 @@ from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.helper.claude import ClaudeTaskError, Runner, data_block
 from jobflow.helper.tasks.fill_prompts import FILL_SCHEMA, FIX_INSTRUCTIONS, FIX_SCHEMA, INSTRUCTIONS, SHORTEN, SOURCES, shorten_schema
+from jobflow.resume import resume_map
+from jobflow.resume import tailor_state as state
 from jobflow.resume.blocks import plain_text
+from jobflow.resume.tailor import DOCX as TAILORED_DOCX
 
 log = logging.getLogger("jobflow.helper")
 
@@ -64,17 +67,19 @@ def _docx_text(path: Path) -> str:
         return ""
 
 
-def _tailor_ready(folder: Path) -> bool:
-    try:
-        return json.loads(_read(folder / "tailor.json")).get("state") == "ready"
-    except (ValueError, AttributeError):
-        return False
+def _resume_texts(home: Path, folder: Path) -> tuple[str, str | None]:
+    """The master résumé's text, and the tailored résumé's when tailoring is ready for the master as it is now
+    (else None). Blocking: run it in a worker thread."""
+    master = _docx_text(resume_map.master_resume(home))
+    ready = state.is_ready(state.read_state(folder), home)
+    return master, _docx_text(folder / TAILORED_DOCX) if ready else None
 
 
-def build_prompt(ctx: Ctx, job_id: int, fields: list[dict]) -> str:
+async def build_prompt(ctx: Ctx, job_id: int, fields: list[dict]) -> str:
     job = db.get_job(ctx.conn, job_id)
     folder = store.job_folder(ctx.conn, job_id)
     data = Path(ctx.home) / "data"
+    master, tailored = await asyncio.to_thread(_resume_texts, Path(ctx.home), folder)
     about = f"id: {job_id}\ncompany: {job['company']}\ntitle: {job['title']}\nlocation: {job['location'] or ''}"
     blocks = [
         ("fields", "[\n" + ",\n".join(json.dumps(f, ensure_ascii=False) for f in fields) + "\n]"),
@@ -82,10 +87,10 @@ def build_prompt(ctx: Ctx, job_id: int, fields: list[dict]) -> str:
         ("posting", _read(Path(ctx.home) / job["jd_path"]) if job["jd_path"] else ""),
         ("profile", _read(data / "profile.yaml")),
         ("answers", _read(data / "answers.yaml")),
-        ("resume", _docx_text(data / "resumes" / "resume.docx")),
+        ("resume", master),
     ]
-    if _tailor_ready(folder):
-        blocks.append(("tailored_resume", _docx_text(folder / "resume.docx")))
+    if tailored is not None:
+        blocks.append(("tailored_resume", tailored))
     if (folder / "cover-letter.md").exists():
         blocks.append(("cover_letter", _read(folder / "cover-letter.md")))
     return "\n\n".join([INSTRUCTIONS, *(data_block(name, text) for name, text in blocks)])
@@ -274,7 +279,7 @@ async def fill_plan(ctx: Ctx, job_id: int, fields: list[dict], has_password: boo
                           "not_application_form")
     if not fields:
         return []
-    reply = await ctx.runner.run("fill_plan", build_prompt(ctx, job_id, fields), FILL_SCHEMA)
+    reply = await ctx.runner.run("fill_plan", await build_prompt(ctx, job_id, fields), FILL_SCHEMA)
     items = check_items(fields, reply.get("items") or [])
     return await enforce_maxlength(ctx.runner, fields, items)
 

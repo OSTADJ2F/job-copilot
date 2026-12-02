@@ -1,15 +1,18 @@
 import json
 import logging
 import shutil
+import threading
 
 import jsonschema
 import pytest
+from docx import Document
 
 from jobflow.helper import app, store
 from jobflow.helper.app import HelperError
 from jobflow.helper.claude import ClaudeTaskError, FakeRunner, UsageLimitError
 from jobflow.helper.tasks import fill_plan as fp
 from jobflow.helper.tasks import fill_prompts as fpr
+from jobflow.resume.blocks import file_sha256
 
 
 def field(n, kind="text", label="Question", **kw):
@@ -370,12 +373,33 @@ async def test_prompt_goes_without_a_broken_or_missing_resume(ctx_job, caplog):
     assert block(await prompt_of(ctx_job), "resume") == ""
 
 
+async def test_prompt_uses_the_profiles_master_resume_and_reads_it_off_the_event_loop(ctx_job, monkeypatch):
+    data = ctx_job.home / "data"
+    other = data / "resumes" / "mine.docx"
+    doc = Document()
+    doc.add_paragraph("Sam Rivera, the other résumé")
+    doc.save(other)
+    profile = (data / "profile.yaml").read_text(encoding="utf-8")
+    assert "resumes/resume.pdf" in profile
+    (data / "profile.yaml").write_text(profile.replace("resumes/resume.pdf", "resumes/mine.docx"), encoding="utf-8")
+    threads = []
+    real = fp.plain_text
+    monkeypatch.setattr(fp, "plain_text", lambda p: threads.append(threading.current_thread()) or real(p))
+    assert block(await prompt_of(ctx_job), "resume") == "Sam Rivera, the other résumé"
+    assert threads and threading.main_thread() not in threads
+
+
 async def test_prompt_adds_tailored_resume_when_ready_and_cover_letter(ctx_job):
     folder = store.job_folder(ctx_job.conn, ctx_job.job_id)
-    shutil.copyfile(ctx_job.home / "data" / "resumes" / "resume.docx", folder / "resume.docx")
+    master = ctx_job.home / "data" / "resumes" / "resume.docx"
+    shutil.copyfile(master, folder / "resume.docx")
     (folder / "tailor.json").write_text(json.dumps({"state": "running"}), encoding="utf-8")
     assert '<data name="tailored_resume">' not in await prompt_of(ctx_job)
-    (folder / "tailor.json").write_text(json.dumps({"state": "ready", "edits": []}), encoding="utf-8")
+    (folder / "tailor.json").write_text(json.dumps({"state": "ready", "edits": [], "resume_sha256": "0" * 64}),
+                                        encoding="utf-8")   # tailored from another version of the master
+    assert '<data name="tailored_resume">' not in await prompt_of(ctx_job)
+    (folder / "tailor.json").write_text(json.dumps({"state": "ready", "edits": [],
+                                                    "resume_sha256": file_sha256(master)}), encoding="utf-8")
     (folder / "cover-letter.md").write_text("Dear Acme team, I build payment systems.", encoding="utf-8")
     prompt = await prompt_of(ctx_job)
     assert "Built a payments API" in block(prompt, "tailored_resume")
