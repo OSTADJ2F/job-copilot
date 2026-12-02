@@ -54,8 +54,9 @@ def _binary_stdio() -> None:
     if sys.platform == "win32":
         import msvcrt
 
-        msvcrt.setmode(sys.stdin.fileno(), os.O_BINARY)
-        msvcrt.setmode(sys.stdout.fileno(), os.O_BINARY)
+        # Explicit fds: sys.stdout may already point at stderr (see claim_stdout).
+        msvcrt.setmode(0, os.O_BINARY)
+        msvcrt.setmode(1, os.O_BINARY)
 
 
 async def serve(stdin: BinaryIO, stdout: BinaryIO,
@@ -106,8 +107,8 @@ async def serve(stdin: BinaryIO, stdout: BinaryIO,
 
 
 def main() -> None:
-    stdout = claim_stdout()
     _binary_stdio()
+    stdout = claim_stdout()
     data = config.data_dir()
     data.mkdir(parents=True, exist_ok=True)
     logging.basicConfig(filename=data / "helper.log", level=logging.INFO,
