@@ -48,7 +48,8 @@ function digestView(s: TabState): HTMLElement[] {
   if (warn) out.push(el("p", "warn", `⚠ ${warn}`));
   const save = el("button", "save", s.saved ? "Saved" : s.saving ? "Saving…" : "Save") as HTMLButtonElement;
   save.disabled = !!(s.saved || s.saving);
-  save.addEventListener("click", () => port.postMessage({ kind: "save" } satisfies PanelCommand));
+  const key = s.result.key;   // save exactly the digest on screen
+  save.addEventListener("click", () => port.postMessage({ kind: "save", key } satisfies PanelCommand));
   out.push(save);
   return out.filter((e): e is HTMLElement => e !== null);
 }
@@ -75,6 +76,11 @@ function render(push: PanelPush): void {
 
 function connect(): void {
   port = chrome.runtime.connect({ name: "panel" });
+  const p = port;
+  // Tell the worker which window this panel lives in, so it shows that window's active tab.
+  chrome.windows.getCurrent().then((w) => {
+    if (w.id !== undefined) p.postMessage({ kind: "hello", windowId: w.id } satisfies PanelCommand);
+  });
   port.onMessage.addListener((m: PanelPush | { event: string }) => {
     if ("event" in m) return;   // helper events (progress etc.) are not shown yet
     render(m);

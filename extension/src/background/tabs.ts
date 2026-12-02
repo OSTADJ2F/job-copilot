@@ -23,3 +23,23 @@ export function clearState(tabId: number): void {
 }
 
 export const hasDigest = (tabId: number): boolean => !!states.get(tabId)?.result?.digest;
+
+export const tabIdsWithState = (): number[] => [...states.keys()];
+
+/** The tab whose digest has this key, so Save acts on exactly what the panel showed. */
+export function findByKey(key: string): [number, TabState] | null {
+  for (const [id, s] of states) if (s.result?.key === key) return [id, s];
+  return null;
+}
+
+/** Cheap identity for a digest request: url, text length and a 32-bit hash of the text. */
+export function requestKey(url: string, text: string): string {
+  let h = 0;
+  for (let i = 0; i < text.length; i++) h = (Math.imul(h, 31) + text.charCodeAt(i)) | 0;
+  return `${url}|${text.length}|${h}`;
+}
+
+/** True while an identical request is already in flight, so it need not be sent again. */
+export function isInFlight(state: TabState | null, key: string): boolean {
+  return !!state && state.status === "reading" && state.reqKey === key;
+}

@@ -24,8 +24,10 @@ export interface TabState {
   error?: TabError;
   saved?: boolean;
   saving?: boolean;
+  /** Identifies the digest request in flight (url, text length, text hash). */
+  reqKey?: string;
 }
 /** Background to panel, over the port named "panel". */
 export interface PanelPush { state: TabState | null; connected: boolean; }
 /** Panel to background. */
-export interface PanelCommand { kind: "save"; }
+export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save"; key: string };
