@@ -35,7 +35,7 @@ const CLOSE_WAIT_MS = 500;
 const counters = new WeakMap<Document, number>();
 const probed = new WeakMap<Element, string[]>();
 
-function deepAll(root: Root, sel: string, out: HTMLElement[] = []): HTMLElement[] {
+export function deepAll(root: Root, sel: string, out: HTMLElement[] = []): HTMLElement[] {
   for (const el of root.querySelectorAll<HTMLElement>("*")) {
     if (el.matches(sel)) out.push(el);
     if (el.shadowRoot) deepAll(el.shadowRoot, sel, out);
@@ -53,7 +53,7 @@ function closestDeep(el: Element, sel: string): Element | null {
   return null;
 }
 
-function shown(el: Element): boolean {
+export function shown(el: Element): boolean {
   if (!el.checkVisibility({ visibilityProperty: true })) return false;
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
@@ -92,7 +92,7 @@ function kindOf(el: HTMLElement): FieldKind | null {
 const selectOptions = (s: HTMLSelectElement): HTMLOptionElement[] => [...s.options].filter((o, i) =>
   !o.disabled && !o.hidden && o.value !== "" && norm(o.text) && !(i === 0 && PROMPT.test(norm(o.text))));
 
-function listboxOf(el: HTMLElement): Element | null {
+export function listboxOf(el: HTMLElement): Element | null {
   const root = el.getRootNode() as Root;
   const ids = `${el.getAttribute("aria-controls") ?? ""} ${el.getAttribute("aria-owns") ?? ""}`.split(/\s+/).filter(Boolean);
   for (const id of ids) {
@@ -105,20 +105,22 @@ function listboxOf(el: HTMLElement): Element | null {
   return open.length === 1 ? open[0] : null;
 }
 
-const optionTexts = (lb: Element | null): string[] => !lb ? [] :
-  [...lb.querySelectorAll<HTMLElement>("[role=option]")].filter(shown).map((o) => norm(o.innerText)).filter(Boolean);
+export const visibleOptions = (lb: Element | null): HTMLElement[] => !lb ? [] :
+  [...lb.querySelectorAll<HTMLElement>("[role=option]")].filter(shown);
+const optionTexts = (lb: Element | null): string[] => visibleOptions(lb).map((o) => norm(o.innerText)).filter(Boolean);
 
-function deepActive(doc: Document): HTMLElement | null {
+export function deepActive(doc: Document): HTMLElement | null {
   let a = doc.activeElement;
   while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
   return a as HTMLElement | null;
 }
 
-function press(el: HTMLElement): void {
+/** A mouse press and click; `focus` also focuses the element first, without scrolling the user's view. */
+export function press(el: HTMLElement, focus = true): void {
   const init = { bubbles: true, cancelable: true, composed: true, button: 0 };
   el.dispatchEvent(new PointerEvent("pointerdown", init));
   el.dispatchEvent(new MouseEvent("mousedown", init));
-  el.focus({ preventScroll: true });   // the user's view stays put
+  if (focus) el.focus({ preventScroll: true });
   el.dispatchEvent(new PointerEvent("pointerup", init));
   el.dispatchEvent(new MouseEvent("mouseup", init));
   el.dispatchEvent(new MouseEvent("click", init));
@@ -126,7 +128,7 @@ function press(el: HTMLElement): void {
 
 /** Resolves with probe()'s first truthy result after a DOM change, or its result after `ms`. A probe that
  *  throws (the page detached the element) counts as no result, so the wait always ends. */
-function waitFor<T>(el: Element, probe: () => T | null, ms: number): Promise<T | null> {
+export function waitFor<T>(el: Element, probe: () => T | null, ms: number): Promise<T | null> {
   const check = (): T | null => { try { return probe(); } catch { return null; } };
   return new Promise((resolve) => {
     const finish = (v: T | null): void => { obs.disconnect(); clearTimeout(timer); resolve(v); };
@@ -140,36 +142,49 @@ function waitFor<T>(el: Element, probe: () => T | null, ms: number): Promise<T |
 
 /** Two animation frames and a timer turn: React widgets hand focus back to their trigger by then
  *  (Headless UI after a frame, Radix in a setTimeout). Capped, since frames don't run in background tabs. */
-function afterFrames(win: Window): Promise<void> {
+export function afterFrames(win: Window): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, 100);
     win.requestAnimationFrame(() => win.requestAnimationFrame(() => setTimeout(resolve, 0)));
   });
 }
 
-/** One click-open: read the options, press Escape if a popup opened (so a stray Escape can't reach a
- *  modal's close handler), wait for the widget to close and settle, then give focus back. */
-async function probe(el: HTMLElement): Promise<string[]> {
+/** Waits for the combobox's popup to close, then for the widget to settle (focus hand-back). */
+export async function settleClosed(el: HTMLElement): Promise<void> {
+  const closed = (): true | null => {
+    const lb = listboxOf(el);
+    return el.getAttribute("aria-expanded") !== "true" || !lb || !shown(lb) ? true : null;
+  };
+  await waitFor(el, closed, CLOSE_WAIT_MS);
+  await afterFrames(el.ownerDocument.defaultView ?? window);
+}
+
+/** Escape on the focused element, then waits for the popup to close and the widget to settle. Callers send
+ *  it only when a popup is open, so a stray Escape can't reach a modal's close handler. */
+export async function dismiss(el: HTMLElement): Promise<void> {
+  const esc = { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true, composed: true };
+  const target = deepActive(el.ownerDocument) ?? el;
+  target.dispatchEvent(new KeyboardEvent("keydown", esc));
+  target.dispatchEvent(new KeyboardEvent("keyup", esc));
+  await settleClosed(el);
+}
+
+/** Gives focus back to `before` (or blurs), unless the user moved it away from `el` meanwhile. */
+export function restoreFocus(el: HTMLElement, before: HTMLElement | null): void {
   const doc = el.ownerDocument;
-  const before = deepActive(doc);
-  press(el);
-  const found = await waitFor(el, () => { const o = optionTexts(listboxOf(el)); return o.length ? o : null; }, OPEN_WAIT_MS);
-  if (found || el.getAttribute("aria-expanded") === "true") {
-    const esc = { key: "Escape", code: "Escape", keyCode: 27, bubbles: true, cancelable: true, composed: true };
-    const target = deepActive(doc) ?? el;
-    target.dispatchEvent(new KeyboardEvent("keydown", esc));
-    target.dispatchEvent(new KeyboardEvent("keyup", esc));
-    const closed = (): true | null => {
-      const lb = listboxOf(el);
-      return el.getAttribute("aria-expanded") !== "true" || !lb || !shown(lb) ? true : null;
-    };
-    await waitFor(el, closed, CLOSE_WAIT_MS);
-    await afterFrames(doc.defaultView ?? window);
-  }
   const now = deepActive(doc);
-  if (!now || now === doc.body || el.contains(now)) {   // unless the user moved focus meanwhile
+  if (!now || now === doc.body || el.contains(now)) {
     if (before && before !== doc.body) before.focus({ preventScroll: true }); else now?.blur();
   }
+}
+
+/** One click-open: read the options, close the popup if one opened, then give focus back. */
+async function probe(el: HTMLElement): Promise<string[]> {
+  const before = deepActive(el.ownerDocument);
+  press(el);
+  const found = await waitFor(el, () => { const o = optionTexts(listboxOf(el)); return o.length ? o : null; }, OPEN_WAIT_MS);
+  if (found || el.getAttribute("aria-expanded") === "true") await dismiss(el);
+  restoreFocus(el, before);
   return found ?? [];
 }
 
@@ -218,7 +233,7 @@ function chosenText(el: HTMLInputElement): string {
 }
 
 /** A combobox's current value as displayed; a prompt like "Select One" reads as "". */
-function comboValue(el: HTMLElement): string {
+export function comboValue(el: HTMLElement): string {
   if (el instanceof HTMLInputElement && el.value) return el.value;
   const t = el instanceof HTMLInputElement ? chosenText(el) : norm(el.innerText);
   const prompt = PROMPT.test(t) || el.hasAttribute("data-placeholder")

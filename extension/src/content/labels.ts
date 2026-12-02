@@ -102,7 +102,7 @@ export function singleLabel(el: HTMLElement): string {
   return preceding(el, el) || el.getAttribute("placeholder") || el.getAttribute("title") || around(el);
 }
 
-function commonAncestor(els: Element[]): Element {
+export function commonAncestor(els: Element[]): Element {
   let a = els[0];
   while (a.parentElement && !els.every((e) => a.contains(e))) a = a.parentElement;
   return a;

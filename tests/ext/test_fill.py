@@ -1,0 +1,229 @@
+"""Filling fields through generic widget handlers, with read-back, refusals, user-edit tracking and outlines."""
+
+WORKDAY = "https://acme.wd3.myworkdayjobs.com/en-US/careers/job/apply"
+LINKEDIN = "https://www.linkedin.com/jobs/view/4012345678/"
+# lets any focus hand-back a widget scheduled (animation frames, then a timer) run before asserting
+AFTER_FRAMES = "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 0))))"
+GREEN, AMBER, RED = "rgb(22, 163, 74)", "rgb(245, 158, 11)", "rgb(220, 38, 38)"
+
+
+def fields(target):
+    return {f["label"]: f for f in target.evaluate("__jc.snapshot.snapshotFields(document, 0)")}
+
+
+def fill(target, field, value):
+    return target.evaluate("([f, v]) => __jc.fill.fillField(f, v)", [field, value])
+
+
+def fake_field(fid, kind="text", label="x"):
+    return {"id": fid, "frame": 0, "kind": kind, "label": label, "required": False, "value": ""}
+
+
+def test_controlled_input_keeps_value(page_for):
+    p = page_for("controlled_input.html")
+    name = fields(p)["Full name"]
+    assert fill(p, name, "Ada Lovelace") == {"id": name["id"], "ok": True, "got": "Ada Lovelace"}
+    p.focus("#full_name")
+    p.evaluate("document.getElementById('full_name').blur()")      # the component re-renders its state on blur
+    assert p.input_value("#full_name") == "Ada Lovelace"
+
+
+def test_select_by_text(page_for):
+    p = page_for("linkedin_easy_apply.html", LINKEDIN)
+    sel = fields(p)["What is your level of proficiency in English?"]
+    p.evaluate("window.__changes = 0; document.querySelector('[role=dialog] select')"
+               ".addEventListener('change', () => window.__changes++)")
+    assert fill(p, sel, "Professional") == {"id": sel["id"], "ok": True, "got": "Professional"}
+    assert p.evaluate("document.querySelector('[role=dialog] select').value") == "Professional"
+    assert p.evaluate("window.__changes") == 1
+    assert fill(p, sel, "native OR bilingual")["got"] == "Native or bilingual"    # case-insensitive after exact
+    miss = fill(p, sel, "Fluent")
+    assert miss["ok"] is False and miss["error"] == "no matching option" and miss["got"] == "Native or bilingual"
+    # an exact match wins over an earlier case-insensitive one
+    p = page_for("plain_article.html")
+    p.evaluate("""() => document.body.insertAdjacentHTML('beforeend',
+      '<label for=s>Answer</label><select id=s><option value=a>yes</option><option value=b>Yes</option></select>')""")
+    assert fill(p, fields(p)["Answer"], "Yes")["ok"] and p.input_value("#s") == "b"
+
+
+def test_radio_choice(page_for):
+    p = page_for("linkedin_easy_apply.html", LINKEDIN)
+    radio = fields(p)["Are you legally authorized to work in Canada?"]
+    assert fill(p, radio, "Yes") == {"id": radio["id"], "ok": True, "got": "Yes"}
+    assert p.is_checked("[role=dialog] input[value=Yes]") and not p.is_checked("[role=dialog] input[value=No]")
+    assert p.locator("[role=alertdialog]").count() == 0
+    # Workday's zero-size radios: the change event reaches the page, so its follow-up question appears
+    p = page_for("workday_step.html", WORKDAY)
+    prev = fields(p)["Have you previously been employed by Acme?"]
+    assert fill(p, prev, "yes")["got"] == "Yes"
+    assert p.is_visible("#input-10")
+    # Indeed's 1 px radios inside their labels
+    p = page_for("indeed_apply.html", "https://smartapply.indeed.com/beta/indeedapply/form/questions/1")
+    commute = fields(p)["Will you be able to reliably commute to Toronto, ON for this job?"]
+    assert fill(p, commute, "Yes, I am planning to relocate")["ok"] and p.is_checked("#input-q_1-1")
+    assert fill(p, commute, "Maybe")["error"] == "no matching option" and p.is_checked("#input-q_1-1")
+
+
+def test_react_select_picks_option(page_for):
+    p = page_for("react_select.html")
+    p.evaluate("document.querySelector('.field-wrapper').style.marginTop = '3000px'")
+    p.focus("#first_name")
+    loc = fields(p)["Location (City)"]
+    p.evaluate("window.scrollTo(0, 0)")     # the snapshot's probe scrolls: react-select's mousedown focuses its input
+    assert fill(p, loc, "Toronto, ON, Canada") == {"id": loc["id"], "ok": True, "got": "Toronto, ON, Canada"}
+    assert p.inner_text(".select__single-value") == "Toronto, ON, Canada"
+    assert p.input_value("input[name=candidate-location]") == "Toronto, ON, Canada"
+    # focus goes back where the user had it, and the page never scrolled
+    assert p.evaluate("document.activeElement.id") == "first_name" and p.evaluate("window.scrollY") == 0
+    assert fields(p)["Location (City)"]["value"] == "Toronto, ON, Canada"      # the snapshot reads the same value
+
+
+def test_workday_dropdown_choice(page_for):
+    p = page_for("workday_step.html", WORKDAY)
+    by = fields(p)
+    country = by["Country"]
+    assert fill(p, country, "Canada") == {"id": country["id"], "ok": True, "got": "Canada"}
+    assert p.inner_text("#input-4") == "Canada" and p.locator("[role=listbox]").count() == 0
+    # the first option starting with the value
+    assert fill(p, country, "United States") == {"id": country["id"], "ok": True, "got": "United States of America"}
+    # nothing matches: Escape closes the list, the choice is unchanged, focus is handed back
+    miss = fill(p, country, "Narnia")
+    assert miss["ok"] is False and miss["got"] == "United States of America"
+    p.evaluate(AFTER_FRAMES)
+    assert p.locator("[role=listbox]").count() == 0 and p.evaluate("document.activeElement === document.body")
+    # the split date: three plain inputs
+    for part, v in (("Month", "01"), ("Day", "15"), ("Year", "2027")):
+        assert fill(p, by[f"Expected Start Date ({part})"], v)["ok"]
+    assert [p.input_value(f"#input-8-dateSection{s}-input") for s in ("Month", "Day", "Year")] == ["01", "15", "2027"]
+
+
+def test_consent_checkbox_refused(page_for):
+    p = page_for("consent.html")
+    consent = fields(p)["I agree to the privacy policy"]
+    assert fill(p, consent, True) == {"id": consent["id"], "ok": False, "error": "refused"}
+    assert not p.is_checked("#privacy_consent")
+    # Ruling 15: a consent option inside a checkbox group is refused; the other options are still ticked
+    p.evaluate("""() => document.getElementById('application').insertAdjacentHTML('beforeend', `
+      <fieldset><legend>Contact preferences</legend>
+        <label><input type="checkbox" name="c1"> Email me job alerts</label>
+        <label><input type="checkbox" name="c2"> Text me interview reminders</label>
+        <label><input type="checkbox" name="c3"> I acknowledge the terms of use</label></fieldset>`)""")
+    group = fields(p)["Contact preferences"]
+    assert group["kind"] == "checkbox_group"
+    r = fill(p, group, ["Email me job alerts", "I acknowledge the terms of use"])
+    assert r["ok"] is False and r["error"] == "refused" and r["got"] == ["Email me job alerts"]
+    assert [p.is_checked(f"input[name=c{i}]") for i in (1, 2, 3)] == [True, False, False]
+
+
+def test_password_refused(page_for):
+    p = page_for("login.html")
+    p.evaluate("document.getElementById('password').dataset.jcId = '0:99'")
+    assert fill(p, fake_field("0:99", label="Password"), "hunter2") == {"id": "0:99", "ok": False, "error": "refused"}
+    assert p.input_value("#password") == ""
+
+
+def test_buttons_never_clicked(page_for):
+    # a Next button posing as a field
+    p = page_for("linkedin_easy_apply.html", LINKEDIN)
+    p.evaluate("document.querySelector('[data-easy-apply-next-button]').dataset.jcId = '0:90'")
+    assert fill(p, fake_field("0:90", "combobox"), "Next")["error"] == "refused"
+    assert "What is your desired salary (CAD)?" not in fields(p)
+    # a submit button
+    p = page_for("consent.html")
+    p.evaluate("""() => { const f = document.getElementById('application');
+      f.addEventListener('submit', (e) => { e.preventDefault(); window.__submitted = true; });
+      f.querySelector('button[type=submit]').dataset.jcId = '0:91'; }""")
+    assert fill(p, fake_field("0:91", "combobox"), "Submit application")["error"] == "refused"
+    # an option rendered inside a submit-type button is never clicked
+    p.evaluate("""() => document.getElementById('application').insertAdjacentHTML('beforeend', `
+      <label for="team">Team</label>
+      <input id="team" role="combobox" aria-autocomplete="list" aria-controls="team-lb">
+      <div id="team-lb" role="listbox"><button><span role="option">Platform</span></button></div>`)""")
+    r = fill(p, fields(p)["Team"], "Platform")
+    assert r["ok"] is False and r["error"] == "refused"
+    assert p.evaluate("window.__submitted") is None
+
+
+def test_failed_readback_reports_not_ok(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate("""() => { document.body.insertAdjacentHTML('beforeend', '<label for=zip>Postal code</label><input id=zip>');
+      const z = document.getElementById('zip');
+      z.addEventListener('input', () => { z.value = ''; }); }""")
+    r = fill(p, fields(p)["Postal code"], "M5V 2T6")
+    assert r["ok"] is False and r["got"] == ""
+
+
+def test_contenteditable_and_shadow_root(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate("""() => { document.body.insertAdjacentHTML('beforeend', '<div contenteditable="true" aria-label="Cover note"></div>');
+      window.__inputs = 0; document.querySelector('[contenteditable]').addEventListener('input', () => window.__inputs++); }""")
+    note = fields(p)["Cover note"]
+    assert fill(p, note, "Hello there") == {"id": note["id"], "ok": True, "got": "Hello there"}
+    assert p.evaluate("window.__inputs") == 1
+    p = page_for("shadow_form.html")
+    by = fields(p)
+    assert fill(p, by["Years of experience"], "7")["ok"] and fill(p, by["Willing to relocate?"], "No")["ok"]
+    assert p.evaluate("""() => document.querySelector('acme-apply-form').shadowRoot
+      .querySelector('acme-field-group').shadowRoot.getElementById('years').value""") == "7"
+
+
+def test_user_edit_tracked(page_for):
+    p = page_for("workday_step.html", WORKDAY)
+    by = fields(p)
+    p.evaluate("__jc.fill.trackUserEdits()")
+
+    def edited(label):
+        return p.evaluate("(id) => __jc.fill.userEdited(id)", by[label]["id"])
+
+    assert not edited("Given Name(s)")
+    p.fill("#input-5", "My Own")                                   # trusted typing
+    assert edited("Given Name(s)")
+    # the script's own fills are not user edits, though Chrome marks a radio's change event trusted
+    assert fill(p, by["Have you previously been employed by Acme?"], "No")["ok"]
+    assert fill(p, by["Family Name"], "Lovelace")["ok"]
+    assert not edited("Have you previously been employed by Acme?") and not edited("Family Name")
+    # an option picked in a popup counts for the combobox that owns it
+    p.focus("#input-4")
+    p.keyboard.press("ArrowDown")
+    assert not edited("Country")
+    p.locator("[role=option]", has_text="Mexico").click()
+    assert edited("Country")
+
+
+def test_outline_field_and_chosen_option(page_for):
+    p = page_for("linkedin_easy_apply.html", LINKEDIN)
+    by = fields(p)
+    years, radio = by["How many years of work experience do you have with Python?"], by[
+        "Are you legally authorized to work in Canada?"]
+    rects = "() => [...document.querySelectorAll('[role=dialog] *')].map(e => JSON.stringify(e.getBoundingClientRect()))"
+    before = p.evaluate(rects)
+    style = "(sel) => { const s = getComputedStyle(document.querySelector(sel)); return [s.outlineColor, s.outlineStyle, s.outlineOffset]; }"
+    p.evaluate("(f) => __jc.mark.outline(f, 'green')", years)
+    assert p.evaluate(style, "[role=dialog] input[type=text]") == [GREEN, "solid", "2px"]
+    # a group: the chosen option's container, not the whole group
+    fill(p, radio, "Yes")
+    p.evaluate("(f) => __jc.mark.outline(f, 'amber')", radio)
+    assert p.evaluate(style, "[data-test-text-selectable-option='0']")[0] == AMBER
+    assert p.evaluate(style, "[role=dialog] fieldset")[1] == "none"
+    # outlining again replaces the colour; a new choice moves the outline
+    fill(p, radio, "No")
+    p.evaluate("(f) => __jc.mark.outline(f, 'red')", radio)
+    assert p.evaluate(style, "[data-test-text-selectable-option='1']")[0] == RED
+    assert p.evaluate(style, "[data-test-text-selectable-option='0']")[1] == "none"
+    assert p.evaluate(rects) == before                               # outlines never move anything
+    # a group with nothing chosen: the whole group
+    p = page_for("workday_step.html", WORKDAY)
+    prev = fields(p)["Have you previously been employed by Acme?"]
+    p.evaluate("(f) => __jc.mark.outline(f, 'red')", prev)
+    assert p.evaluate(style, "fieldset[data-automation-id=previousWorker]")[0] == RED
+
+
+def test_scroll_to_field(page_for):
+    p = page_for("workday_step.html", WORKDAY)
+    p.evaluate("document.querySelector('[data-automation-id=formField-phone-number]').style.marginTop = '3000px'")
+    phone = fields(p)["Phone Number"]
+    assert p.evaluate("window.scrollY") == 0
+    assert p.evaluate("(id) => __jc.mark.scrollToField(id)", phone["id"]) is True
+    p.wait_for_function("() => { const r = document.getElementById('input-7').getBoundingClientRect();"
+                        " return r.top >= 0 && r.bottom <= innerHeight; }")
+    assert p.evaluate("(id) => __jc.mark.scrollToField(id)", "0:999") is False
