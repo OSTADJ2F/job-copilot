@@ -362,8 +362,11 @@ async function describe(it: Item, frame: number, used: Set<string>, open: boolea
 }
 
 const described = new Map<string, Field>();
+const watchers: ((fields: Field[]) => void)[] = [];
 /** The field as a snapshot in this frame last described it. */
 export const describedField = (id: string): Field | undefined => described.get(id);
+/** `cb` gets every snapshot's fields in this frame, once they carry their IDs. */
+export const onDescribed = (cb: (fields: Field[]) => void): void => { watchers.push(cb); };
 
 const CHROME = "header, nav, footer, [role=banner], [role=navigation], [role=search], [role=contentinfo]";
 const isSubmit = (el: HTMLElement): boolean => el instanceof HTMLInputElement ? /^(submit|image)$/i.test(el.type)
@@ -411,6 +414,7 @@ export async function snapshotFields(doc: Document, frame: number,
     if (it.el.isConnected) fields.push(await describe(it, frame, used, openComboboxes));   // a probe's re-render may drop later fields
   }
   for (const f of fields) described.set(f.id, f);
+  for (const cb of watchers) cb(fields);
   return fields;
 }
 

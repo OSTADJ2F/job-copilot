@@ -1,12 +1,12 @@
 import type { Field } from "../shared/types";
-import { deepAll, describedField, listboxOf } from "./snapshot";
+import { deepAll, describedField, listboxOf, onDescribed } from "./snapshot";
 import { fieldElement, groupMembers, inOurClick } from "./widgets";
 
 /*
  * The user's own edits, so a fill or refill leaves them alone. trackUserEdits (started at content-script load)
  * records trusted input, change, click and keydown events: by field ID once a snapshot tagged the field, and by
- * element whenever, so an edit made before the first snapshot counts too. Tab, modifier keys and Escape don't
- * count; events inside one of our own clicks are ours.
+ * element whenever, so an edit made before the first snapshot counts too (and its ID joins the edited ones when a
+ * snapshot tags it). Tab, modifier keys and Escape don't count; events inside one of our own clicks are ours.
  */
 
 const NOT_EDITS = new Set(["Tab", "Shift", "Control", "Alt", "Meta", "Escape"]);   // moving around, not answering
@@ -57,6 +57,8 @@ export function trackUserEdits(): void {
     if (el) touched.add(el);
   };
   for (const type of ["input", "change", "click", "keydown"]) document.addEventListener(type, note, true);
+  // an element edited before a snapshot tagged it: its new ID is the user's too, so a re-render keeps it theirs
+  onDescribed((fields) => { for (const f of fields) if (!edited.has(f.id) && userEdited(f.id)) edited.add(f.id); });
 }
 
 /** The user edited this field: by its ID, or any element of its widget (the field, its group's inputs, its

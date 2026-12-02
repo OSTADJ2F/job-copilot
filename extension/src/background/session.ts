@@ -5,14 +5,15 @@ import type {
 
 /*
  * Application sessions, one per tab. Each frame holding a form reports its fields (onForm). The tab is linked
- * once to a job: the posting digested in its opener tab, else in this tab, else a saved job the helper finds
- * in the page text (`link`), else a digest of the application page itself; then `start_application`. With
+ * once to a job: a posting this tab digested itself, else the one its opener showed when it opened, else a saved
+ * job the helper finds (`link`), else a digest of the application page itself; then `start_application`. With
  * auto-fill on, one `fill_plan` covers every frame's fields; each frame gets its own items back and reports
  * what it did, which becomes the panel's view. Plans run one at a time per tab; forms that arrive meanwhile
- * are planned together afterwards. The same questions again (new field IDs, but the same kinds, labels,
- * sections and options: the page re-rendered them) are not planned again until the tab loads a new page, so
- * a page that re-renders after every fill can't loop. Field IDs restart in every document, so each frame's
- * plan goes back only while that frame still shows the document the plan was made for (`doc`). A
+ * are planned together afterwards. The same questions again in the same documents (new field IDs, but the
+ * same kinds, labels, sections and options: the page re-rendered them) are not planned again, so a page that
+ * re-renders after every fill can't loop; a new document (a reload) is. Field IDs restart in every document,
+ * so each frame's plan goes back only while that frame still shows the document it was made for (`doc`); a
+ * plan that came back for a document no longer shown marks nothing as planned. A
  * not_application_form refusal (a password field in some frame) stops filling silently until no frame shows
  * a password. Everything outside (helper, frames, tabs, panel) comes in through AppDeps, so this runs in tests.
  */
@@ -270,14 +271,17 @@ export class AppSessions {
     app.seen = app.version;   // the fields planned now are the latest
     const planned = new Map(app.frames);   // each frame's document as planned
     const fields = unionFields(planned);
-    const asked = `${job.key}\n${questions(fields)}`;   // the same questions for another job are planned again
+    // the same questions for another job, or in another document (a reload), are planned again
+    const docs = [...planned].map(([frame, m]) => `${frame}:${m.doc}`).sort().join(" ");
+    const asked = `${job.key}\n${docs}\n${questions(fields)}`;
     if (!fields.length || (asked === app.planned && !force)) return;
     this.set(tabId, app, { status: "reading", error: undefined });
     let items: PlanItem[];
     try {
       const r = (await this.deps.ask("fill_plan", { job_id: job.job_id, fields, has_password: password })) as { items?: PlanItem[] };
       items = r?.items ?? [];
-      app.planned = asked;
+      // planned only while every frame still shows the planned document; else the next cycle plans the new one
+      if ([...planned].every(([frame, m]) => app.frames.get(frame)?.doc === m.doc)) app.planned = asked;
     } catch (e) {
       const err = toTabError(e);
       if (err.code === "not_application_form") {
@@ -302,8 +306,10 @@ export class AppSessions {
     this.set(tabId, app, { status: "done" });
   }
 
+  /** The posting the user applies to: one this tab digested itself, else what its opener showed when it opened,
+   *  else a saved job the helper finds, else a digest of the application page. */
   private async link(tabId: number, m: FormMessage): Promise<AppJob | null> {
-    const ref = await this.deps.openerPosting(tabId) ?? await this.deps.ownPosting(tabId)
+    const ref = await this.deps.ownPosting(tabId) ?? await this.deps.openerPosting(tabId)
       ?? await this.helperLink(m) ?? await this.digestPage(m);
     if (!ref) return null;
     const s = await this.start(ref.key);

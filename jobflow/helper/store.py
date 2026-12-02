@@ -112,11 +112,20 @@ def _tokens(s: str) -> list[str]:
     return [t for t in re.split(r"[\W_]+", fold(s)) if t]
 
 
+# Job boards and applicant-tracking systems: their host and their site-name title suffix name the board, never the
+# employer (on their hosts only the URL path counts).
+ATS_HOST = re.compile(r"(^|\.)((linkedin|indeed|glassdoor)\.[a-z.]+|greenhouse\.io|lever\.co|ashbyhq\.com"
+                      r"|myworkdayjobs\.com|workable\.com|smartrecruiters\.com|icims\.com)$", re.IGNORECASE)
+SITE_SUFFIX = re.compile(r"\s*[|\-–—·:]\s*(linkedin|indeed(\.com)?|glassdoor|greenhouse|lever|ashby|workday|workable"
+                         r"|smartrecruiters|icims)\s*$", re.IGNORECASE)
+
+
 def _in_url(url: str, company: str) -> bool:
-    """The company names the URL's host or path: its words as consecutive parts ("blue-origin"), or run together
-    as one part ("blueorigin")."""
+    """The company names the URL's host (unless the host is a board's or an ATS's) or path: its words as
+    consecutive parts ("blue-origin"), or run together as one part ("blueorigin")."""
     p = urlparse(url)
-    parts, words = _tokens(f"{p.hostname or ''} {p.path}"), _tokens(company)
+    host = p.hostname or ""
+    parts, words = _tokens(f"{'' if ATS_HOST.search(host) else host} {p.path}"), _tokens(company)
     if not words:
         return False
     return "".join(words) in parts or any(parts[i:i + len(words)] == words for i in range(len(parts)))
@@ -128,7 +137,8 @@ def link_job(conn: sqlite3.Connection, url: str, text: str, title: str = "",
 
     A job whose posting or apply URL is this page's URL (normalized, so /apply and /application drop) wins.
     Otherwise its company must be named where a page names its employer, as whole words: the URL's host or path,
-    the page title or a heading (never the form's own text, where "LinkedIn URL" or "Check this box" sit), and
+    the page title or a heading (never the form's own text, where "LinkedIn URL" or "Check this box" sit; never a
+    board's or ATS's host, nor a site-name suffix of the title such as " | LinkedIn"), and
     its title must appear as whole words in the page title, a heading or the page text. Of several, the longest
     title wins, then the newest job.
     """
@@ -137,6 +147,7 @@ def link_job(conn: sqlite3.Connection, url: str, text: str, title: str = "",
     page = norm_url(url)
     hit = next((r for r in rows if page and page in (norm_url(r["url"]), norm_url(r["apply_url"]))), None)
     if hit is None:
+        title = SITE_SUFFIX.sub("", title)   # "Software Engineer | Stripe | LinkedIn": LinkedIn is the site
         named = fold("\n".join([title, *headings]))
         body = fold("\n".join([title, *headings, text]))
         found = [r for r in rows if PLACEHOLDER not in (fold(r["company"]), fold(r["title"]))

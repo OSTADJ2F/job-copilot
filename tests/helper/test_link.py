@@ -51,8 +51,31 @@ def test_link_job_company_must_be_in_the_url_the_page_title_or_a_heading(conn):
                           title="Job Application", headings=["Backend Developer"])["job_id"] == jid
     # a URL slug joining or hyphenating the company's words counts too
     jid4 = _job(conn, "k4", "Blue Origin", "Systems Engineer", "saved")
-    for url in ("https://boards.greenhouse.io/blueorigin/jobs/9", "https://blue-origin.wd5.myworkdayjobs.com/x/apply"):
+    for url in ("https://boards.greenhouse.io/blueorigin/jobs/9", "https://careers.blue-origin.com/jobs/9/apply"):
         assert store.link_job(conn, url, "", headings=["Systems Engineer"])["job_id"] == jid4, url
+
+
+def test_link_job_never_takes_a_board_or_ats_name_for_the_company(conn):
+    _job(conn, "linkedin:1", "LinkedIn", "Software Engineer", "saved", url="https://www.linkedin.com/jobs/view/1/")
+    _job(conn, "gh:1", "Greenhouse", "Product Manager", "saved")
+    _job(conn, "lv:1", "Lever", "Account Executive", "saved")
+    _job(conn, "in:1", "Indeed", "Data Analyst", "saved")
+    # the board's host and its title suffix name the board, not the employer
+    assert store.link_job(conn, "https://www.linkedin.com/jobs/view/2/", "Stripe\nSoftware Engineer\nContact info",
+                          title="Software Engineer | Stripe | LinkedIn", headings=["Software Engineer", "Apply to Stripe"]) is None
+    assert store.link_job(conn, "https://job-boards.greenhouse.io/acme/jobs/5", "Apply for this job",
+                          title="Job Application for Product Manager at Acme - Greenhouse", headings=["Product Manager"]) is None
+    assert store.link_job(conn, "https://jobs.lever.co/stripe/abc/apply", "", title="Stripe - Account Executive",
+                          headings=["Account Executive"]) is None
+    assert store.link_job(conn, "https://smartapply.indeed.com/beta/indeedapply/form/1", "", title="Data Analyst - Indeed",
+                          headings=["Data Analyst"]) is None
+    # on such hosts the path still names the employer
+    jid = _job(conn, "k5", "Acme", "Product Manager", "saved")
+    assert store.link_job(conn, "https://job-boards.greenhouse.io/acme/jobs/5", "Apply for this job",
+                          title="Job Application for Product Manager - Greenhouse", headings=["Product Manager"])["job_id"] == jid
+    # a company named like a board still links where the page names it outside a site suffix
+    assert store.link_job(conn, "https://careers.example.test/jobs/7", "", title="Lever - Account Executive",
+                          headings=["Account Executive"])["key"] == "lv:1"
 
 
 def test_link_job_prefers_the_url_then_the_longest_title_and_skips_placeholders(conn):

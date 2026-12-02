@@ -102,6 +102,20 @@ def test_an_edit_before_the_first_snapshot_is_kept(page_for):
     assert p.evaluate("(id) => __jc.fill.userEdited(id)", by["Given Name(s)"]["id"]) is True
 
 
+def test_an_edit_before_the_first_snapshot_survives_a_rerender(page_for):
+    p = page_for("lever_apply.html")
+    p.evaluate("__jc.fill.trackUserEdits()")
+    p.fill("input[name=name]", "My Own")
+    p.keyboard.press("Tab")                                                # the user moves on, still no snapshot
+    first = fields(p)["Full name"]                                         # the snapshot tags the edited element
+    p.evaluate("""() => { const old = document.querySelector('input[name=name]'), copy = old.cloneNode();
+      copy.removeAttribute('data-jc-id'); copy.value = 'My Own'; old.replaceWith(copy); }""")   # the step renders again
+    again = fields(p)["Full name"]
+    assert again["id"] != first["id"]
+    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Other', source: 'profile'}])", again["id"])
+    assert out == [{"id": again["id"], "state": "user"}] and p.input_value("input[name=name]") == "My Own"
+
+
 def test_apply_items_made_for_another_document_are_dropped(page_for):
     p = page_for("lever_apply.html")
     name = fields(p)["Full name"]
@@ -422,6 +436,25 @@ def test_a_new_tab_links_to_the_posting_its_opener_showed_when_it_opened(page_fo
     assert [m["key"] for m in p.evaluate("window.__posted") if m["type"] == "start_application"] == ["url:a"]
 
 
+def test_a_tabs_own_posting_wins_over_its_openers(page_for, dom_bundle):
+    # a LinkedIn search page with job X selected; the user ctrl-clicks job Y: the new tab reads Y itself
+    x, y = "https://www.linkedin.com/jobs/search/?currentJobId=1", "https://www.linkedin.com/jobs/view/2/"
+    replies = {"ping": {}, "start_application": STARTED, "fill_plan": "computed",
+               "digest": {"byUrl": {x: digest_of("linkedin:1"), y: digest_of("linkedin:2")}}}
+    p = page_for("plain_article.html")
+    p.evaluate(FAKE_BACKGROUND_CHROME, replies)
+    p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
+    page = {"kind": "page", "text": "Software Engineer at Stripe", "jsonld": [], "hint": None}
+    p.evaluate(SAY, [page | {"url": x}, 0, 7])
+    p.wait_for_timeout(100)
+    p.evaluate("() => { window.__openerOf = {8: 7}; window.__on.created[0]({id: 8, openerTabId: 7}); }")
+    p.evaluate(SAY, [page | {"url": y}, 0, 8])                             # tab 8 shows and digests Y
+    p.wait_for_timeout(100)
+    p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": y}, 0, 8])            # Easy Apply on Y
+    p.wait_for_function("window.__posted.some((m) => m.type === 'start_application')")
+    assert [m["key"] for m in p.evaluate("window.__posted") if m["type"] == "start_application"] == ["linkedin:2"]
+
+
 def test_a_failed_digest_of_another_posting_forgets_the_tabs_old_one(page_for, dom_bundle):
     a, b, form_url = "https://acme.test/jobs/a", "https://acme.test/jobs/b", "https://acme.test/apply/x"
     replies = {"ping": {}, "start_application": STARTED, "fill_plan": "computed", "link": {"found": False},
@@ -524,12 +557,12 @@ def asks(p):
 
 
 @pytest.mark.parametrize("cfg, steps, key", [
-    ({"opener": {"key": "linkedin:1"}, "own": {"key": "url:own"}}, [], "linkedin:1"),
-    ({"own": {"key": "url:own"}}, [], "url:own"),
+    ({"opener": {"key": "linkedin:1"}, "own": {"key": "url:own"}}, [], "url:own"),
+    ({"opener": {"key": "linkedin:1"}}, [], "linkedin:1"),
     ({"replies": {"link": {"found": True, "key": "k1", "job_id": 42}}}, ["link"], "k1"),
     ({"replies": {"link": {"found": False}, "digest": {"found": True, "key": "url:page", "digest": {}}}},
      ["link", "digest"], "url:page"),
-], ids=["opener", "own-digest", "saved-job", "digest-the-page"])
+], ids=["own-digest-wins-over-opener", "opener", "saved-job", "digest-the-page"])
 def test_linking_order(page_for, cfg, steps, key):
     cfg.setdefault("replies", {}).update(start_application=STARTED, fill_plan=plan(fill_item("0:0")))
     p = bg(page_for, cfg)
@@ -739,6 +772,27 @@ def test_a_plan_in_flight_never_reaches_the_next_document(page_for):
       window.__cfg.gates = {}; open(); await done; }""",
                [form(3, [fld("3:0", "Full name")], doc="iframe1"), form(3, [fld("3:0", "Desired salary")], doc="iframe2")])
     assert p.evaluate("window.__log.sent") == [{"frame": 3, "doc": "iframe2", "values": ["90000"]}]
+
+
+@pytest.mark.parametrize("navigated", [True, False], ids=["with-onCommitted", "doc-only"])
+def test_a_form_reloaded_while_its_plan_is_in_flight_is_still_filled(page_for, navigated):
+    # the same questions in a new document (a reload, a full-load Back): its plan is not the old one's
+    p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": STARTED, "fill_plan": [
+        plan(fill_item("0:0") | {"value": "Sam Rivera"}), plan(fill_item("0:0") | {"value": "Sam Rivera"})]}})
+    r = p.evaluate("""async ([a, b, navigated]) => { let open; window.__cfg.gates = {fill_plan: new Promise((r) => { open = r; })};
+      const done = window.__apps.onForm(7, 0, a);
+      await window.__until(() => window.__log.asks.some(([t]) => t === 'fill_plan'));
+      if (navigated) window.__apps.dropFrames(7, 0);
+      window.__apps.onForm(7, 0, b);
+      window.__cfg.gates = {}; open(); await done;
+      return {sent: window.__log.sent, plans: window.__log.asks.filter(([t]) => t === 'fill_plan').length,
+              view: window.__apps.view(7)}; }""",
+                   [form(0, [fld("0:0", "Full name")], doc="d1"), form(0, [fld("0:0", "Full name")], doc="d2"), navigated])
+    assert r["sent"] == [{"frame": 0, "doc": "d2", "values": ["Sam Rivera"]}] and r["plans"] == 2
+    assert r["view"]["status"] == "done" and r["view"]["counts"]["filled"] == 1
+    # the same document re-rendering the same questions (new IDs) is still not planned again
+    on_form(p, 7, 0, form(0, [fld("0:1", "Full name")], doc="d2"))
+    assert len([a for a in asks(p) if a[0] == "fill_plan"]) == 2
 
 
 def test_relink_links_again_at_once_and_field_fix_waits_for_the_job(page_for):
