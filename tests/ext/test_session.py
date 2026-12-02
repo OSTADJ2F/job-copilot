@@ -361,6 +361,11 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
     action: { setBadgeText: () => Promise.resolve() },
     windows: { onFocusChanged: on('focus') },
     webNavigation: { onCommitted: on('committed') },
+    // what a restarted worker finds kept (window.__stored), after window.__storageDelay ms
+    storage: { session: {
+      get: async () => { await new Promise((r) => setTimeout(r, window.__storageDelay || 0)); return { ...(window.__stored || {}) }; },
+      set: async (o) => { window.__stored = { ...(window.__stored || {}), ...o }; },
+      remove: async (k) => { if (window.__stored) delete window.__stored[k]; } } },
     tabs: { onActivated: on('activated'), onCreated: on('created'), onRemoved: on('removed'), onUpdated: on('updated'),
       query: async () => [{ id: 7, windowId: 1, active: true }],
       get: async (id) => ({ id, openerTabId: (window.__openerOf || {})[id] }),

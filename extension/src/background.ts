@@ -21,6 +21,7 @@ const pauseStore: PauseStore = {
   set: async (until) => { await (until === null ? chrome.storage.session.remove("pausedUntil") : chrome.storage.session.set({ pausedUntil: until })); },
 };
 const pause = new Pause(pauseStore, () => { void pushToPanels(); if (pause.until() === null) void replaySkipped(); });
+const pauseLoaded = pause.load();   // a restarted worker's kept pause, waited for before any automatic read
 const tracker = new RequestTracker((e) => { if (e.code === "usage_limit") pause.note(e.reset_at); });
 const panels = new Map<chrome.runtime.Port, number | undefined>();   // port -> the window it lives in
 const digesting = new Map<number, Promise<PostingRef | null>>();      // tab -> its digest in flight (what it finds)
@@ -167,6 +168,7 @@ const readsItself = (url: string): boolean => sites.get(hostOf(url)).auto_digest
  *  saved job the helper finds, else a digest of the form page, which a pause refuses: no link rather than the wrong
  *  one). It is read once reading is automatic again, if the tab still shows it (replaySkipped). */
 async function autoDigest(tabId: number, m: PageMessage): Promise<void> {
+  await pauseLoaded;
   await sites.ready();
   if (readsItself(m.url)) {
     digest(tabId, m);
@@ -180,6 +182,7 @@ async function autoDigest(tabId: number, m: PageMessage): Promise<void> {
 /** Reading became automatic again (the pause ended, or auto-digest was turned on): each tab still showing a posting it
  *  skipped, and not read since, reads it now. */
 async function replaySkipped(): Promise<void> {
+  await pauseLoaded;
   await sites.ready();
   for (const [tabId, m] of [...skipped]) {
     if (!readsItself(m.url)) continue;
@@ -424,5 +427,4 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionT
   records.onCommitted(tabId, frameId, transitionType, transitionQualifiers);
 });
 
-void pause.load();
 connect();

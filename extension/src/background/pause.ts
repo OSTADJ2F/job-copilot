@@ -1,8 +1,9 @@
 /*
  * The pause after Claude's usage limit (spec §7.2): a `usage_limit` error from the helper pauses automatic reading of
  * postings until the time it reports (`reset_at`, ISO 8601), or for an hour when it reports none or one that has
- * passed. The pause is mirrored to a store (chrome.storage.session) so a restarted service worker keeps it. A manual
- * read is never blocked by it.
+ * passed. A reported time replaces the end of a pause already running (the latest report is the truth); the default
+ * hour never shortens one. The pause is mirrored to a store (chrome.storage.session) so a restarted service worker
+ * keeps it. A manual read is never blocked by it.
  */
 
 export const DEFAULT_PAUSE_MS = 60 * 60 * 1000;
@@ -40,10 +41,12 @@ export class Pause {
     return this.end;
   }
 
-  /** A usage limit was reached: pause until its reset time (never shortening a pause already running). */
+  /** A usage limit was reached: pause until its reset time, or for the default hour, which never shortens a pause
+   *  already running. */
   note(resetAt?: string): void {
-    const end = pauseUntil(resetAt, this.now());
-    this.start(Math.max(end, this.until() ?? 0));
+    const now = this.now(), reported = resetAt ? Date.parse(resetAt) : NaN;
+    const end = Number.isFinite(reported) && reported > now ? reported : Math.max(pauseUntil(undefined, now), this.until() ?? 0);
+    this.start(end);
     void Promise.resolve().then(() => this.store.set(this.end)).catch(() => { /* not kept across a restart */ });
   }
 

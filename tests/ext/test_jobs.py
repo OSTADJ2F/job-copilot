@@ -52,6 +52,33 @@ def test_pause_starts_ends_and_survives_a_restart(page_for):
     assert r == [None, True, True, 1, True, True, None, True]
 
 
+def test_a_reported_reset_time_replaces_the_pause_and_the_default_hour_never_shortens_it(page_for):
+    r = page_for("plain_article.html").evaluate("""() => {
+      const t = Date.parse('2026-12-02T10:00:00Z'), at = (s) => Date.parse(`2026-12-02T${s}:00Z`);
+      const pause = new __jc.bgPause.Pause({get: async () => undefined, set: () => {}}, () => {}, () => t);
+      const out = [];
+      pause.note(); out.push(pause.until() === at('11:00'));                // no reset time: an hour
+      pause.note('2026-12-02T10:30:00Z'); out.push(pause.until() === at('10:30'));   // the reported time replaces it
+      pause.note('2026-12-02T15:00:00Z'); out.push(pause.until() === at('15:00'));
+      pause.note('2026-12-02T12:00:00Z'); out.push(pause.until() === at('12:00'));   // a later report: the new reset time
+      pause.note(); out.push(pause.until() === at('12:00'));                // the default hour never shortens it
+      pause.note('2026-12-02T09:00:00Z'); out.push(pause.until() === at('12:00'));   // a reset time passed: the default rule
+      return out }""")
+    assert r == [True] * 6
+
+
+def test_a_restarted_worker_reads_its_kept_pause_before_reading_a_posting(page_for, dom_bundle):
+    p = page_for("plain_article.html")
+    p.evaluate(FAKE_BACKGROUND_CHROME, {"ping": {}, "digest": digest_of("url:x")})
+    p.evaluate("() => { window.__stored = {pausedUntil: Date.now() + 3600 * 1000}; window.__storageDelay = 300; }")
+    p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
+    p.evaluate(PANEL)
+    p.evaluate(SAY, [PAGE | {"url": POSTING}, 0])                          # before the kept pause has loaded
+    p.wait_for_timeout(600)
+    assert digests(p) == []
+    assert p.evaluate("window.__pushes.at(-1).pausedUntil") is not None
+
+
 def test_the_tracker_reports_every_failed_reply(page_for):
     r = page_for("plain_article.html").evaluate("""async () => { const seen = [];
       const t = new __jc.RequestTracker((e) => seen.push([e.code, e.reset_at]));
