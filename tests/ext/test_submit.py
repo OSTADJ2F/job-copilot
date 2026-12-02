@@ -140,8 +140,6 @@ def test_change_watch_ignores_small_changes(page_for):
     assert p.evaluate("window.got") == []
 
 
-
-
 def test_a_submit_button_in_a_form_without_tagged_fields_records_nothing(page_for):
     p = started(page_for)
     p.evaluate("""() => document.body.insertAdjacentHTML('beforeend',
@@ -187,6 +185,7 @@ RECORD = """(cfg) => {
     docs: () => window.__cfg.docs || ['a', 'b'],
     resume: () => window.__cfg.resume,
     cover: () => window.__cfg.cover ?? null,
+    applied: (job) => { (log.applied = log.applied || []).push(job.key); },
     pageText: async (tab, frame) => { log.texts.push(frame); const t = window.__cfg.text; return Array.isArray(t) ? t.shift() : t ?? null; },
     changed: () => { log.changed++; },
     now: () => window.__cfg.now ?? Date.now(),
@@ -425,3 +424,24 @@ def test_the_panel_offers_mark_applied_only_while_saved_or_applying(page_for):
     assert r == ["Mark applied", [{"kind": "mark_applied", "tabId": 3, "job_id": 4}],
                  [["saved", "Mark applied", True], ["applying", "Mark applied", True], ["closed", "", False],
                   ["applied", "Applied ✓", False], ["interview", "Applied ✓", False], ["applying", "Applied ✓", False]]]
+
+
+def test_a_form_less_page_that_is_not_a_confirmation_still_shows_the_record_for_the_job(page_for):
+    p = rec(page_for, replies={"submitted": [{"saved": 0}], "confirm": [{"confirmed": False}]})
+    submit(p)
+    assert p.evaluate("window.__rec.decorate(7, null)")["record"] == {"applied": False}      # at once: Mark applied is there
+    p.evaluate("window.__rec.onChanged(7, 'Thanks, we will be in touch')")
+    p.evaluate("window.__until(() => window.__log.asks.some((a) => a[0] === 'confirm'))")
+    p.evaluate("window.__until(() => !window.__rec.decorate(7, null).record.checking)")
+    v = p.evaluate("window.__rec.decorate(7, null)")
+    assert v["record"] == {"applied": False} and v["job"]["job_id"] == 42 and v["job"]["status"] == "applying"
+    p.evaluate("window.__cfg.job = {job_id: 43, key: 'k2', status: 'applying'}")             # the tab moved on to another job
+    assert p.evaluate("window.__rec.decorate(7, null)") is None
+    p.evaluate("window.__cfg.job = {job_id: 42, key: 'k', status: 'applying'}; window.__cfg.now = Date.now() + 11 * 60 * 1000")
+    assert p.evaluate("window.__rec.decorate(7, null)") is None
+
+
+def test_an_applied_job_is_forgotten_by_the_start_cache(page_for):
+    p = rec(page_for, replies={"mark_applied": [{"confirmed": True, "status": "applied"}]})
+    p.evaluate("window.__rec.markApplied(7, 42)")
+    assert p.evaluate("window.__log.applied") == ["k"]

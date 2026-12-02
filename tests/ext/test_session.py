@@ -964,3 +964,25 @@ def test_answering_twice_answers_once_and_counts_once(page_for):
     assert got["third"] == {"saved": True, "filled": True}                   # a late repeat is saved again, never counted
     assert [a[0] for a in asks(p)].count("answer") == 2
     assert p.evaluate("window.__apps.view(7).counts") == {"filled": 2, "amber": 0, "red": 1}
+
+
+def test_a_top_frame_navigation_to_another_site_relinks_the_tab(page_for):
+    p = bg(page_for, {"replies": {"start_application": STARTED, "fill_plan": plan(fill_item("0:0")),
+                                  "link": {"found": False}, "digest": {"found": False, "key": "url:p", "digest": {}}},
+                      "own": {"key": "url:own"}})
+    on_form(p, 7, 0, form(0, [fld("0:0")]))
+    assert p.evaluate("window.__apps.job(7).job_id") == 42
+    p.evaluate("window.__apps.dropFrames(7, 0, 'https://boards.acme.example.test/step2')")      # the same site (a step)
+    assert p.evaluate("window.__apps.job(7).job_id") == 42
+    p.evaluate("window.__apps.dropFrames(7, 3, 'https://other.test/frame')")                    # a frame: no relink
+    assert p.evaluate("window.__apps.job(7).job_id") == 42
+    p.evaluate("window.__apps.dropFrames(7, 0, 'https://careers.other.test/apply')")            # another company's form
+    assert p.evaluate("window.__apps.job(7)") is None
+
+
+def test_the_start_cache_forgets_a_key(page_for):
+    p = bg(page_for, {"replies": {"start_application": [STARTED, STARTED]}})
+    p.evaluate("async () => { await window.__apps.start('k'); await window.__apps.start('k'); }")
+    assert [a[0] for a in asks(p)] == ["start_application"]
+    p.evaluate("async () => { window.__apps.forgetStart('k'); await window.__apps.start('k'); }")
+    assert [a[0] for a in asks(p)] == ["start_application", "start_application"]

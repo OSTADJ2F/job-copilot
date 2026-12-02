@@ -20,6 +20,7 @@ from jobflow.helper.tasks.answers import FREE_TEXT, put_answer
 from jobflow.helper.tasks.documents import COVER_PDF, _job_id
 from jobflow.helper.tasks.fill_plan import CHOICE_KINDS, CONSENT, CONSENT_QUESTION, EEO
 from jobflow.resume import resume_map, tailor
+from jobflow.resume.cover import LETTER
 from jobflow.resume import tailor_state as state
 
 log = logging.getLogger("jobflow.helper")
@@ -41,8 +42,8 @@ says something general such as "we'll be in touch" without saying an application
 When in doubt, reply false."""
 
 # Labels of answers that belong to one job or one moment: the fill plan works them out each time from the profile.
-JOB_SPECIFIC = re.compile(r"salary|compensation|pay|rate|start date|available|availability|notice|how did you (hear|find)"
-                          r"|referr|source|please specify|^other\b|cover letter|message to", re.IGNORECASE)
+JOB_SPECIFIC = re.compile(r"\b(salary|compensation|pay|rate|start date|available|availability|notice)\b"
+                          r"|how did you (hear|find)|\breferr|please specify|^other\b|^source\??$|cover letter|message to", re.IGNORECASE)
 
 
 def _consent(f: dict, value) -> bool:
@@ -118,6 +119,8 @@ async def submitted(ctx: Ctx, msg: dict) -> dict:
     """{job_id, url, values: {id: value}, fields: {id: {label, kind, source?, user_edited, options?}}, resume?:
     "tailored"|"original"}. Writes answers-sent.json and saves what is worth keeping; replies {saved}."""
     job_id = _job_id(ctx, msg, "submitted")
+    if db.get_job(ctx.conn, job_id)["status"] not in OPEN:   # applied (in another tab, say), closed...: nothing to record
+        return {"saved": 0, "ignored": "not open"}
     url, resume, cover = msg.get("url"), msg.get("resume"), msg.get("cover")
     if not isinstance(url, str) or resume not in (None, "tailored", "original") or cover not in (None, "pdf", "text"):
         raise HelperError('submitted needs a url; resume is "tailored" or "original", cover "pdf" or "text", when given',
@@ -183,7 +186,7 @@ def _resume_variant(ctx: Ctx, folder: Path, used) -> str:
 
 def _cover_path(ctx: Ctx, folder: Path, delivered) -> str | None:
     """The cover letter file the form got (the PDF attached, or the letter's text), when it was delivered and exists."""
-    name = {"pdf": COVER_PDF, "text": "cover-letter.md"}.get(delivered)
+    name = {"pdf": COVER_PDF, "text": LETTER}.get(delivered)
     return _rel(folder / name, ctx.home) if name and (folder / name).is_file() else None
 
 

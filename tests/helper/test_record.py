@@ -185,11 +185,13 @@ async def test_drafted_text_is_always_freetext_for_the_company(ctx_job):
 async def test_repeated_and_job_specific_labels_are_not_banked(ctx_job):
     labels = ["Company", "Company", "Job title", "Job title", "Desired salary", "Earliest start date",
               "How did you hear about us?", "Referrer", "Please specify", "Other", "Message to the hiring manager",
-              "Years of Go"]
+              "Referral code", "Years of Go", "Preferred name", "Describe a time you collaborated",
+              "Open source contributions"]
     fields = {f"0:{i}": field(label, "text", edited=True) for i, label in enumerate(labels)}
     reply = await sent(ctx_job, {k: "v" for k in fields}, fields)
-    assert reply["result"] == {"saved": 1}
-    assert [a.q for a in bank(ctx_job).values() if a.source == "user"] == ["years of go"]
+    assert reply["result"] == {"saved": 4}
+    assert sorted(a.q for a in bank(ctx_job).values() if a.source == "user") == [
+        "describe a time you collaborated", "open source contributions", "preferred name", "years of go"]
 
 
 async def test_consent_follows_the_fill_plans_rule(ctx_job):
@@ -226,6 +228,15 @@ async def test_a_cover_letter_that_was_not_delivered_is_not_recorded(ctx_job):
 
 
 async def test_start_application_reports_the_status(ctx_job):
-    from jobflow.helper.tasks import digest
     r = await app.dispatch(ctx_job, {"id": 1, "type": "start_application", "key": "url:jobs.example.test/acme/1"})
     assert r["ok"] and r["result"]["status"] == "applying"
+
+
+async def test_a_job_that_is_no_longer_open_ignores_submits(ctx_job):
+    path = store.job_folder(ctx_job.conn, ctx_job.job_id) / "answers-sent.json"
+    await sent(ctx_job, {"0:1": "Sam"}, {"0:1": field("Name")})
+    before = path.read_text("utf-8")
+    db.set_status(ctx_job.conn, ctx_job.job_id, "applied")
+    reply = await sent(ctx_job, {"0:1": "Other"}, {"0:1": field("Years of Python", edited=True)})
+    assert reply["result"] == {"saved": 0, "ignored": "not open"}
+    assert path.read_text("utf-8") == before and "years of python" not in bank(ctx_job)

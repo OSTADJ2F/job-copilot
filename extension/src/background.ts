@@ -201,6 +201,7 @@ const records = new Records({
   cover: (tabId, jobId) => covers.delivery(tabId, jobId),
   pageText: async (tabId, frameId) => { const r = await toFrame(tabId, frameId, { kind: "page_text" }); return typeof r === "string" ? r : null; },
   changed: () => void pushToPanels(),
+  applied: (job) => apps.forgetStart(job.key),
 });
 
 /** An Apply click on a digested posting starts the application (and tailoring) before the form loads. */
@@ -311,8 +312,8 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   }
 });
 // A frame that loads a new document drops its fields from the tab's application (the top frame: all of them).
-chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, transitionType, transitionQualifiers }) => {
-  apps.dropFrames(tabId, frameId);
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionType, transitionQualifiers }) => {
+  apps.dropFrames(tabId, frameId, url);
   records.onCommitted(tabId, frameId, transitionType, transitionQualifiers);
 });
 

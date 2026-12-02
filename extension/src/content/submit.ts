@@ -1,9 +1,8 @@
-import type { CapturedField, SubmitMessage } from "../shared/types";
+import type { CapturedField, FieldKind, SubmitMessage } from "../shared/types";
 import { DOC, userEdited, valuesSet } from "./fill";
 import { norm } from "./labels";
 import { visibleMainText } from "./pagetext";
 import { deepAll, describedField, readValue } from "./snapshot";
-import type { FieldKind } from "../shared/types";
 import { CONSENT, CONSENT_QUESTION, groupMembers } from "./widgets";
 
 /*

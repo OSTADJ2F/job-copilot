@@ -39,6 +39,8 @@ export interface RecordDeps {
   pageText(tabId: number, frameId: number): Promise<string | null>;
   /** The tab's view changed. */
   changed(tabId: number): void;
+  /** The job is applied now (what is cached about its start is stale). */
+  applied?(job: AppJob): void;
   now?(): number;
 }
 
@@ -58,6 +60,8 @@ interface TabRecord {
   /** The latest page that came while another was being checked. */
   queued?: Read;
   appliedAt?: number;
+  /** The last capture or outcome: the record shows on a tab with no form for a while after it. */
+  active?: number;
   view: RecordView;
 }
 
@@ -97,6 +101,7 @@ export class Records {
     if (APPLIED_STATUSES.includes(status ?? "")) return;
     const rec = this.record(tabId, job);
     rec.until = this.now() + WATCH_MS;
+    rec.active = this.now();
     rec.pending.push(m);
     rec.frames.push(frameId);
     rec.sent.add(frameId);
@@ -154,6 +159,7 @@ export class Records {
         await this.flush(rec);
         if (!text?.trim()) continue;
         const r = (await this.deps.ask("confirm", { job_id: rec.job.job_id, text })) as { confirmed?: boolean; status?: string; note?: string };
+        rec.active = this.now();
         if (r?.confirmed) { this.done(tabId, rec, r); break; }
       }
     } catch (e) {
@@ -184,10 +190,12 @@ export class Records {
   }
 
   private done(tabId: number, rec: TabRecord, r: { status?: string; note?: string }): void {
+    rec.active = this.now();
     if (r.status) rec.job.status = r.status;
     if (r.status === "applied") {
       rec.until = 0;
       rec.appliedAt = this.now();
+      this.deps.applied?.(rec.job);
       this.set(tabId, rec, { applied: true, note: undefined, error: undefined });
     } else {
       this.set(tabId, rec, { note: r.note ?? `the job is ${r.status}`, error: undefined });
@@ -199,8 +207,9 @@ export class Records {
     this.deps.changed(tabId);
   }
 
-  /** The view with its job's record and status, when the view is that job's. A tab with no form (a confirmation page)
-   *  is given a view of the job for 10 minutes after the confirmation. */
+  /** The view with its job's record and status, when the view is that job's. A tab with no form (a confirmation page,
+   *  or a "we'll be in touch" one) is given a view of the job for 10 minutes after a confirmation, or after the last
+   *  submit or check while the tab still has that job: it shows "Checking..." and Mark applied. */
   decorate(tabId: number, view: AppView | null): AppView | null {
     const rec = this.tabs.get(tabId);
     if (!rec) return view;
@@ -208,7 +217,8 @@ export class Records {
       if (view.job?.job_id !== rec.job.job_id) return view;
       return { ...view, job: { ...view.job, ...(rec.job.status ? { status: rec.job.status } : {}) }, record: rec.view };
     }
-    if (!rec.view.applied || rec.appliedAt === undefined || this.now() - rec.appliedAt >= TELL_MS) return null;
+    const recent = (t?: number): boolean => t !== undefined && this.now() - t < TELL_MS;
+    if (!(rec.view.applied && recent(rec.appliedAt)) && !(this.deps.job(tabId)?.job_id === rec.job.job_id && recent(rec.active))) return null;
     return { status: "idle", amber: [], red: [], questions: [], autoFill: true, job: rec.job, record: rec.view };
   }
 

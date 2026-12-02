@@ -61,11 +61,18 @@ interface App {
   seen: number;
   /** The job and questions of the last plan (see questions()). */
   planned: string;
+  /** The site the tab's top frame shows (siteOf). */
+  site?: string;
 }
 
 /** What a set of fields asks, whatever their IDs: each field's kind, label, section and options. */
 export const questions = (fields: Field[]): string =>
   JSON.stringify(fields.map((f) => [f.kind, f.label, f.section ?? "", f.options ?? []]).map((q) => JSON.stringify(q)).sort());
+
+/** A URL's site: its last two host labels (enough to tell one company's pages from another's). */
+export function siteOf(url: string): string {
+  try { return new URL(url).hostname.split(".").slice(-2).join("."); } catch { return ""; }
+}
 
 export function toTabError(e: unknown): TabError {
   const err = e as HelperError;
@@ -161,11 +168,15 @@ export class AppSessions {
   /** A frame loaded a new document (no frame, or the top one: the whole tab did). Its fields are gone and its
    *  questions get planned again (a new document starts empty); the job link stays, and a tab that had nothing
    *  to link to tries again on its next form. */
-  dropFrames(tabId: number, frameId?: number): void {
+  dropFrames(tabId: number, frameId?: number, url?: string): void {
     const app = this.apps.get(tabId);
     if (!app) return;
     app.planned = "";
     if (frameId === undefined || frameId === 0) {
+      // another site's page (not a step of the same one) is another application: it links again, in the normal order
+      const site = url ? siteOf(url) : undefined, was = app.site ?? (app.last ? siteOf(app.last.url) : undefined);
+      if (site && was && site !== was) { app.job = undefined; app.links++; app.version++; }
+      if (site) app.site = site;
       app.frames.clear();
       app.stopped = false;
       if (app.job === null) app.job = undefined;
@@ -206,6 +217,11 @@ export class AppSessions {
   amend(tabId: number, fn: (view: AppView) => AppView): void {
     const app = this.apps.get(tabId);
     if (app) this.set(tabId, app, fn(app.view));
+  }
+
+  /** Forgets the start of a job's key (the job's status changed), so the next link asks the helper again. */
+  forgetStart(key: string): void {
+    this.starts.delete(key);
   }
 
   /** start_application once per key (an Apply click on the posting starts it before the form loads). */
