@@ -1,5 +1,5 @@
 """Fill plan: one Claude call decides, for each form field, fill / ask_user / leave. Code checks then
-enforce the rules Claude must not decide alone: options, consent, EEO, files, empty values, maxlength,
+enforce the rules Claude must not decide alone: options, consent, EEO, secrets, files, empty values, maxlength,
 and amber marking for any value that isn't stated outright."""
 import asyncio
 import json
@@ -12,6 +12,7 @@ from docx.opc.exceptions import PackageNotFoundError
 from lxml import etree
 
 from jobflow import db
+from jobflow.config import SECRET
 from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.helper.claude import ClaudeTaskError, Runner, data_block
@@ -36,6 +37,7 @@ CONSENT_QUESTION = re.compile(r"\bI (?:hereby )?(?:agree|accept|consent|acknowle
                               r"|\bprivacy acknowledg(?:e|ement)\b|\backnowledg(?:e|ement) (?:of|that)\b", re.IGNORECASE)
 CONSENT_REASON = "consent is yours to give"
 FILE_REASON = "résumé/cover handled separately"
+SECRET_REASON = "ID, bank and card details are yours to enter"
 
 
 def _read(path: Path) -> str:
@@ -183,6 +185,8 @@ def _check(field: dict, item: dict | None) -> dict:
     if field.get("kind") == "file":
         return _leave(field["id"], FILE_REASON)
     label = field.get("label") or ""
+    if SECRET.search(label):   # whatever the plan says: never filled, inferred or asked for (and so never saved)
+        return _leave(field["id"], SECRET_REASON)
     if (field.get("kind") == "checkbox" and CONSENT.search(label)) or CONSENT_QUESTION.search(label):
         return _leave(field["id"], CONSENT_REASON)
     if item is None:

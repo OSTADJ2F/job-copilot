@@ -19,7 +19,11 @@ def _blank(answer) -> bool:
 def put_answer(rows: list[config.Answer], q: str, answer, kind: str, source: str, options: list[str] | None,
                scope: str = "global") -> None:
     """Puts one answer into the loaded bank `rows`: replaces the entry with the same normalized question and scope
-    (merging the options seen), else appends one. Entries of other scopes are left alone."""
+    (merging the options seen), else appends one. Entries of other scopes are left alone. A secret (config.SECRET:
+    a password, a government ID number, bank or card details) is refused."""
+    if config.SECRET.search(q):
+        raise HelperError("this question asks for a password, a government ID number, or bank or card details; "
+                          "those are never saved", "bad_request")
     if _blank(answer):
         raise HelperError("answer is empty", "bad_request")
     if kind not in config.ANSWER_KINDS:

@@ -71,6 +71,29 @@ async def test_submitted_saves_inferred_and_user_sources(ctx_job):
     assert by_id["0:6"].get("value") is None   # consent values are never recorded
 
 
+async def test_submitted_never_banks_or_records_a_secret(ctx_job):
+    values = {"0:1": "123 456 789", "0:2": "00012345", "0:3": "X1234567", "0:4": "4111 1111 1111 1111",
+              "0:5": "Toronto", "0:6": "1990-01-01"}
+    fields = {"0:1": field("Social insurance number (SIN)", "text", None, edited=True),
+              "0:2": field("Bank account number", "text", "inferred"),
+              "0:3": field("Passport number", "text", "drafted"),
+              "0:4": field("Credit card number", "text", "answers", edited=True),
+              "0:5": field("City", "text", None, edited=True),
+              "0:6": field("Date of birth", "date", None, edited=True)}
+    reply = await sent(ctx_job, values, fields)
+    assert reply["result"] == {"saved": 2}, reply
+    rows = bank(ctx_job)
+    assert set(rows) >= {"city", "date of birth"}
+    assert not any(k in q for q in rows for k in ("insurance", "bank", "passport", "card"))
+    path = store.job_folder(ctx_job.conn, ctx_job.job_id) / "answers-sent.json"
+    by_id = {f["id"]: f for f in json.loads(path.read_text("utf-8"))["fields"]}
+    for fid in ("0:1", "0:2", "0:3", "0:4"):
+        assert by_id[fid]["value"] == "[not recorded]", fid
+    assert by_id["0:5"]["value"] == "Toronto" and by_id["0:6"]["value"] == "1990-01-01"
+    written = path.read_text("utf-8") + (ctx_job.home / "data" / "answers.yaml").read_text("utf-8")
+    assert not any(values[fid] in written for fid in ("0:1", "0:2", "0:3", "0:4"))
+
+
 async def test_submitted_never_downgrades_an_existing_user_answer(ctx_job):
     config.save_answers(ctx_job.home / "data" / "answers.yaml",
                         [config.Answer(q="willing to relocate", answer="No", kind="factual", source="user")])

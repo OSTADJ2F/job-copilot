@@ -304,10 +304,6 @@ def cmd_export(a) -> dict:
 
 # ---- answers bank ----------------------------------------------------------
 
-SECRET = re.compile(r"passw(or)?d|passcode|\bpin\b|security (code|question|answer)|social security|\bssn\b|"
-                    r"national insurance|passport (no|number)|bank account|routing number|card number|\bcvv\b", re.I)
-
-
 def _answer_args(p):
     p.add_argument("action", choices=["add", "list"])
     p.add_argument("--from-json", help='JSON list [{"q", "answer", "kind"?, "options"?, "scope"?}]')
@@ -329,9 +325,9 @@ def cmd_answer(a) -> dict:
     for i, it in enumerate(items, 1):
         if not isinstance(it, dict) or not it.get("q") or it.get("answer") in (None, ""):
             raise CommandError(f"entry {i} needs q and answer")
-        if SECRET.search(str(it["q"])):
-            raise CommandError(f"entry {i} asks for a password or other secret; those are never saved. "
-                               "Use the assisted path and let the user type it")
+        if config.SECRET.search(str(it["q"])):
+            raise CommandError(f"entry {i} asks for a password, a government ID number, or bank or card details; "
+                               "those are never saved. Let the user type it into the form")
         kind = it.get("kind", "factual")
         if kind not in config.ANSWER_KINDS:
             raise CommandError(f"entry {i}: kind must be one of {', '.join(sorted(config.ANSWER_KINDS))}")

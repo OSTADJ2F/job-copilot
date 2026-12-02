@@ -26,6 +26,7 @@ from jobflow.resume import tailor_state as state
 log = logging.getLogger("jobflow.helper")
 
 SENT = "answers-sent.json"
+NOT_RECORDED = "[not recorded]"   # what answers-sent.json holds for a secret field's value
 MAX_PAGE_CHARS = 20_000
 OPEN = ("saved", "applying")   # the statuses a confirmed submit moves to applied
 
@@ -73,7 +74,8 @@ def _text_answer(value):
 def _bank_entry(f: dict, value, company_scope: str) -> tuple[str, str, str, str] | None:
     """(answer, kind, source, scope) for a captured field the bank should learn from, else None."""
     label, kind, source, edited = f["label"], f["kind"], f.get("source"), f["user_edited"]
-    if kind == "file" or _consent(f, value) or EEO.search(label) or JOB_SPECIFIC.search(label):
+    if (kind == "file" or config.SECRET.search(label) or _consent(f, value) or EEO.search(label)
+            or JOB_SPECIFIC.search(label)):
         return None
     answer = _text_answer(value)
     if answer is None:
@@ -131,7 +133,11 @@ async def submitted(ctx: Ctx, msg: dict) -> dict:
     sent = []
     for fid, f in fields.items():
         value = values.get(fid)
-        sent.append({"id": fid, **f, "value": None if _consent(f, value) else value})   # consent is never recorded
+        if _consent(f, value):   # consent is never recorded
+            value = None
+        elif config.SECRET.search(f["label"]):   # nor a password, an ID number, bank or card details
+            value = NOT_RECORDED
+        sent.append({"id": fid, **f, "value": value})
     folder = store.job_folder(ctx.conn, job_id)
     record = {"at": db.now(), "url": url, "fields": sent, "cover": cover}
     if resume:

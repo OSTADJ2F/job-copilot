@@ -66,8 +66,11 @@ don't support.
 - ask_user: give a short question for the user. Use it only when nothing in the sources gives a \
 reasonable basis for an answer.
 - leave: give a short reason. Leave consent, terms, privacy, acknowledgement and certification boxes \
-and questions, CAPTCHAs, and file uploads. Leave an optional field blank when the user has no \
-answer for it.
+and questions, CAPTCHAs, and file uploads. Leave password and PIN fields, government ID numbers \
+(social insurance or social security number, passport, national ID, driver's licence number, tax ID), \
+bank details (account, transit, institution or routing number, IBAN, SWIFT) and credit or debit card \
+fields: the user enters those, even when a source holds the value. Leave an optional field blank when \
+the user has no answer for it.
 
 Inference policy (the user's choice): infer everything, and mark it. Answer every question you can \
 reasonably work out, except EEO questions (below), with source inferred and a reason:

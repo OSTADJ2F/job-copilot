@@ -135,6 +135,23 @@ async def test_consent_forced_to_leave(ctx_job):
     assert got["0:7"] == fill(7, False, source="inferred", reason="not asked for")
 
 
+async def test_secret_fields_are_always_left(ctx_job):
+    fields = [field(1, label="Social insurance number"), field(2, label="Bank account number"),
+              field(3, label="Credit card number"), field(4, label="Passport number", required=True),
+              field(5, label="Driver's licence number"), field(6, label="Date of birth"),
+              field(7, "radio", "Do you have a valid driver's licence?", options=["Yes", "No"])]
+    got = await plan(ctx_job, fields, [
+        fill(1, "123 456 789", source="answers"), fill(2, "00012345", source="inferred", reason="r"),
+        {"id": "0:3", "action": "ask_user", "question": "Card?"}, fill(5, "X123", source="profile"),
+        fill(6, "1990-01-01", source="profile"), fill(7, "Yes", source="inferred", reason="r")])
+    for n in range(1, 6):   # filled, inferred, asked or not planned at all (required): left for the user
+        assert got[f"0:{n}"] == {"id": f"0:{n}", "action": "leave", "reason": fp.SECRET_REASON}
+    assert got["0:6"] == fill(6, "1990-01-01", source="profile")
+    assert got["0:7"]["action"] == "fill"
+    prompt = ctx_job.runner.calls[0][1]
+    assert "government ID numbers" in prompt and "bank details" in prompt and "credit or debit card" in prompt
+
+
 async def test_password_field_aborts(ctx_job):
     ctx_job.runner = FakeRunner({})
     with pytest.raises(HelperError) as e:

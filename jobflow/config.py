@@ -13,6 +13,20 @@ ANSWER_KINDS = {"factual", "freetext", "eeo", "consent"}
 ANSWER_SOURCES = {"user", "profile", "model-approved", "inferred"}
 PROFILE_REQUIRED = ("identity.first_name", "identity.last_name", "identity.email")
 
+# A question whose answer is a secret: a password or PIN, a government ID number, bank details or a card. Its answer
+# is never saved to the answers bank or recorded, and the fill plan never fills or infers it. A date of birth is a
+# fact, not a secret. Labels can hold line breaks and non-breaking spaces, hence \s.
+SECRET = re.compile(
+    r"passw(?:or)?d|passcode|pass\s*phrase|\bpin\b|security\s+(?:code|question|answer)"
+    r"|social\s+security|\bssn\b|social\s+insurance|\bsin\b|assurance\s+sociale"
+    r"|national\s+(?:id\b|identity\s+(?:no\b|num|card)|identification|insurance)|passport"
+    r"|driv(?:er|ing)['’]?s?\s+licen[cs]e\s*(?:no\b|num|#)"
+    r"|\btax\s+(?:id\b|identification|no\b|num)|\bi?tin\b"
+    r"|\bbank(?:ing)?\s+(?:account|details|info|number|transit|branch|routing)"
+    r"|\b(?:routing|transit|institution|account)\s*(?:no\b|num|#|code)|\biban\b"
+    r"|\bswift(?:\s*/\s*bic)?\s+(?:code|no\b|num|#)|\bswift\s*/\s*bic\b|\bbic\b|\bsort\s+code"
+    r"|\b(?:credit|debit)\s+card|\bcard\s*(?:no\b|num|#)|\bcv[cv]2?\b", re.IGNORECASE)
+
 
 class ConfigError(ValueError):
     """A config file is missing, malformed, or has a bad key. Message names the key."""

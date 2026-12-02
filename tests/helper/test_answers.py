@@ -63,6 +63,25 @@ async def test_handler_saves_factual_user_answer(ctx_job):
                                                                  ["a", "b", "c"])
 
 
+@pytest.mark.parametrize("question", ["What is your SIN?", "Passport number", "Bank account number",
+                                      "Credit card number", "Create a password"])
+async def test_panel_never_saves_a_secret_answer(ctx_job, question):
+    before = (ctx_job.home / "data" / "answers.yaml").read_text(encoding="utf-8")
+    r = await app.dispatch(ctx_job, {"id": 1, "type": "answer", "job_id": ctx_job.job_id, "field_id": "0:1",
+                                     "field_kind": "text", "question": question, "answer": "123 456 789"})
+    assert r["ok"] is False and r["code"] == "bad_request" and "never saved" in r["error"]
+    assert (ctx_job.home / "data" / "answers.yaml").read_text(encoding="utf-8") == before
+    with pytest.raises(HelperError) as e:
+        save_answer(ctx_job.home, question, "123 456 789", "factual", "user", None)
+    assert e.value.code == "bad_request"
+
+
+async def test_panel_saves_a_date_of_birth(ctx_job):
+    r = await app.dispatch(ctx_job, {"id": 1, "type": "answer", "job_id": ctx_job.job_id, "field_id": "0:1",
+                                     "question": "Date of birth", "answer": "1990-01-01"})
+    assert r["ok"] is True and rows(ctx_job.home)[-1].q == "date of birth"
+
+
 @pytest.mark.parametrize("msg", [{"question": "", "answer": "x"}, {"question": "Q", "answer": ""},
                                  {"question": 5, "answer": "x"}, {"question": "Q", "answer": "x", "options": "yes"},
                                  {"question": "Q", "answer": {"a": 1}}])

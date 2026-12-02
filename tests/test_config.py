@@ -130,3 +130,27 @@ def test_bad_eeo_fallback_is_rejected_by_check(tmp_path):
                                  "eeo_if_no_decline": {"gender": "Male"}}), encoding="utf-8")
     with pytest.raises(config.ConfigError, match="eeo_if_no_decline"):
         config.load_profile(p)
+
+
+SECRET_LABELS = [
+    "Create a password", "Passcode", "PIN", "Social Security Number (SSN)", "SSN", "Social insurance number",
+    "SIN", "Numéro d'assurance sociale", "National ID number", "National Insurance number", "Passport number",
+    "Driver's licence number", "Driver’s License #", "Driving licence no.", "Tax ID", "TIN", "ITIN",
+    "Bank account number", "Banking details", "Transit number", "Institution number", "Routing number",
+    "Account number", "IBAN", "SWIFT code", "SWIFT/BIC", "Sort code", "Credit card number", "Debit card", "CVV",
+    "Security question", "Mother's maiden name (security answer)"]
+NOT_SECRET_LABELS = [
+    "Date of birth", "Do you have a valid driver's licence?", "Years of Swift experience",
+    "Can you commute by public transit?", "LinkedIn profile URL", "Banking industry experience",
+    "Since when have you lived in Toronto?", "Postal code", "Phone number", "Email address",
+    "Spinnaker or ArgoCD experience", "Preferred name"]
+
+
+@pytest.mark.parametrize("label", SECRET_LABELS)
+def test_secret_catches_passwords_ids_bank_and_card_numbers(label):
+    assert config.SECRET.search(label), label
+
+
+@pytest.mark.parametrize("label", NOT_SECRET_LABELS)
+def test_secret_leaves_ordinary_questions_and_date_of_birth(label):
+    assert not config.SECRET.search(label), label

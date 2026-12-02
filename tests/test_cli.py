@@ -270,3 +270,14 @@ def test_answer_add_refuses_a_password_question(tmp_path, monkeypatch, capsys):
     capsys.readouterr()
     assert main(["answer", "add", "--from-json", str(f), "--json"]) == 1
     assert "password" in capsys.readouterr().out.lower()
+
+
+def test_answer_add_refuses_a_government_id_question(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("JOBFLOW_HOME", str(tmp_path))
+    main(["init"])
+    f = tmp_path / "a.json"
+    f.write_text(json.dumps([{"q": "Social insurance number (SIN)", "answer": "123 456 789"}]), encoding="utf-8")
+    capsys.readouterr()
+    assert main(["answer", "add", "--from-json", str(f), "--json"]) == 1
+    assert "never saved" in capsys.readouterr().out
+    assert "123 456 789" not in (tmp_path / "data" / "answers.yaml").read_text(encoding="utf-8")
