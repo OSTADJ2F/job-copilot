@@ -23,9 +23,11 @@ async def _selftest(runner) -> dict:
         await runner.close()
     init = runner.last_init or {}
     tools = init.get("tools")
-    return {"ok": tools == [], "latency_ms": round((done - warm) * 1000), "tools": tools,
+    key_source = init.get("apiKeySource")   # "none": the subscription login, no API key
+    ok = tools == [] and key_source == "none"
+    return {"ok": ok, "latency_ms": round((done - warm) * 1000), "tools": tools,
             "model": init.get("model"), "connect_ms": round((warm - start) * 1000),
-            "api_key_source": init.get("apiKeySource"), "_exit": 0 if tools == [] else 1}
+            "api_key_source": key_source, "_exit": 0 if ok else 1}
 
 
 @command("helper-selftest", "Run one tiny Claude task through the helper's runner (a live call)")

@@ -93,7 +93,9 @@ def build_options(home: Path) -> ClaudeAgentOptions:
         skills=[],
         mcp_servers={},
         strict_mcp_config=True,
-        env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false"},
+        # Empty API credentials, so the CLI always uses the subscription login.
+        env={"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+             "ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": ""},
         cwd=str(cwd),
         # Page text must not trigger @file expansion or slash commands.
         verbatim_prompts=True,
@@ -135,13 +137,16 @@ class SdkRunner:
     """Runs tasks on Claude Code through the Agent SDK, with `warm` connected clients kept idle.
 
     Each run takes an idle client (or connects one if none is ready), sends one query, and drops
-    the client; a replacement connects in the background. At most `max_concurrent` runs at once.
+    the client; a replacement connects in the background. At most `max_concurrent` runs at once,
+    and each attempt gets `timeout_s` seconds.
     """
 
     def __init__(self, home: Path, warm: int = 2, max_concurrent: int = 3,
-                 client_factory: Callable[[ClaudeAgentOptions], Any] | None = None):
+                 client_factory: Callable[[ClaudeAgentOptions], Any] | None = None,
+                 timeout_s: float = 120):
         self.options = build_options(home)
         self.warm = warm
+        self.timeout_s = timeout_s
         self.idle: list = []           # connected clients, ready for a task
         self.last_init: dict | None = None   # the latest init message (model, tools, ...)
         self._factory = client_factory or ClaudeSDKClient
@@ -158,7 +163,9 @@ class SdkRunner:
                 data = _parse_reply(await self._ask(message), schema)
             except _BadReply as first:
                 log.info("claude task %s: %s; retrying", task, first)
-                retry = (f"{message}\n\nYour previous reply was rejected: {first}.\n"
+                # The error can quote the reply, which can quote page text: keep it in a block.
+                retry = (f"{message}\n\nYour previous reply was rejected for the reason in this "
+                         f"block:\n{data_block('validation_error', str(first))}\n"
                          "Reply again with only the JSON object.")
                 try:
                     data = _parse_reply(await self._ask(retry), schema)
@@ -221,17 +228,24 @@ class SdkRunner:
         self.prewarm()
         rejected: RateLimitInfo | None = None
         result: ResultMessage | None = None
+        cold = client is None
+        if cold:
+            client = self._factory(self.options)   # connected below, inside the time limit
         try:
-            if client is None:
-                client = await self._connect()
-            await client.query(message)
-            async for msg in client.receive_response():   # read to the end; never break early
-                if isinstance(msg, SystemMessage) and msg.subtype == "init":
-                    self.last_init = msg.data
-                elif isinstance(msg, RateLimitEvent) and msg.rate_limit_info.status == "rejected":
-                    rejected = msg.rate_limit_info
-                elif isinstance(msg, ResultMessage):
-                    result = msg
+            async with asyncio.timeout(self.timeout_s):
+                if cold:
+                    await client.connect()
+                await client.query(message)
+                async for msg in client.receive_response():   # read to the end; never break early
+                    if isinstance(msg, SystemMessage) and msg.subtype == "init":
+                        self.last_init = msg.data
+                    elif (isinstance(msg, RateLimitEvent)
+                          and msg.rate_limit_info.status == "rejected"):
+                        rejected = msg.rate_limit_info
+                    elif isinstance(msg, ResultMessage):
+                        result = msg
+        except TimeoutError as e:
+            raise ClaudeTaskError(f"Claude did not answer within {self.timeout_s:g} s") from e
         except ResultError as e:
             if e.api_error_status == 429:
                 raise UsageLimitError(reset_at=_reset_at(rejected)) from e
@@ -239,15 +253,17 @@ class SdkRunner:
         except ClaudeSDKError as e:
             raise ClaudeTaskError(f"Claude failed: {e}") from e
         finally:
-            if client is not None:
-                self._spawn(self._disconnect(client))
-        if rejected is not None or (result is not None and result.is_error
-                                    and result.api_error_status == 429):
-            raise UsageLimitError(reset_at=_reset_at(rejected))
-        if result is None:
-            raise ClaudeTaskError("Claude ended without a result")
-        if result.is_error:
+            self._spawn(self._disconnect(client))
+        if result is None or result.is_error:
+            # Only a call that produced no reply counts as hitting the limit.
+            if rejected is not None or (result is not None and result.api_error_status == 429):
+                raise UsageLimitError(reset_at=_reset_at(rejected))
+            if result is None:
+                raise ClaudeTaskError("Claude ended without a result")
             raise ClaudeTaskError(f"Claude reported an error: {result.result or result.subtype}")
+        if rejected is not None:
+            log.warning("usage limit reported as rejected, but the reply arrived (extra usage?); "
+                        "keeping it")
         return result.result
 
 
