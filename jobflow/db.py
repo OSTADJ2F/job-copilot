@@ -137,7 +137,10 @@ def update_job(conn: sqlite3.Connection, job_id: int, **cols) -> None:
 
 
 def set_status(conn: sqlite3.Connection, job_id: int, to: str, reason: str | None = None,
-               follow_up_days: int = 7) -> None:
+               follow_up_days: int = 7, resume_variant: str | None = None,
+               cover_letter_path: str | None = None) -> None:
+    """Moves the job. For `applied`, the application row is written in the same transaction, with the résumé and
+    cover letter paths when given."""
     if to not in ALLOWED:
         raise TransitionError(f"unknown status '{to}'")
     cur = get_job(conn, job_id)["status"]
@@ -152,10 +155,13 @@ def set_status(conn: sqlite3.Connection, job_id: int, to: str, reason: str | Non
         if to == "applied":
             follow = (datetime.fromisoformat(ts).date() + timedelta(days=follow_up_days)).isoformat()
             conn.execute(
-                "INSERT INTO applications(job_id, applied_at, follow_up_on) VALUES(?,?,?) "
+                "INSERT INTO applications(job_id, applied_at, follow_up_on, resume_variant, cover_letter_path) "
+                "VALUES(?,?,?,?,?) "
                 "ON CONFLICT(job_id) DO UPDATE SET applied_at=excluded.applied_at, "
-                "follow_up_on=excluded.follow_up_on",
-                (job_id, ts, follow))
+                "follow_up_on=excluded.follow_up_on, "
+                "resume_variant=COALESCE(excluded.resume_variant, resume_variant), "
+                "cover_letter_path=COALESCE(excluded.cover_letter_path, cover_letter_path)",
+                (job_id, ts, follow, resume_variant, cover_letter_path))
         elif to in OUTCOMES:
             conn.execute("UPDATE applications SET outcome=? WHERE job_id=?", (to, job_id))
         _event(conn, job_id, cur, to, reason)

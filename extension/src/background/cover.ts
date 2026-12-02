@@ -42,6 +42,8 @@ interface TabPart {
   code?: string;
   reset_at?: string;
   delivered?: string;
+  /** What the form got: the PDF (attached), or the letter's text. */
+  deliveredAs?: "pdf" | "text";
   deliverError?: string;
   /** A request is in flight (its delivery to the form included). */
   busy?: boolean;
@@ -144,7 +146,7 @@ export class Covers {
   private async once(tabId: number, jobId: number, part: TabPart, o: Request): Promise<void> {
     const mode = this.modeOf(tabId);
     Object.assign(part, { state: "writing", error: undefined, code: undefined, reset_at: undefined,
-      delivered: undefined, deliverError: undefined });
+      delivered: undefined, deliveredAs: undefined, deliverError: undefined });
     this.deps.changed();
     try {
       const r = (await this.deps.ask("cover_letter", { job_id: jobId, mode, ...(o.regenerate ? { regenerate: true } : {}),
@@ -157,6 +159,12 @@ export class Covers {
       const t = toTabError(e);
       Object.assign(part, { state: "failed", error: message(e), code: t.code, reset_at: t.reset_at });
     }
+  }
+
+  /** What the tab's form got of the job's cover letter: the PDF, the text, or nothing (then none is recorded as sent). */
+  delivery(tabId: number, jobId: number): "pdf" | "text" | null {
+    const part = this.tabs.get(tabId);
+    return part?.job === jobId ? part.deliveredAs ?? null : null;
   }
 
   /** How the letter is asked for: as a PDF (which also returns the text) when the form has a cover letter file field,
@@ -179,12 +187,12 @@ export class Covers {
         failed.push("The form changed; press Write cover letter again");
       } else if (field.kind === "file") {
         const r = await this.deps.attach(tabId, jobId, field, doc);
-        if (r.ok) done.push(`Attached ${r.name ?? "the cover letter"}`);
+        if (r.ok) { done.push(`Attached ${r.name ?? "the cover letter"}`); part.deliveredAs = "pdf"; }
         else failed.push(r.removed ? "This site removed the file; attach it yourself" : `Couldn't attach it: ${r.error ?? "it did not stick"}`);
       } else {
         const item: PlanItem = { id: field.id, action: "fill", value: part.text, source: "drafted", reason: "cover letter" };
         const r = (await this.deps.fill(tabId, field.frame, doc, [item]).catch(() => null))?.[0];
-        if (r?.state === "filled" || r?.state === "same") done.push("Filled into the form");
+        if (r?.state === "filled" || r?.state === "same") { done.push("Filled into the form"); part.deliveredAs ??= "text"; }
         else if (r?.state === "user") failed.push("You've already changed that field, so it was left alone");
         else failed.push(`Couldn't fill it${r?.error ? `: ${r.error}` : r ? "" : ": the page changed"}`);
       }

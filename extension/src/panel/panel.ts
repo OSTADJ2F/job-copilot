@@ -115,7 +115,7 @@ function appView(a: AppView, tabId: number): HTMLElement[] {
   if (a.resume && a.job) out.push(resumeSection(a.resume, tabId, a.job.job_id, (c) => port.postMessage(c)));
   if (a.cover && a.job) out.push(coverSection(a.cover, tabId, a.job.job_id, (c) => port.postMessage(c)));
   out.push(questions(a, tabId));
-  if (a.job) out.push(recordSection(a.record, tabId, (c) => port.postMessage(c)));
+  if (a.job) out.push(recordSection(a.job, a.record, tabId, (c) => port.postMessage(c)));
   out.push(list("amber", "Check these (inferred or drafted)", a.amber.map((x) => fieldLine(tabId, x, x.label, x.reason))));
   out.push(list("red", "Left for you", a.red.map((x) => fieldLine(tabId, x, x.label, x.why))));
   if (!a.autoFill) {

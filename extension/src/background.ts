@@ -196,8 +196,10 @@ const apps = new AppSessions({
 /** The user's submit, and the page after it (record.ts): what was sent, and whether the application went through. */
 const records = new Records({
   ask, job: (tabId) => apps.job(tabId),
+  docs: (tabId) => [...(apps.frames(tabId)?.values() ?? [])].map((m) => m.doc),
   resume: (tabId) => resumes.used(tabId),
-  pageText: async (tabId) => { const r = await toFrame(tabId, 0, { kind: "page_text" }); return typeof r === "string" ? r : null; },
+  cover: (tabId, jobId) => covers.delivery(tabId, jobId),
+  pageText: async (tabId, frameId) => { const r = await toFrame(tabId, frameId, { kind: "page_text" }); return typeof r === "string" ? r : null; },
   changed: () => void pushToPanels(),
 });
 
@@ -271,7 +273,7 @@ chrome.runtime.onConnect.addListener((p) => {
     else if (c?.kind === "save") void onSave(c.key);
     else if (c?.kind === "fill") void apps.fillNow(c.tabId);
     else if (c?.kind === "answer") void onAnswer(p, c);
-    else if (c?.kind === "mark_applied") void records.markApplied(c.tabId);
+    else if (c?.kind === "mark_applied") void records.markApplied(c.tabId, c.job_id);
     else if (c?.kind === "scroll_to") void toFrame(c.tabId, c.frame, { kind: "scroll_to", id: c.id });
     else if (c?.kind === "resume_compare") void resumes.compare(c.tabId);
     else if (c?.kind === "resume_revert") void resumes.revert(c.tabId, c.block_id);
@@ -294,10 +296,10 @@ chrome.tabs.onCreated.addListener((tab) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   clearState(tabId);
   forgetTab(tabId);
+  records.remove(tabId);   // first: it still needs the résumé and cover letter state of the tab
   apps.remove(tabId);
   resumes.remove(tabId);
   covers.remove(tabId);
-  records.remove(tabId);
   digesting.delete(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, info) => {
@@ -309,9 +311,9 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   }
 });
 // A frame that loads a new document drops its fields from the tab's application (the top frame: all of them).
-chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, transitionType, transitionQualifiers }) => {
   apps.dropFrames(tabId, frameId);
-  records.onCommitted(tabId, frameId);
+  records.onCommitted(tabId, frameId, transitionType, transitionQualifiers);
 });
 
 connect();

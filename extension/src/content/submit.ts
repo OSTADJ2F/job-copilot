@@ -3,6 +3,7 @@ import { DOC, userEdited, valuesSet } from "./fill";
 import { norm } from "./labels";
 import { visibleMainText } from "./pagetext";
 import { deepAll, describedField, readValue } from "./snapshot";
+import type { FieldKind } from "../shared/types";
 import { CONSENT, CONSENT_QUESTION, groupMembers } from "./widgets";
 
 /*
@@ -10,8 +11,10 @@ import { CONSENT, CONSENT_QUESTION, groupMembers } from "./widgets";
  * this document is read and handed to `cb`: with each field's label, kind, the plan source the extension filled it
  * from, whether the user edited it, and its options. It listens in the capture phase and never prevents or
  * stops anything: the user's click goes through. Only trusted events count. A click and the submit event it causes
- * count once. "Next" and "Continue" are not submits. Never captured: file contents (the name only), consent
- * fields (the user's alone), passwords (never tagged).
+ * count once. "Next" and "Continue" are not submits. Only a submit of a form that holds tagged fields counts (or, for
+ * a button outside any form, a document that holds some): the "Apply now" of a posting and a footer's subscribe form
+ * are none of ours. Never captured: file contents (the name only), consent (a checkbox or a question that says
+ * so, as the fill plan's rule has it, or a choice whose value does), passwords (never tagged).
  * armChange then watches the page for what a confirmation looks like when the site does not navigate: most of its
  * text replaced, or a dialog opening.
  */
@@ -24,6 +27,21 @@ const ONCE_MS = 1000;    // a click and the submit event it causes
 const CHANGE_MS = 30000; // how long after a submit a change counts as its outcome
 const QUIET_MS = 400;
 const CHANGED = 0.3;
+
+const CHOICES = new Set<FieldKind>(["select", "radio", "checkbox_group", "combobox"]);
+
+/** Consent by the same rule as the helper's (fill_plan.py): the broad words only make a checkbox consent, a question
+ *  that asks for it is consent in any kind, and so is a choice whose value says so. */
+export function isConsent(kind: FieldKind, label: string, value: unknown): boolean {
+  if ((kind === "checkbox" && CONSENT.test(label)) || CONSENT_QUESTION.test(label)) return true;
+  return CHOICES.has(kind) && (Array.isArray(value) ? value : [value]).some((v) => typeof v === "string" && CONSENT.test(v));
+}
+
+/** The submit's form (or the document, for a button outside any) holds fields the extension tagged. */
+const holdsFields = (from: Element | null, doc: Document): boolean => {
+  const root = from?.closest("form") ?? doc;
+  return !!root.querySelector("[data-jc-id]") || deepAll(root, "[data-jc-id]").length > 0;
+};
 
 const labelOf = (el: HTMLElement): string =>
   norm(el instanceof HTMLInputElement ? el.value : el.innerText || el.textContent);
@@ -53,9 +71,11 @@ export function capture(doc: Document = document): Omit<SubmitMessage, "kind"> {
   for (const el of deepAll(doc, "[data-jc-id]")) {
     const id = el.getAttribute("data-jc-id")!;
     const f = describedField(id);
-    if (!f || id in values || CONSENT.test(f.label) || CONSENT_QUESTION.test(f.label)) continue;
+    if (!f || id in values) continue;
     const members = f.kind === "radio" || f.kind === "checkbox_group" ? groupMembers(el, id) : undefined;
-    values[id] = readValue(f.kind, el, members);
+    const value = readValue(f.kind, el, members);
+    if (isConsent(f.kind, f.label, value)) continue;
+    values[id] = value;
     const mine = set.get(id);
     fields[id] = { label: f.label, kind: f.kind, user_edited: userEdited(id),
       ...(mine?.source && mine.doc === DOC ? { source: mine.source } : {}), ...(f.options?.length ? { options: f.options } : {}) };
@@ -69,17 +89,22 @@ export function watchSubmit(cb: (m: Omit<SubmitMessage, "kind">) => void, doc: D
   const fire = (): void => {
     const now = Date.now();
     if (now - last < ONCE_MS) return;
+    const m = capture(doc);
+    if (!Object.keys(m.fields).length) return;
     last = now;
-    cb(capture(doc));
+    cb(m);
   };
-  const onClick = (e: Event): void => { if (e.isTrusted && submitButton(e.composedPath())) fire(); };
+  const onClick = (e: Event): void => {
+    const button = e.isTrusted ? submitButton(e.composedPath()) : null;
+    if (button && holdsFields(button, doc)) fire();
+  };
   const onSubmit = (e: Event): void => {
     // The browser itself fires a form's submit event, trusted, even when a script clicked the button: only the user's
     // own gesture (transient user activation) counts.
     if (!e.isTrusted || navigator.userActivation?.isActive === false) return;
     const by =(e as SubmitEvent).submitter;
     if (by && NOT_SUBMIT_TEXT.test(labelOf(by))) return;
-    fire();
+    if (holdsFields(e.target instanceof Element ? e.target : null, doc)) fire();
   };
   doc.addEventListener("click", onClick, true);
   doc.addEventListener("submit", onSubmit, true);
@@ -101,11 +126,12 @@ export function changeRatio(before: string, after: string): number {
 
 let disarm: (() => void) | undefined;
 
-/** After a submit: calls `report` with the page's text (20000 characters) once its visible text changed by more than
- *  30% or a dialog appeared, within 30 s; then stops. Arming again replaces the watch. Returns stop. */
+/** After a submit: calls `report` with the page's text (20000 characters) each time its visible text has changed by
+ *  more than 30% (from the text last reported) or a dialog appeared, for 30 s: a "Submitting..." page may come first
+ *  and the confirmation after it. Arming again replaces the watch. Returns stop. */
 export function armChange(report: (text: string) => void, doc: Document = document, windowMs = CHANGE_MS): () => void {
   disarm?.();
-  const before = visibleMainText(doc, 20000), dialogsBefore = dialogs(doc);
+  let before = visibleMainText(doc, 20000), dialogsBefore = dialogs(doc);
   let timer: ReturnType<typeof setTimeout> | undefined;
   const obs = new MutationObserver(() => {
     clearTimeout(timer);
@@ -114,7 +140,10 @@ export function armChange(report: (text: string) => void, doc: Document = docume
   const stop = (): void => { obs.disconnect(); clearTimeout(timer); clearTimeout(expiry); if (disarm === stop) disarm = undefined; };
   const check = (): void => {
     const text = visibleMainText(doc, 20000);
-    if (changeRatio(before, text) > CHANGED || dialogs(doc) > dialogsBefore) { stop(); report(text); }
+    const open = dialogs(doc);
+    const changed = changeRatio(before, text) > CHANGED || open > dialogsBefore;
+    dialogsBefore = open;
+    if (changed) { before = text; report(text); }
   };
   const expiry = setTimeout(stop, windowMs);
   obs.observe(doc, { childList: true, subtree: true, characterData: true, attributes: true,

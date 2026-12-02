@@ -41,7 +41,7 @@ export interface AppDeps {
   beforePlan?(tabId: number, job: AppJob, frames: Map<number, FormMessage>): Promise<void>;
 }
 
-interface Started { job_id: number; title?: string; company?: string }
+interface Started { job_id: number; title?: string; company?: string; status?: string }
 interface App {
   frames: Map<number, FormMessage>;
   /** The latest form message, for linking. */
@@ -392,7 +392,8 @@ export class AppSessions {
       ?? await this.helperLink(m) ?? await this.digestPage(m);
     if (!ref) return null;
     const s = await this.start(ref.key);
-    return { job_id: s.job_id, key: ref.key, title: s.title ?? ref.title, company: s.company ?? ref.company };
+    return { job_id: s.job_id, key: ref.key, title: s.title ?? ref.title, company: s.company ?? ref.company,
+      ...(s.status ? { status: s.status } : {}) };
   }
 
   private async helperLink(m: FormMessage): Promise<PostingRef | null> {

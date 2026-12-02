@@ -86,7 +86,7 @@ export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[] } | { 
 /** A digested posting a form can be linked to. */
 export interface PostingRef { key: string; title?: string; company?: string; }
 /** The job a tab is applying for. */
-export interface AppJob { job_id: number; key: string; title?: string; company?: string; }
+export interface AppJob { job_id: number; key: string; title?: string; company?: string; /** The job's status (the helper's), as last heard. */ status?: string; }
 /** A question the plan could not answer: the field's id and kind, and its options when it has them. */
 export interface AppQuestion { id: string; frame: number; kind: FieldKind; question: string; options?: string[]; }
 /** The user's answer to a question: the exact option text, or a list of them for a checkbox group. */
@@ -172,5 +172,5 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | ({ kind: "answer"; tabId?: number } & AnswerRequest)
   | { kind: "resume_compare" | "resume_retry" | "resume_original"; tabId: number }
   | { kind: "resume_revert"; tabId: number; block_id: string }
-  | { kind: "mark_applied"; tabId: number }
+  | { kind: "mark_applied"; tabId: number; job_id: number }
   | { kind: "cover_write" | "cover_regenerate"; tabId: number } | { kind: "cover_save"; tabId: number; text: string };

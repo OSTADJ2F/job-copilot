@@ -118,7 +118,7 @@ async def test_start_application_calls_prepare(ctx, monkeypatch):
     reply = await app.dispatch(ctx, {"id": 1, "type": "start_application", "key": "linkedin:5"})
     assert reply["ok"], reply
     jid = reply["result"]["job_id"]
-    assert reply["result"] == {"job_id": jid, "title": "Dev", "company": "Acme"}
+    assert reply["result"] == {"job_id": jid, "title": "Dev", "company": "Acme", "status": "applying"}
     assert prepared == [jid] and db.get_job(ctx.conn, jid)["status"] == "applying"
 
 
@@ -138,7 +138,7 @@ async def test_start_application_on_a_linked_tracker_job_and_bad_keys(ctx):
     # a job the search pipeline saved has no digest, only its dedupe key (what `link` returns)
     jid = _job(ctx.conn, "acme|backend developer|toronto", "Acme", "Backend Developer", "saved")
     r = await app.dispatch(ctx, {"id": 1, "type": "start_application", "key": "acme|backend developer|toronto"})
-    assert r["result"] == {"job_id": jid, "title": "Backend Developer", "company": "Acme"}
+    assert r["result"] == {"job_id": jid, "title": "Backend Developer", "company": "Acme", "status": "applying"}
     assert db.get_job(ctx.conn, jid)["status"] == "applying"
     for bad in ({}, {"key": ""}, {"key": "linkedin:404"}):
         reply = await app.dispatch(ctx, {"id": 2, "type": "start_application", **bad})

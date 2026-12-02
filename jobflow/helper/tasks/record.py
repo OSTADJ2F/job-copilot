@@ -7,7 +7,9 @@ folder's answers-sent.json, and the answers worth keeping go to the answers bank
 import json
 import logging
 import os
+import re
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from jobflow import commands, config, db, pipeline
@@ -16,7 +18,7 @@ from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.helper.claude import data_block
 from jobflow.helper.tasks.answers import FREE_TEXT, put_answer
 from jobflow.helper.tasks.documents import COVER_PDF, _job_id
-from jobflow.helper.tasks.fill_plan import CONSENT, CONSENT_QUESTION, EEO
+from jobflow.helper.tasks.fill_plan import CHOICE_KINDS, CONSENT, CONSENT_QUESTION, EEO
 from jobflow.resume import resume_map, tailor
 from jobflow.resume import tailor_state as state
 
@@ -29,15 +31,28 @@ OPEN = ("saved", "applying")   # the statuses a confirmed submit moves to applie
 CONFIRM_SCHEMA = {"type": "object", "properties": {"confirmed": {"type": "boolean"}}, "required": ["confirmed"]}
 CONFIRM_INSTRUCTIONS = """\
 A job application was just submitted from a web form. The text of the page the browser shows now is in the \
-data block "page". Decide whether the page confirms that the application was submitted: a thank-you or \
-"application received" message, a confirmation number, or a note that the employer will be in touch.
+data block "page". Decide whether the page clearly says that a job application was submitted or received: \
+for example "Thank you for applying", "Your application has been submitted" or "We received your application", \
+or a confirmation number for the application.
 
-Reply false for anything else: an error page, a login page, the same form again with validation errors or \
-missing-field messages, or a form's next step. When in doubt, reply false."""
+Reply false for anything else: a newsletter or job-alert sign-up, a search page, a login page, an error page, \
+the same form again with validation errors or missing-field messages, a next step of a form, or a page that only \
+says something general such as "we'll be in touch" without saying an application was submitted or received. \
+When in doubt, reply false."""
+
+# Labels of answers that belong to one job or one moment: the fill plan works them out each time from the profile.
+JOB_SPECIFIC = re.compile(r"salary|compensation|pay|rate|start date|available|availability|notice|how did you (hear|find)"
+                          r"|referr|source|please specify|^other\b|cover letter|message to", re.IGNORECASE)
 
 
-def _consent(label: str) -> bool:
-    return bool(CONSENT.search(label) or CONSENT_QUESTION.search(label))
+def _consent(f: dict, value) -> bool:
+    """Consent, by the fill plan's rule: a checkbox whose label says so, a question that asks for consent (any kind), or
+    a choice whose value says so."""
+    label, kind = f["label"], f["kind"]
+    if (kind == "checkbox" and CONSENT.search(label)) or CONSENT_QUESTION.search(label):
+        return True
+    chosen = value if isinstance(value, list) else [value]
+    return kind in CHOICE_KINDS and any(isinstance(v, str) and CONSENT.search(v) for v in chosen)
 
 
 def _text_answer(value):
@@ -57,12 +72,12 @@ def _text_answer(value):
 def _bank_entry(f: dict, value, company_scope: str) -> tuple[str, str, str, str] | None:
     """(answer, kind, source, scope) for a captured field the bank should learn from, else None."""
     label, kind, source, edited = f["label"], f["kind"], f.get("source"), f["user_edited"]
-    if kind == "file" or _consent(label) or EEO.search(label):
+    if kind == "file" or _consent(f, value) or EEO.search(label) or JOB_SPECIFIC.search(label):
         return None
     answer = _text_answer(value)
     if answer is None:
         return None
-    free = kind in FREE_TEXT
+    free = kind in FREE_TEXT or source == "drafted"   # a drafted answer is written for this job, in any kind of field
     if edited:
         return answer, "freetext" if free else "factual", "user", company_scope if free else "global"
     if source == "inferred":
@@ -103,26 +118,30 @@ async def submitted(ctx: Ctx, msg: dict) -> dict:
     """{job_id, url, values: {id: value}, fields: {id: {label, kind, source?, user_edited, options?}}, resume?:
     "tailored"|"original"}. Writes answers-sent.json and saves what is worth keeping; replies {saved}."""
     job_id = _job_id(ctx, msg, "submitted")
-    url, resume = msg.get("url"), msg.get("resume")
-    if not isinstance(url, str) or resume not in (None, "tailored", "original"):
-        raise HelperError('submitted needs a url, and resume "tailored" or "original" when given', "bad_request")
+    url, resume, cover = msg.get("url"), msg.get("resume"), msg.get("cover")
+    if not isinstance(url, str) or resume not in (None, "tailored", "original") or cover not in (None, "pdf", "text"):
+        raise HelperError('submitted needs a url; resume is "tailored" or "original", cover "pdf" or "text", when given',
+                          "bad_request")
     fields, values = _clean_fields(msg), msg["values"]
+    if not fields:   # nothing captured: it must not replace what an earlier submit recorded
+        return {"saved": 0, "ignored": "empty"}
     sent = []
     for fid, f in fields.items():
-        value = None if _consent(f["label"]) else values.get(fid)   # consent is the user's: never recorded
-        sent.append({"id": fid, **f, "value": value})
+        value = values.get(fid)
+        sent.append({"id": fid, **f, "value": None if _consent(f, value) else value})   # consent is never recorded
     folder = store.job_folder(ctx.conn, job_id)
-    record = {"at": db.now(), "url": url, "fields": sent}
+    record = {"at": db.now(), "url": url, "fields": sent, "cover": cover}
     if resume:
         record["resume"] = resume
     _write_json(folder / SENT, record)
+    repeated = {q for q, n in Counter(config.normalize_question(f["label"]) for f in sent).items() if n > 1}
     company = pipeline.norm_company(db.get_job(ctx.conn, job_id)["company"] or "")
     path = Path(ctx.home) / "data" / "answers.yaml"
     rows = config.load_answers(path)   # one load, every change, one save: nothing else runs in between
     saved = 0
     for f in sent:
         entry = _bank_entry(f, f["value"], f"company:{company}")
-        if entry is None:
+        if entry is None or config.normalize_question(f["label"]) in repeated:   # a label twice: a work-history block
             continue
         answer, kind, source, scope = entry
         old = next((r for r in rows if r.scope == scope and r.q == config.normalize_question(f["label"])), None)
@@ -145,17 +164,27 @@ def _rel(path: Path, home: Path) -> str:
         return str(path)
 
 
-def _resume_variant(ctx: Ctx, folder: Path) -> str:
+def _sent(folder: Path) -> dict:
+    try:
+        data = json.loads((folder / SENT).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _resume_variant(ctx: Ctx, folder: Path, used) -> str:
     """The résumé the application went with: the master when "Use original" was attached; else the tailored PDF
     (also when it is unknown, once tailoring is ready); else the master."""
-    try:
-        used = json.loads((folder / SENT).read_text(encoding="utf-8")).get("resume")
-    except (OSError, ValueError, AttributeError):
-        used = None
     ready = (state.read_state(folder) or {}).get("state") == "ready"
     if used == "tailored" or (used is None and ready):
         return _rel(folder / tailor.PDF, ctx.home)
     return _rel(resume_map.master_resume(ctx.home), ctx.home)
+
+
+def _cover_path(ctx: Ctx, folder: Path, delivered) -> str | None:
+    """The cover letter file the form got (the PDF attached, or the letter's text), when it was delivered and exists."""
+    name = {"pdf": COVER_PDF, "text": "cover-letter.md"}.get(delivered)
+    return _rel(folder / name, ctx.home) if name and (folder / name).is_file() else None
 
 
 def _mark_applied(ctx: Ctx, job_id: int) -> dict:
@@ -164,10 +193,10 @@ def _mark_applied(ctx: Ctx, job_id: int) -> dict:
     if status not in OPEN:
         return {"confirmed": True, "status": status, "note": f"the job is {status}; left as it is"}
     folder = store.job_folder(ctx.conn, job_id)
-    db.set_status(ctx.conn, job_id, "applied")   # also writes the application row (applied_at, follow-up date)
-    cover = folder / COVER_PDF
-    ctx.conn.execute("UPDATE applications SET resume_variant=?, cover_letter_path=? WHERE job_id=?",
-                     (_resume_variant(ctx, folder), _rel(cover, ctx.home) if cover.is_file() else None, job_id))
+    sent = _sent(folder)
+    # the status and the application row (applied_at, follow-up date, résumé and cover letter) in one transaction
+    db.set_status(ctx.conn, job_id, "applied", resume_variant=_resume_variant(ctx, folder, sent.get("resume")),
+                  cover_letter_path=_cover_path(ctx, folder, sent.get("cover")))
     try:
         commands.refresh_tracker(ctx.conn)
     except Exception:   # the application is recorded; a tracker file that can't be written must not undo that

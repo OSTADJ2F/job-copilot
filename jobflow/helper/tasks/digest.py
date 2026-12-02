@@ -163,4 +163,4 @@ async def start_application_handler(ctx: Ctx, msg: dict) -> dict:
     job_id = _job_for(ctx, _key(msg, "start_application"), "applying")
     await documents.prepare(ctx, job_id)
     job = db.get_job(ctx.conn, job_id)
-    return {"job_id": job_id, "title": job["title"], "company": job["company"]}
+    return {"job_id": job_id, "title": job["title"], "company": job["company"], "status": job["status"]}
