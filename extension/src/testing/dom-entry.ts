@@ -1,2 +1,4 @@
-// Filled in by Task 6 (DOM test entry).
-(window as any).__jc = {};
+import * as detect from "../content/detect";
+import * as pagetext from "../content/pagetext";
+
+(window as any).__jc = { detect, pagetext };
