@@ -412,9 +412,11 @@ def test_background_wiring(page_for, dom_bundle):
     # the panel's scroll link goes to the field's frame
     p.evaluate("() => window.__panelSays({kind: 'scroll_to', tabId: 7, frame: 3, id: '3:1'})")
     assert p.evaluate("window.__toFrames.at(-1)") == [7, 3, {"kind": "scroll_to", "id": "3:1"}]
-    # a new document in the tab: its fields are gone (no application view until a form shows), the job stays
+    # a new document in the tab: its fields are gone, the job stays, and so does its view (the header and Mark applied)
     p.evaluate("() => window.__on.committed[0]({tabId: 7, frameId: 0})")
-    p.wait_for_function("window.__pushes.at(-1).app === null")
+    p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.formless")
+    app = p.evaluate("window.__pushes.at(-1).app")
+    assert app["job"]["job_id"] == 42 and app["status"] == "idle" and not app.get("counts") and app["questions"] == []
     p.evaluate(SAY, [form(0, [fld("0:0", "Phone")]) | {"url": url}, 0])
     p.wait_for_function("window.__toFrames.at(-1)[1] === 0")
     assert [m["type"] for m in p.evaluate("window.__posted")].count("start_application") == 1
@@ -674,8 +676,8 @@ def test_a_form_that_went_away_hides_the_view_and_links_nothing(page_for):
     p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": STARTED, "fill_plan": plan()}})
     on_form(p, 7, 0, form(0, [fld("0:0")]))
     assert p.evaluate("window.__apps.view(7).status") == "done"
-    p.evaluate("window.__apps.relink(7)")                                  # the user moved on to another posting
-    on_form(p, 7, 0, form(0, []))                                          # and the Easy Apply dialog closed
+    on_form(p, 7, 0, form(0, []))                                          # the Easy Apply dialog closed
+    p.evaluate("window.__apps.relink(7)")                                  # and the user moved on to another posting
     assert p.evaluate("window.__apps.view(7)") is None
     assert [a[0] for a in asks(p)] == ["start_application", "fill_plan"]  # no link or plan for no form
 
@@ -987,6 +989,28 @@ def test_a_top_frame_navigation_to_another_site_relinks_the_tab(page_for):
     assert p.evaluate("window.__apps.job(7).job_id") == 42
     p.evaluate("window.__apps.dropFrames(7, 0, 'https://careers.other.test/apply')")            # another company's form
     assert p.evaluate("window.__apps.job(7)") is None
+
+
+def test_a_linked_tab_keeps_its_jobs_view_while_its_page_has_no_form(page_for):
+    # a review step, or the page after the form: the header and the record (Mark applied) stay; no stale lists
+    other = {"job_id": 77, "title": "Platform Engineer", "company": "Beta", "status": "applying"}
+    p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": [STARTED, other],
+                                                              "fill_plan": plan(fill_item("0:0"), {"id": "0:1", "action": "ask_user", "question": "Q?"})}})
+    on_form(p, 7, 0, form(0, [fld("0:0"), fld("0:1")]))
+    on_form(p, 7, 0, form(0, []))                                          # the review step shows no fields
+    job = {"job_id": 42, "key": "url:own", "title": "Backend Developer", "company": "Acme"}
+    assert p.evaluate("window.__apps.view(7)") == {"status": "idle", "amber": [], "red": [], "questions": [],
+                                                    "autoFill": True, "job": job, "formless": True}
+    p.evaluate("window.__apps.dropFrames(7, 0, 'https://acme.example.test/thanks')")   # a page of the same site
+    assert p.evaluate("window.__apps.view(7).job.job_id") == 42
+    assert p.evaluate("window.__apps.change(7, 'url:other')") == "linked"   # Change: the view is the new job's
+    assert p.evaluate("window.__apps.view(7)")["job"]["job_id"] == 77
+    p.evaluate("window.__apps.relink(7)")                                  # the tab read another posting: it goes
+    assert p.evaluate("window.__apps.view(7)") is None
+    p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": STARTED, "fill_plan": plan()}})
+    on_form(p, 7, 0, form(0, [fld("0:0")]))
+    p.evaluate("window.__apps.dropFrames(7, 0, 'https://careers.other.test/')")        # another site: it goes
+    assert p.evaluate("window.__apps.view(7)") is None
 
 
 def test_the_start_cache_forgets_a_key(page_for):

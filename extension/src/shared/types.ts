@@ -109,6 +109,9 @@ export interface AppView {
   answering?: string[];
   error?: TabError;
   autoFill: boolean;
+  /** The tab is linked but its page shows no form (a review step, the page after a submit): the view keeps the job's
+   *  header, résumé, cover letter and record (Mark applied), and nothing to fill. */
+  formless?: boolean;
   /** The job's tailored résumé, once known (background/resume.ts). */
   resume?: ResumeView;
   /** The job's cover letter (background/cover.ts), whenever the tab is linked to a job. */
@@ -189,6 +192,7 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | { kind: "cover_write" | "cover_regenerate"; tabId: number } | { kind: "cover_save"; tabId: number; text: string }
   | { kind: "jobs_load"; rid: number }
   | { kind: "job_update"; rid: number; job_id: number; status?: string; note?: string }
+  | { kind: "job_mark_applied"; rid: number; job_id: number; key: string }
   | { kind: "settings_set"; host: string; auto_digest?: boolean; auto_fill?: boolean }
   | { kind: "change_job"; tabId: number; key: string }
   | { kind: "read_posting"; tabId: number };

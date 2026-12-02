@@ -57,6 +57,22 @@ function updateJob(jobId: number, change: { status?: string; note?: string }): v
   );
 }
 
+/** My jobs' Mark applied: the helper records the application (mark_applied); a job it leaves as it is says why. */
+function markApplied(jobId: number, key: string): void {
+  jobs.busy.add(jobId);
+  jobs.failed.delete(jobId);
+  draw();
+  call((rid) => ({ kind: "job_mark_applied", rid, job_id: jobId, key })).then(
+    (r) => {
+      const { status, note } = (r ?? {}) as { status?: string; note?: string };
+      if (status !== "applied") jobs.failed.set(jobId, note ?? `the job is ${status ?? "unchanged"}`);
+      jobs.busy.delete(jobId);
+      loadJobs();
+    },
+    (e: Error) => { jobs.busy.delete(jobId); jobs.failed.set(jobId, e.message); if (view === "jobs") draw(); },
+  );
+}
+
 function openPicker(tabId: number): void {
   const mine: NonNullable<typeof picker> = { tabId };
   picker = mine;
@@ -193,7 +209,7 @@ function appView(a: AppView, tabId: number): HTMLElement[] {
   if (a.job) out.push(recordSection(a.job, a.record, tabId, (c) => port.postMessage(c)));
   out.push(list("amber", "Check these (inferred or drafted)", a.amber.map((x) => fieldLine(tabId, x, x.label, x.reason))));
   out.push(list("red", "Left for you", a.red.map((x) => fieldLine(tabId, x, x.label, x.why))));
-  if (!a.autoFill) {
+  if (!a.autoFill && !a.formless) {
     const fill = el("button", "save", "Fill") as HTMLButtonElement;
     fill.disabled = ["linking", "reading", "filling"].includes(a.status);
     fill.addEventListener("click", () => port.postMessage({ kind: "fill", tabId } satisfies PanelCommand));
@@ -250,7 +266,7 @@ function nav(): HTMLElement {
 }
 
 function draw(): void {
-  const nodes = [nav(), ...(view === "jobs" ? [jobsSection(jobs, { update: updateJob, reload: loadJobs })] : pageNodes(last))];
+  const nodes = [nav(), ...(view === "jobs" ? [jobsSection(jobs, { update: updateJob, markApplied, reload: loadJobs })] : pageNodes(last))];
   // Every draw rebuilds the page: keep focus (and the caret) in the answer control the user is in.
   const focus = focusOf(app, document.activeElement);
   app.replaceChildren(...nodes);

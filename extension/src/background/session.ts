@@ -132,10 +132,25 @@ export class AppSessions {
 
   constructor(private readonly deps: AppDeps) {}
 
-  /** The panel's view of the tab: none while no frame of it shows a form. */
+  /** The panel's view of the tab. While no frame of it shows a form, a linked tab keeps its job's header and record
+   *  (Mark applied: a review step or the page after a submit has no fields), until a relink, another site, Change or
+   *  close; a tab with no job has none. */
   view(tabId: number): AppView | null {
     const app = this.apps.get(tabId);
-    return app && unionFields(app.frames).length ? app.view : null;
+    if (!app) return null;
+    if (unionFields(app.frames).length) return app.view;
+    return app.job ? { ...blank(app.view.autoFill, app.job), formless: true } : null;
+  }
+
+  /** The helper says the job's status is now `status` (Mark applied in My jobs, a confirmation): each tab linked to it
+   *  shows it, and its start is asked again on the next link. */
+  jobStatus(jobId: number, status: string): void {
+    for (const [tabId, app] of this.apps) {
+      if (app.job?.job_id !== jobId) continue;
+      this.forgetStart(app.job.key);
+      app.job = { ...app.job, status };
+      this.set(tabId, app, { job: app.job });
+    }
   }
 
   /** A frame of the tab reports its form's fields (a new form or a new page of one). */

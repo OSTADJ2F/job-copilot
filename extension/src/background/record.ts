@@ -189,6 +189,11 @@ export class Records {
     }
   }
 
+  /** The helper says the job's status is now `status` (Mark applied in My jobs): each tab's record of it shows that. */
+  jobStatus(jobId: number, status: string): void {
+    for (const [tabId, rec] of this.tabs) if (rec.job.job_id === jobId) this.done(tabId, rec, { status });
+  }
+
   private done(tabId: number, rec: TabRecord, r: { status?: string; note?: string }): void {
     rec.active = this.now();
     if (r.status) rec.job.status = r.status;

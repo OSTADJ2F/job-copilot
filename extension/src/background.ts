@@ -379,6 +379,14 @@ chrome.runtime.onConnect.addListener((p) => {
         return row;
       }));
     }
+    else if (c?.kind === "job_mark_applied") {   // My jobs' Mark applied: the helper records the application folder
+      answerPanel(p, c.rid, ask("mark_applied", { job_id: c.job_id }).then((r) => {
+        const status = (r as { status?: unknown } | null)?.status;
+        apps.forgetStart(c.key);
+        if (typeof status === "string") { apps.jobStatus(c.job_id, status); records.jobStatus(c.job_id, status); }
+        return r;
+      }));
+    }
     else if (c?.kind === "settings_set") {
       const { host, auto_digest, auto_fill } = c;
       sites.set(host, { auto_digest, auto_fill }).catch(() => { /* the panel shows what is kept */ })

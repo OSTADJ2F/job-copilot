@@ -4,9 +4,9 @@ import { OPEN_STATUSES, OUTCOME_MOVES } from "../shared/status";
 /*
  * The My jobs view and the Change picker (spec §6.8, §6.5). Every row's text comes from the helper (and so from web
  * pages): it goes in through textContent, never innerHTML, and a link only when it is http(s).
- * My jobs: each job with its status, an outcome button for each move its status allows (never the ones of saved and
- * applying jobs: Mark applied stays in the application view), and a note box whose draft is kept in `drafts` while the
- * panel redraws.
+ * My jobs: each job with its status, Mark applied for a saved or applying job (the helper's mark_applied, which records
+ * the application, never a status change), an outcome button for each move an applied job's status allows, and a note
+ * box whose draft is kept in `drafts` while the panel redraws.
  */
 
 export interface JobsState {
@@ -21,6 +21,8 @@ export interface JobsState {
 
 export interface JobsActions {
   update(jobId: number, change: { status?: string; note?: string }): void;
+  /** Mark applied, for a saved or applying job. */
+  markApplied(jobId: number, key: string): void;
   reload(): void;
 }
 
@@ -59,14 +61,17 @@ function row(job: JobRow, s: JobsState, act: JobsActions): HTMLElement {
     li.append(a);
   }
   const moves = outcomesFor(job.status);
-  if (moves.length) {
+  const open = OPEN_STATUSES.includes(job.status);
+  if (moves.length || open) {
     const box = el("div", "actions");
-    for (const to of moves) {
-      const b = el("button", "save", cap(to));
+    const button = (text: string, go: () => void): void => {
+      const b = el("button", "save", text);
       b.disabled = busy;
-      b.addEventListener("click", () => act.update(job.id, { status: to }));
+      b.addEventListener("click", go);
       box.append(b);
-    }
+    };
+    if (open) button("Mark applied", () => act.markApplied(job.id, job.key));
+    for (const to of moves) button(cap(to), () => act.update(job.id, { status: to }));
     li.append(box);
   }
   const note = el("textarea", "note-box");

@@ -135,7 +135,7 @@ def test_my_jobs_rows_buttons_notes_and_text_safety(page_for):
             row(id=4, status="offer")]
     r = page_for("plain_article.html").evaluate("""(rows) => {
       const sent = [], s = __jc.panelJobs.newJobsState(); s.rows = rows;
-      const act = {update: (id, c) => sent.push([id, c]), reload: () => sent.push('reload')};
+      const act = {update: (id, c) => sent.push([id, c]), reload: () => sent.push('reload'), markApplied: (id, key) => sent.push(['mark', id, key])};
       const draw = () => __jc.panelJobs.jobsSection(s, act);
       let el = draw(); document.body.append(el);
       const items = [...el.querySelectorAll('li.job')];
@@ -153,12 +153,28 @@ def test_my_jobs_rows_buttons_notes_and_text_safety(page_for):
       return [buttons, links, sent, draft, busy, why, el.querySelectorAll('li.job')[2].querySelector('b').textContent,
               el.querySelector('img'), window.__pwned || null, items[1].querySelector('.meta').textContent.startsWith('applied · applied')] }""", rows)
     buttons, links, sent, draft, busy, why, name, img, pwned, meta = r
-    assert buttons == [[], ["Interview", "Rejected", "Offer", "Ghosted"], ["Offer", "Rejected", "Ghosted"], []]
+    assert buttons == [["Mark applied"], ["Interview", "Rejected", "Offer", "Ghosted"], ["Offer", "Rejected", "Ghosted"], []]
     assert links == ["https://a.example.test/1"] * 2 + [None, "https://a.example.test/1"]
     assert sent == [[2, {"status": "interview"}], [2, {"note": "Phone screen"}]]
     assert draft == "  Phone screen  " and busy is True and why == "not allowed: applied -> offer"
     assert name == "<img src=x onerror=window.__pwned=1> — <b>T</b>"   # shown as text
     assert img is None and pwned is None and meta is True
+
+
+def test_my_jobs_offers_mark_applied_for_saved_and_applying_jobs(page_for):
+    rows = [row(id=1, key="url:a", status="saved"), row(id=2, key="url:b", status="applying"),
+            row(id=3, key="url:c", status="applied"), row(id=4, key="url:d", status="closed")]
+    r = page_for("plain_article.html").evaluate("""(rows) => {
+      const sent = [], s = __jc.panelJobs.newJobsState(); s.rows = rows;
+      const act = {update: (id, c) => sent.push(['update', id, c]), reload: () => {}, markApplied: (id, key) => sent.push(['mark', id, key])};
+      const el = __jc.panelJobs.jobsSection(s, act);
+      const marks = [...el.querySelectorAll('li.job')].map((li) => [...li.querySelectorAll('button')].some((b) => b.textContent === 'Mark applied'));
+      for (const b of el.querySelectorAll('button')) if (b.textContent === 'Mark applied') b.click();
+      s.busy.add(2);
+      const busy = [...__jc.panelJobs.jobsSection(s, act).querySelectorAll('li.job')[1].querySelectorAll('button')]
+        .find((b) => b.textContent === 'Mark applied').disabled;
+      return [marks, sent, busy] }""", rows)
+    assert r == [[True, True, False, False], [["mark", 1, "url:a"], ["mark", 2, "url:b"]], True]
 
 
 def test_my_jobs_empty_loading_and_error(page_for):
@@ -350,10 +366,10 @@ def test_the_panels_jobs_requests_are_answered_with_their_rid_and_change_relinks
     p.evaluate("() => window.__panelSays({kind: 'jobs_load', rid: 5})")
     p.wait_for_function("window.__pushes.some((m) => m.kind === 'reply')")
     assert p.evaluate("window.__pushes.find((m) => m.kind === 'reply')") == {"kind": "reply", "rid": 5, "ok": True, "result": jobs}
-    p.evaluate("() => window.__panelSays({kind: 'job_update', rid: 6, job_id: 1, status: 'applied', note: ''})")
+    p.evaluate("() => window.__panelSays({kind: 'job_update', rid: 6, job_id: 1, status: 'interview', note: ''})")
     p.wait_for_function("window.__pushes.filter((m) => m.kind === 'reply').length === 2")
     sent = [m for m in p.evaluate("window.__posted") if m["type"] == "job_update"]
-    assert len(sent) == 1 and (sent[0]["job_id"], sent[0]["status"], "note" in sent[0]) == (1, "applied", False)
+    assert len(sent) == 1 and (sent[0]["job_id"], sent[0]["status"], "note" in sent[0]) == (1, "interview", False)
     # Change: the chosen job starts, the résumé follows it, and the form is planned for it
     p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": url}, 0])
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'done'")
@@ -363,6 +379,24 @@ def test_the_panels_jobs_requests_are_answered_with_their_rid_and_change_relinks
     posted = p.evaluate("window.__posted")
     assert [m["key"] for m in posted if m["type"] == "start_application"] == ["url:own", "url:other"]
     assert [m["job_id"] for m in posted if m["type"] in ("resume_diff", "fill_plan")] == [42, 42, 77, 77]
+
+
+def test_my_jobs_mark_applied_goes_to_mark_applied_never_job_update(page_for, dom_bundle):
+    url = "https://acme.example.test/apply"
+    p = background(page_for, dom_bundle, {"mark_applied": {"confirmed": True, "status": "applied"},
+                                          "start_application": STARTED, "fill_plan": "computed",
+                                          "link": {"found": True, "key": "url:own"}})
+    p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": url}, 0])             # this tab applies for the same job
+    p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'done'")
+    p.evaluate("() => window.__panelSays({kind: 'job_mark_applied', rid: 9, job_id: 42, key: 'url:own'})")
+    p.wait_for_function("window.__pushes.some((m) => m.kind === 'reply' && m.rid === 9)")
+    assert p.evaluate("window.__pushes.find((m) => m.kind === 'reply' && m.rid === 9)") == {
+        "kind": "reply", "rid": 9, "ok": True, "result": {"confirmed": True, "status": "applied"}}
+    posted = p.evaluate("window.__posted")
+    assert [{k: v for k, v in m.items() if k != "id"} for m in posted if m["type"] == "mark_applied"] == [
+        {"type": "mark_applied", "job_id": 42}]
+    assert not [m for m in posted if m["type"] == "job_update"]
+    p.wait_for_function("window.__pushes.some((m) => m.app?.job?.status === 'applied')")   # the tab's view says so
 
 
 def test_a_resume_event_with_a_usage_limit_pauses_automatic_reading(page_for, dom_bundle):
