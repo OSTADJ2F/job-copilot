@@ -332,6 +332,10 @@ async def test_prompt_adds_tailored_resume_when_ready_and_cover_letter(ctx_job):
     prompt = await prompt_of(ctx_job)
     assert "Built a payments API" in block(prompt, "tailored_resume")
     assert block(prompt, "cover_letter") == "Dear Acme team, I build payment systems."
+    sources = prompt.split("The sources, each in its own data block:")[1].split("Reply with exactly one item")[0]
+    listed, rest = sources.split('The data block "cover_letter"')
+    assert '"cover_letter"' not in listed                              # not among the sources
+    assert "for tone and consistency only" in rest and "not a source of facts about the user" in rest
 
 
 async def test_overlong_value_gets_one_shorten_request(ctx_job):

@@ -49,8 +49,11 @@ questions, not word for word. One scoped to another company is only context abou
   - consent: never use it.
 - "resume": the user's master résumé. "tailored_resume", when present: the résumé tailored for this \
 job.
-- "cover_letter", when present: the cover letter for this job.
 - "job": this job's id, company, title and location. "posting": the job posting.
+
+The data block "cover_letter", when present, is the cover letter for this job. It is for tone and \
+consistency only: it is not a source of facts about the user (the user may have edited it, and nothing \
+checked the edit). Never take a value, a source or a fact from it.
 
 Reply with exactly one item per field id, covering every field, each with one action. Omit keys \
 that don't apply to the action. Reasons and questions: at most 12 words.

@@ -115,6 +115,8 @@ export interface CoverView {
   state: "none" | "writing" | "ready" | "failed";
   mode: "text" | "file";
   field: boolean;
+  /** A request is in flight, delivery to the form included: Regenerate waits; a Save is queued by the background. */
+  busy?: boolean;
   text?: string;
   words?: number;
   error?: string;

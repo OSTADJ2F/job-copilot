@@ -34,11 +34,14 @@ UNCLEAR = "fact-check unclear"
 REVERT_PAGES = "Undoing this change would change the page count; undo a longer change first"
 
 
-async def fact_check(runner: Runner, edits: list, rmap: dict, profile_text: str, original_text: str) -> dict:
+async def fact_check(runner: Runner, edits: list, rmap: dict, profile_text: str, original_text: str, *,
+                     all_claims: bool = False, context: str = "") -> dict:
     """{block_id: why} for the edits to drop: those a separate Claude call flags ("fact-check: <claim>"). A reply
     that names anything but a checked edit fails closed: every edit checked is dropped ("fact-check unclear").
     Each edit goes with its new terms (in neither the résumé nor the profile's facts), as a hint. No call without
-    edits. `profile_text` is the profile YAML."""
+    edits. `profile_text` is the profile YAML. With `all_claims`, each value is the list of every claim flagged in
+    that block ([UNCLEAR] alone when the reply can't be trusted). `context`: text about the job, shown to the
+    checker in its own block as context about the employer; it never supports a claim and adds no known terms."""
     if not edits:
         return {}
     known = terms(original_text) | terms(profile_facts(profile_text))
@@ -47,15 +50,20 @@ async def fact_check(runner: Runner, edits: list, rmap: dict, profile_text: str,
         old = rmap["blocks"][e["block_id"]]["text"]
         listing.append({"block_id": e["block_id"], "original": old, "edited": e["new_text"],
                         "new_terms": new_terms(e["new_text"], old, known)})
-    reply = await runner.run("factcheck", factcheck_prompt(listing, original_text, profile_text), FACTCHECK_SCHEMA)
+    reply = await runner.run("factcheck", factcheck_prompt(listing, original_text, profile_text, context),
+                              FACTCHECK_SCHEMA)
     ids, flagged = {e["block_id"] for e in edits}, {}
     unsupported = reply.get("unsupported")
     for item in unsupported if isinstance(unsupported, list) else [None]:
         bid = item.get("block_id") if isinstance(item, dict) else None
         if not isinstance(bid, str) or bid not in ids:
             log.warning("fact-check named %r, not one of the edits it checked; dropping them all", bid)
-            return {i: UNCLEAR for i in ids}
-        flagged.setdefault(bid, f"fact-check: {item.get('claim') or 'an unsupported claim'}")
+            return {i: [UNCLEAR] if all_claims else UNCLEAR for i in ids}
+        claim = item.get("claim") or "an unsupported claim"
+        if all_claims:
+            flagged.setdefault(bid, []).append(claim)
+        else:
+            flagged.setdefault(bid, f"fact-check: {claim}")
     return flagged
 
 

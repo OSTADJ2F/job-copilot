@@ -104,10 +104,19 @@ def tailor_prompt(posting: str, digest: str, resume: str, blocks: list[dict], pr
                         data_block("profile", profile)])
 
 
-def factcheck_prompt(edits: list[dict], resume: str, profile: str) -> str:
-    """`edits`: {block_id, original, edited, new_terms} for each edit to check."""
-    return "\n\n".join([FACTCHECK, data_block("edits", _lines(edits)), data_block("resume", resume),
-                        data_block("profile", profile)])
+JOB_NOTE = """\
+A data block "job" also names the job the user applies for. It is context about the employer and the role \
+only: the edited text may name them, but a skill, tool, technology or duty that only the job block mentions \
+is not supported as something the user has or did."""
+
+
+def factcheck_prompt(edits: list[dict], resume: str, profile: str, context: str = "") -> str:
+    """`edits`: {block_id, original, edited, new_terms} for each edit to check. `context`: the job, in its own block."""
+    parts = [FACTCHECK + ("\n\n" + JOB_NOTE if context else ""), data_block("edits", _lines(edits)),
+             data_block("resume", resume), data_block("profile", profile)]
+    if context:
+        parts.append(data_block("job", context))
+    return "\n\n".join(parts)
 
 
 def shorten_prompt(edits: list[dict]) -> str:

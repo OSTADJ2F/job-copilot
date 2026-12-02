@@ -108,6 +108,7 @@ HARNESS = """(cfg) => {
     changed: () => {},
   });
   const fill = async (tab, frame, doc, items) => { log.order.push('fill'); log.fills.push([frame, doc, items]);
+    await window.__fillGate;
     return items.map((i) => ({id: i.id, state: (window.__cfg.states || {})[i.id] || 'filled', ...((window.__cfg.errors || {})[i.id] || {})})); };
   covers = new __jc.bgCover.Covers({
     ask, fill, attach: (tab, job, field, doc) => resumes.attachCover(tab, job, field, doc),
@@ -280,7 +281,8 @@ def test_a_request_is_not_started_twice_at_once(page_for):
     on_form(p, form([NAME]))
     p.evaluate("(c) => __until(() => eval(c))", "window.__view(7)?.job")
     p.evaluate("Promise.all([window.__covers.write(7), window.__covers.write(7), window.__covers.regenerate(7)])")
-    assert len(asks(p, "cover_letter")) == 1
+    # a plain Write meanwhile is not needed; the Regenerate waits its turn rather than running at once
+    assert asks(p, "cover_letter") == [{"job_id": 42, "mode": "text"}, {"job_id": 42, "mode": "text", "regenerate": True}]
 
 
 # ---- the real background script and the panel's commands
@@ -376,6 +378,10 @@ def test_panel_failed_with_no_letter_offers_write_again(page_for):
     assert said(p) == [{"kind": "cover_write", "tabId": 7}]
 
 
+RENDER = """([c]) => { const box = __jc.panelCover.coverSection(c, 7, 42, (m) => window.__said.push(m));
+  document.body.replaceChildren(box); return document.body.innerText; }"""          # a push rebuilds the panel
+
+
 def test_panel_edit_and_save(page_for):
     p = page_for("plain_article.html")
     c = view(state="ready", text=LETTER, words=15)
@@ -383,17 +389,108 @@ def test_panel_edit_and_save(page_for):
     p.get_by_role("button", name="Edit").click()
     area = p.locator("textarea")
     assert area.input_value() == LETTER
-    area.fill("My own letter.\n\nSecond.")
-    section_text = p.evaluate("""([c]) => { const keep = document.querySelector('textarea').value;
-      const box = __jc.panelCover.coverSection(c, 7, 42, (m) => window.__said.push(m));
-      document.body.replaceChildren(box); return keep; }""", [c])               # a push rebuilds the panel
-    assert section_text == "My own letter.\n\nSecond." and p.locator("textarea").input_value() == section_text
+    area.fill("My own letter.\n\nSecond.  ")
+    p.evaluate(RENDER, [c])
+    assert p.locator("textarea").input_value() == "My own letter.\n\nSecond.  "   # the draft survives a push
     p.get_by_role("button", name="Save").click()
-    assert said(p) == [{"kind": "cover_save", "tabId": 7, "text": "My own letter.\n\nSecond."}]
+    assert said(p) == [{"kind": "cover_save", "tabId": 7, "text": "My own letter.\n\nSecond.  "}]
     assert p.locator("textarea").count() == 0
-    p.get_by_role("button", name="Edit").click()                              # a saved draft is gone: the letter again
-    assert p.locator("textarea").input_value() == LETTER
+    # the draft stays on screen until a push shows it as the letter, whatever pushes come first
+    text = p.evaluate(RENDER, [c])
+    assert "Saving your letter…" in text and "My own letter." in text and p.get_by_role("button", name="Edit").count() == 0
+    text = p.evaluate(RENDER, [view(state="writing", busy=True, text=LETTER, words=15)])
+    assert "Saving your letter…" in text and "Writing the cover letter…" not in text
+    text = p.evaluate(RENDER, [view(state="ready", busy=True, text="My own letter.\n\nSecond.", words=4)])   # saved
+    assert "Saving" not in text and "4 words" in text and p.get_by_role("button", name="Edit").count() == 1
+    p.get_by_role("button", name="Edit").click()                              # the draft is gone: the saved letter
+    assert p.locator("textarea").input_value() == "My own letter.\n\nSecond."
     p.locator("textarea").fill("   ")
     assert p.get_by_role("button", name="Save").is_disabled()
     p.get_by_role("button", name="Cancel").click()
-    assert p.locator("textarea").count() == 0 and said(p)[-1]["kind"] == "cover_save" and len(said(p)) == 1
+    assert p.locator("textarea").count() == 0 and len(said(p)) == 1
+
+
+def test_panel_a_save_that_fails_gives_the_draft_back(page_for):
+    p = page_for("plain_article.html")
+    c = view(state="ready", text=LETTER, words=15)
+    section(p, c)
+    p.get_by_role("button", name="Edit").click()
+    p.locator("textarea").fill("Mine, unsaved.")
+    p.get_by_role("button", name="Save").click()
+    p.evaluate(RENDER, [view(state="failed", text=LETTER, words=15, error="the helper stopped", busy=False)])
+    assert p.locator("textarea").count() == 0                                 # a push from before the request began
+    p.evaluate(RENDER, [view(state="writing", busy=True, text=LETTER)])        # it began
+    p.evaluate(RENDER, [view(state="failed", text=LETTER, words=15, error="the helper stopped")])
+    assert p.locator("textarea").input_value() == "Mine, unsaved."           # it began and failed: the draft is back
+    assert p.get_by_role("button", name="Save").is_enabled()
+
+
+def test_panel_regenerate_waits_while_a_request_is_in_flight(page_for):
+    p = page_for("plain_article.html")
+    section(p, view(state="ready", text=LETTER, words=15, busy=True))
+    assert p.get_by_role("button", name="Regenerate").is_disabled() and p.get_by_role("button", name="Edit").is_enabled()
+    p.get_by_role("button", name="Edit").click()                              # a Save stays possible: it is queued
+    assert p.get_by_role("button", name="Save").is_enabled()
+    p.get_by_role("button", name="Cancel").click()
+    section(p, view(state="none", busy=True))
+    assert p.get_by_role("button", name="Write cover letter").is_disabled()
+
+
+# ---- a Save or Regenerate during a request is queued, never dropped
+
+def test_a_save_during_a_request_is_applied_afterwards(page_for):
+    mine = {"text": "Mine.\n\nTwo.", "words": 2}
+    p = harness(page_for, replies={"cover_letter": [TEXT, mine]})
+    p.evaluate("() => { window.__fillGate = new Promise((r) => { window.__open = r; }); }")     # the first delivery hangs
+    p.evaluate("([t, m]) => { window.__apps.onForm(t, m.frame, m); }", [7, form([NAME, COVER_AREA])])   # not awaited: the gate holds it
+    try:
+        p.evaluate("(c) => __until(() => eval(c))", "window.__log.fills.some(([, , items]) => items.some((i) => i.id === '0:2'))")
+        cover = p.evaluate("window.__view(7).cover")
+        assert cover["busy"] is True and cover["state"] == "ready"              # the letter is there; delivery is in flight
+        p.evaluate("() => { window.__covers.regenerate(7); }")                  # superseded by the Save that follows
+        p.evaluate("() => { window.__covers.save(7, 'Mine.\\n\\nTwo.'); }")
+        assert len(asks(p, "cover_letter")) == 1
+    finally:
+        p.evaluate("window.__open()")                                           # never leave the delivery hanging
+    p.evaluate("(c) => __until(() => eval(c))", "window.__view(7).cover.text === 'Mine.\\n\\nTwo.' && !window.__view(7).cover.busy")
+    assert asks(p, "cover_letter") == [{"job_id": 42, "mode": "text"}, {"job_id": 42, "mode": "text", "text": "Mine.\n\nTwo."}]
+    assert cover_fills(p)[-1]["value"] == "Mine.\n\nTwo."
+
+
+def test_a_form_with_a_textarea_and_a_file_field_gets_both(page_for):
+    ok = {"ok": True, "name": "Sam Rivera - Cover Letter.pdf", "restored": []}
+    p = harness(page_for, attach=ok)
+    on_form(p, form([NAME, COVER_AREA, fld("0:3", "Cover letter file", "file", accept=".pdf")]))
+    settle(p)
+    assert asks(p, "cover_letter") == [{"job_id": 42, "mode": "file"}]
+    assert [i["value"] for i in cover_fills(p)] == [LETTER]
+    attaches = [c for _, _, c in p.evaluate("window.__log.attaches") if c["kind"] == "attach"]
+    assert [a["id"] for a in attaches] == ["0:3"]
+    assert p.evaluate("window.__view(7).cover.delivered") == "Filled into the form; Attached Sam Rivera - Cover Letter.pdf"
+
+
+# ---- the frame's own fill of a multi-paragraph letter
+
+def put(p, fid, value):
+    return p.evaluate("(items) => __jc.fill.applyItems(items)", [
+        {"id": fid, "action": "fill", "value": value, "source": "drafted", "reason": "cover letter"}])
+
+
+def test_a_multi_paragraph_letter_goes_through_the_frames_fill(page_for):
+    p = page_for("cover_text.html")
+    p.evaluate("__jc.fill.trackUserEdits()")
+    fid = fields(p)["Cover Letter"]["id"]
+    assert [o["state"] for o in put(p, fid, LETTER)] == ["filled"]
+    assert p.evaluate("document.getElementById('cover').value") == LETTER
+    assert mark(p, fid) == AMBER
+    p.fill("#cover", "My own words")                                         # the user edits it: a later fill leaves it alone
+    assert [o["state"] for o in put(p, fid, "Another")] == ["user"] and p.input_value("#cover") == "My own words"
+
+
+def test_a_contenteditable_cover_letter_keeps_its_lines(page_for):
+    p = page_for("cover_editable.html")
+    fid = fields(p)["Cover Letter"]["id"]
+    assert [o["state"] for o in put(p, fid, LETTER)] == ["filled"]
+    assert p.evaluate("document.getElementById('cover').innerText") == LETTER
+    assert p.evaluate("document.querySelectorAll('#cover br').length") == 4
+    assert p.evaluate("document.getElementById('cover').children.length") == 4     # only <br>: no markup from the text

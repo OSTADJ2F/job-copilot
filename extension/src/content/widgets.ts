@@ -93,9 +93,12 @@ export function setText(el: TextControl, v: string): void {
   el.dispatchEvent(new FocusEvent("focusout", { bubbles: true, composed: true }));
 }
 
-/** A contenteditable: its text, then an input event. */
+/** A contenteditable: its text, then an input event. Each line is a text node and a line break is a <br>, built
+ *  with DOM calls (never markup), so a multi-paragraph value keeps its lines. */
 export function setEditable(el: HTMLElement, v: string): void {
-  el.textContent = v;
+  const doc = el.ownerDocument;
+  el.replaceChildren(...v.split("\n").flatMap((line, i) => (i ? [doc.createElement("br"), doc.createTextNode(line)]
+    : [doc.createTextNode(line)])));
   fireInput(el, v);
 }
 

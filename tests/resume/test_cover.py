@@ -1,5 +1,6 @@
 """Cover letters (spec §6.5): the writing call and its word limit, the fact-check and its one rewrite, the .md file,
 and the PDF built from the résumé's header. Every render is faked (fake_render); no test starts Word."""
+import json
 from pathlib import Path
 
 import pytest
@@ -95,13 +96,15 @@ async def test_cover_factcheck_flag_triggers_rewrite(home_job):
     assert "building payments software in Python." in calls(r, "factcheck")[1]                               # the rewrite is checked again
 
 
-@pytest.mark.parametrize("first, second", [
-    (flag("led a team of forty"), flag("led a team of forty")),
-    (flag("led a team of forty"), flag("x", block_id="somewhere else")),   # an unclear reply fails closed
-    (flag("x", block_id="somewhere else"), flag("y")),
+UNCLEAR = flag("x", block_id="somewhere else")                             # names a block that was not checked
+
+
+@pytest.mark.parametrize("checks", [
+    [flag("led a team of forty"), flag("led a team of forty")],             # flagged again after the rewrite
+    [flag("led a team of forty"), UNCLEAR, UNCLEAR],                        # unclear twice after the rewrite
 ])
-async def test_cover_still_flagged_fails_and_writes_nothing(home_job, first, second):
-    r = runner(cover=[LETTER], factcheck=[first, second], cover_rewrite=[FIXED])
+async def test_cover_still_flagged_fails_and_writes_nothing(home_job, checks):
+    r = runner(cover=[LETTER], factcheck=checks, cover_rewrite=[FIXED])
     with pytest.raises(cover.CoverUnsupportedError) as e:
         await cover.write_cover(r, home_job.home, home_job.job_id)
     assert e.value.code == "cover_unsupported"
@@ -110,9 +113,52 @@ async def test_cover_still_flagged_fails_and_writes_nothing(home_job, first, sec
     assert len(calls(r, "cover_rewrite")) == 1                              # one rewrite, no more
 
 
-async def test_an_unclear_first_check_is_rewritten_too(home_job):
-    r = runner(cover=[LETTER], factcheck=[flag("x", block_id="elsewhere"), NO_FLAGS], cover_rewrite=[FIXED])
+async def test_an_unclear_check_is_run_again_not_rewritten(home_job):
+    r = runner(cover=[LETTER], factcheck=[UNCLEAR, NO_FLAGS])
+    assert await cover.write_cover(r, home_job.home, home_job.job_id) == LETTER
+    assert [t for t, _, _ in r.calls] == ["cover", "factcheck", "factcheck"]
+
+
+async def test_unclear_twice_fails_without_a_rewrite(home_job):
+    r = runner(cover=[LETTER], factcheck=[UNCLEAR, UNCLEAR])
+    with pytest.raises(cover.CoverUnsupportedError):
+        await cover.write_cover(r, home_job.home, home_job.job_id)
+    assert calls(r, "cover_rewrite") == [] and not (folder_of(home_job) / "cover-letter.md").exists()
+
+
+async def test_the_rewrite_gets_every_flagged_claim(home_job):
+    claims = ["led forty people", "AWS certified", "ten years of Go"]
+    many = {"unsupported": [{"block_id": "cover", "claim": c} for c in claims]}
+    r = runner(cover=[LETTER], factcheck=[many, NO_FLAGS], cover_rewrite=[FIXED])
     assert await cover.write_cover(r, home_job.home, home_job.job_id) == FIXED
+    rewrite = calls(r, "cover_rewrite")[0]
+    assert all(c in rewrite for c in claims)
+
+
+async def test_tailoring_keeps_one_reason_per_block_by_default():
+    from jobflow.resume.tailor import fact_check
+    many = {"unsupported": [{"block_id": "b", "claim": "one"}, {"block_id": "b", "claim": "two"}]}
+    edits, rmap = [{"block_id": "b", "new_text": "x"}], {"blocks": {"b": {"text": "y"}}}
+    assert await fact_check(runner(factcheck=[many]), edits, rmap, "", "") == {"b": "fact-check: one"}
+    assert await fact_check(runner(factcheck=[many]), edits, rmap, "", "", all_claims=True) == {"b": ["one", "two"]}
+
+
+async def test_the_job_is_context_for_the_checker_not_a_source(home_job):
+    conn = db.connect(home_job.home / "data" / "jobs.db")
+    conn.execute("UPDATE jobs SET title = ? WHERE id = ?", ("Kubernetes Platform Engineer (Kafka)", home_job.job_id))
+    conn.commit()
+    conn.close()
+    letter = "Dear Hiring Team,\n\nI run Kubernetes clusters and Kafka pipelines in Python."
+    r = runner(cover=[letter], factcheck=[NO_FLAGS])
+    await cover.write_cover(r, home_job.home, home_job.job_id)
+    check = calls(r, "factcheck")[0]
+    line = next(ln for ln in check.splitlines() if '"block_id": "cover"' in ln)
+    terms = json.loads(line)["new_terms"]
+    assert "Kubernetes" in terms and "Kafka" in terms                       # the job's words are not known facts
+    assert '<data name="job">' in check and "Kubernetes Platform Engineer (Kafka) at Acme" in check
+    resume_block = check.split('<data name="resume">')[1].split("</data>")[0]
+    assert "Kubernetes" not in resume_block and "The job applied for" not in resume_block
+    assert "context about the employer" in check
 
 
 async def test_a_rewrite_over_the_limit_fails(home_job):
@@ -217,8 +263,66 @@ def test_cover_pdf_leaves_no_draft_behind_when_the_render_fails(home_job, monkey
 
 
 def test_normalize():
-    assert cover.normalize("A  b\r\nc\n\n\n\nD \n") == "A b c\n\nD"
+    # only trailing whitespace goes: a single line break stays, a blank line is a paragraph
+    assert cover.normalize("  A  b \r\nc\t\n\n\n\nD \n") == "A  b\nc\n\n\n\nD"
     assert cover.normalize("  \n") == ""
+    assert cover.normalize("Line one\nLine two\n\nNext") == "Line one\nLine two\n\nNext"
+
+
+def test_a_line_break_in_a_paragraph_stays_a_break_in_the_pdf(home_job, fake_render):
+    cover.save_letter(folder_of(home_job), "Dear Team,\n\nFirst line\nSecond line\n\nBest")
+    cover.cover_pdf(home_job.home, home_job.job_id)
+    made = Document(folder_of(home_job) / "cover-letter.docx")
+    texts = [p.text for p in made.paragraphs[2:]]
+    assert texts == ["Dear Team,", "First line\nSecond line", "Best"]
+    assert len(made.paragraphs[3]._p.xpath(".//w:br")) == 1
+
+
+def test_a_master_with_its_header_in_a_table_gets_a_header_from_the_profile(home_job, fake_render):
+    master = home_job.home / "data" / "resumes" / "resume.docx"
+    doc = Document()
+    t = doc.add_table(rows=1, cols=2)
+    t.cell(0, 0).text = "Sam Rivera"
+    t.cell(0, 1).text = "sam@example.test | 416-555-0199"
+    doc.add_paragraph("PROFESSIONAL SUMMARY")
+    doc.add_paragraph("Backend developer with five years of Python.")
+    doc.save(master)
+    path = home_job.home / "data" / "profile.yaml"
+    profile = yaml.safe_load(path.read_text(encoding="utf-8"))
+    profile["identity"].update(phone="416-555-0199", city="Toronto", region="ON")
+    profile["links"]["linkedin"] = "linkedin.com/in/samrivera"
+    path.write_text(yaml.safe_dump(profile, sort_keys=False, allow_unicode=True), encoding="utf-8")
+    cover.save_letter(folder_of(home_job), LETTER)
+    cover.cover_pdf(home_job.home, home_job.job_id)
+    made = Document(folder_of(home_job) / "cover-letter.docx")
+    assert [p.text for p in made.paragraphs] == [
+        "Sam Rivera", "sam@example.test · 416-555-0199 · Toronto, ON · linkedin.com/in/samrivera", *LETTER.split("\n\n")]
+    assert len(made.tables) == 0 and made.paragraphs[0].runs[0].bold is True
+    assert "PROFESSIONAL SUMMARY" not in fake_render.texts[0] and "Backend developer" not in fake_render.texts[0]
+
+
+def test_a_heading_style_name_is_kept_and_missing_contact_parts_are_left_out(home_job, fake_render):
+    master = home_job.home / "data" / "resumes" / "resume.docx"
+    doc = Document()
+    doc.add_paragraph("SUMMARY", style="Heading 1")
+    doc.add_paragraph("Backend developer.")
+    doc.save(master)
+    cover.save_letter(folder_of(home_job), LETTER)
+    cover.cover_pdf(home_job.home, home_job.job_id)
+    made = Document(folder_of(home_job) / "cover-letter.docx")
+    assert [p.style.name for p in made.paragraphs[:2]] == ["Heading 1", "Normal"]
+    assert made.paragraphs[0].text == "Sam Rivera" and made.paragraphs[1].text == "sam@example.test"
+
+
+def test_a_master_whose_first_paragraph_has_the_name_keeps_its_header(home_job, fake_render):
+    master = home_job.home / "data" / "resumes" / "resume.docx"
+    doc = Document(master)
+    doc.paragraphs[0].runs[0].text = "  SAM   RIVERA  "                      # case and spacing do not matter
+    doc.save(master)
+    cover.save_letter(folder_of(home_job), LETTER)
+    cover.cover_pdf(home_job.home, home_job.job_id)
+    made = Document(folder_of(home_job) / "cover-letter.docx")
+    assert made.paragraphs[0].text == "  SAM   RIVERA  " and "github.com/samrivera" in made.paragraphs[1].text
 
 
 def test_pdf_is_current_follows_the_letter_and_the_master(home_job, fake_render):

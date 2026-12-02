@@ -1,8 +1,8 @@
 import type { AppJob, AppView, AttachReply, CoverView, Field, FormMessage, ItemResult, PlanItem } from "../shared/types";
-import { coverFieldOf } from "./cover-fields";
+import { coverFieldsOf } from "./cover-fields";
 import { toTabError, unionFields } from "./session";
 
-export { coverFieldOf, isCoverField } from "./cover-fields";
+export { coverFieldOf, coverFieldsOf, isCoverField } from "./cover-fields";
 
 /*
  * The cover letter in the background (spec §6.5). Per tab (and job): the letter the helper wrote (`cover_letter`),
@@ -30,6 +30,9 @@ export interface CoverDeps {
   changed(): void;
 }
 
+/** What is asked of the helper: the saved letter (nothing), a new one, or the user's own text. */
+interface Request { regenerate?: boolean; text?: string }
+
 interface TabPart {
   job: number;
   state: CoverView["state"];
@@ -40,8 +43,10 @@ interface TabPart {
   reset_at?: string;
   delivered?: string;
   deliverError?: string;
-  /** A request is in flight. */
+  /** A request is in flight (its delivery to the form included). */
   busy?: boolean;
+  /** The Save or Regenerate that came in meanwhile: runs next. */
+  pending?: Request;
   /** The job, frame, document and field the plan cycle last asked for. */
   requested?: string;
 }
@@ -65,10 +70,10 @@ export class Covers {
     if (!view?.job) return view;
     const part = this.tabs.get(tabId);
     const mine = part?.job === view.job.job_id ? part : undefined;
-    const field = coverFieldOf(unionFields(this.deps.frames(tabId) ?? new Map()));
-    const cover = defined<CoverView>({ state: mine?.state ?? "none", mode: field?.kind === "file" ? "file" : "text",
-      field: !!field, text: mine?.text, words: mine?.words, error: mine?.error, code: mine?.code, reset_at: mine?.reset_at,
-      delivered: mine?.delivered, deliverError: mine?.deliverError });
+    const fields = coverFieldsOf(unionFields(this.deps.frames(tabId) ?? new Map()));
+    const cover = defined<CoverView>({ state: mine?.state ?? "none", mode: fields.some((f) => f.kind === "file") ? "file" : "text",
+      field: fields.length > 0, busy: mine?.busy || undefined, text: mine?.text, words: mine?.words, error: mine?.error,
+      code: mine?.code, reset_at: mine?.reset_at, delivered: mine?.delivered, deliverError: mine?.deliverError });
     return { ...view, cover };
   }
 
@@ -80,11 +85,11 @@ export class Covers {
    *  letter in the background. Never throws, never waits. */
   onPlan(tabId: number, job: AppJob, frames: Map<number, FormMessage>): void {
     try {
-      const field = coverFieldOf(unionFields(frames));
-      const doc = field && frames.get(field.frame)?.doc;
-      if (!field || doc === undefined || field.value) return;   // a field with something in it is the user's
+      // a field with something in it is the user's: only empty ones start a letter
+      const fields = coverFieldsOf(unionFields(frames)).filter((f) => !f.value && frames.get(f.frame)?.doc !== undefined);
+      if (!fields.length) return;
       const part = this.part(tabId, job.job_id);
-      const key = `${job.job_id}:${field.frame}:${doc}:${field.id}`;
+      const key = `${job.job_id}:${fields.map((f) => `${f.frame}:${frames.get(f.frame)?.doc}:${f.id}`).join(",")}`;
       if (part.busy || part.requested === key) return;
       part.requested = key;
       void this.run(tabId, {});
@@ -114,13 +119,31 @@ export class Covers {
     return part;
   }
 
-  private async run(tabId: number, o: { regenerate?: boolean; text?: string }): Promise<void> {
+  /** Runs a request, then the one that came in meanwhile. A Save or Regenerate during a run waits its turn (the latest
+   *  one only; a Save is never dropped); a plain Write meanwhile is not needed, the letter is on its way. */
+  private async run(tabId: number, o: Request): Promise<void> {
     const jobId = this.deps.job(tabId)?.job_id;
     if (jobId === undefined) return;
     const part = this.part(tabId, jobId);
-    if (part.busy) return;
+    if (part.busy) {
+      if (o.text !== undefined || o.regenerate) part.pending = o;
+      return;
+    }
+    part.busy = true;
+    try {
+      for (let next: Request | undefined = o; next; next = part.pending) {
+        part.pending = undefined;
+        await this.once(tabId, jobId, part, next);
+      }
+    } finally {
+      part.busy = false;
+      this.deps.changed();
+    }
+  }
+
+  private async once(tabId: number, jobId: number, part: TabPart, o: Request): Promise<void> {
     const mode = this.modeOf(tabId);
-    Object.assign(part, { busy: true, state: "writing", error: undefined, code: undefined, reset_at: undefined,
+    Object.assign(part, { state: "writing", error: undefined, code: undefined, reset_at: undefined,
       delivered: undefined, deliverError: undefined });
     this.deps.changed();
     try {
@@ -133,39 +156,40 @@ export class Covers {
     } catch (e) {
       const t = toTabError(e);
       Object.assign(part, { state: "failed", error: message(e), code: t.code, reset_at: t.reset_at });
-    } finally {
-      part.busy = false;
-      this.deps.changed();
     }
   }
 
-  /** How the letter is asked for: as a file when the form's cover letter field takes one, else as text. */
+  /** How the letter is asked for: as a PDF (which also returns the text) when the form has a cover letter file field,
+   *  else as text. */
   private modeOf(tabId: number): "text" | "file" {
-    const field = coverFieldOf(unionFields(this.deps.frames(tabId) ?? new Map()));
-    return field?.kind === "file" ? "file" : "text";
+    return coverFieldsOf(unionFields(this.deps.frames(tabId) ?? new Map())).some((f) => f.kind === "file") ? "file" : "text";
   }
 
-  /** Puts the letter in the form's cover letter field as it is now (the form may have changed since the request;
-   *  a field of the other kind than was asked for is left alone). */
+  /** Puts the letter in each of the form's cover letter fields as they are now: a text field gets the text, a file
+   *  field the PDF (both, when the form has both). The form may have changed since the request: a file field that
+   *  appeared after a text request is left for the next Write. */
   private async deliver(tabId: number, jobId: number, part: TabPart, mode: "text" | "file"): Promise<void> {
     const frames = this.deps.frames(tabId);
-    const field = frames && coverFieldOf(unionFields(frames));
-    const doc = field && frames?.get(field.frame)?.doc;
-    if (!field || doc === undefined || this.deps.job(tabId)?.job_id !== jobId || part.text === undefined) return;
-    if ((field.kind === "file") !== (mode === "file")) {
-      part.deliverError = "The form changed; press Write cover letter again";
-      return;
+    if (!frames || this.deps.job(tabId)?.job_id !== jobId || part.text === undefined) return;
+    const done: string[] = [], failed: string[] = [];
+    for (const field of coverFieldsOf(unionFields(frames))) {
+      const doc = frames.get(field.frame)?.doc;
+      if (doc === undefined) continue;
+      if (field.kind === "file" && mode !== "file") {
+        failed.push("The form changed; press Write cover letter again");
+      } else if (field.kind === "file") {
+        const r = await this.deps.attach(tabId, jobId, field, doc);
+        if (r.ok) done.push(`Attached ${r.name ?? "the cover letter"}`);
+        else failed.push(r.removed ? "This site removed the file; attach it yourself" : `Couldn't attach it: ${r.error ?? "it did not stick"}`);
+      } else {
+        const item: PlanItem = { id: field.id, action: "fill", value: part.text, source: "drafted", reason: "cover letter" };
+        const r = (await this.deps.fill(tabId, field.frame, doc, [item]).catch(() => null))?.[0];
+        if (r?.state === "filled" || r?.state === "same") done.push("Filled into the form");
+        else if (r?.state === "user") failed.push("You've already changed that field, so it was left alone");
+        else failed.push(`Couldn't fill it${r?.error ? `: ${r.error}` : r ? "" : ": the page changed"}`);
+      }
     }
-    if (mode === "file") {
-      const r = await this.deps.attach(tabId, jobId, field, doc);
-      if (r.ok) part.delivered = `Attached ${r.name ?? "the cover letter"}`;
-      else part.deliverError = r.removed ? "This site removed the file; attach it yourself" : `Couldn't attach it: ${r.error ?? "it did not stick"}`;
-      return;
-    }
-    const item: PlanItem = { id: field.id, action: "fill", value: part.text, source: "drafted", reason: "cover letter" };
-    const r = (await this.deps.fill(tabId, field.frame, doc, [item]).catch(() => null))?.[0];
-    if (r?.state === "filled" || r?.state === "same") part.delivered = "Filled into the form";
-    else if (r?.state === "user") part.deliverError = "You've already changed that field, so it was left alone";
-    else part.deliverError = `Couldn't fill it${r?.error ? `: ${r.error}` : r ? "" : ": the page changed"}`;
+    part.delivered = done.join("; ") || undefined;
+    part.deliverError = failed.join("; ") || undefined;
   }
 }
