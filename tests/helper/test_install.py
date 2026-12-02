@@ -33,3 +33,15 @@ def test_install_writes_manifest_cmd_and_registry(tmp_path):
     cmd = Path(m["path"]).read_text()
     assert "JOBFLOW_HOME" in cmd and "-m jobflow.helper" in cmd and str(tmp_path) in cmd
     assert Path(r["manifest"]).parent == tmp_path / "data" / "native-host"
+
+
+def test_install_writes_absolute_paths_for_a_relative_home(tmp_path, monkeypatch):
+    """Chrome starts the host from its own folder: JOBFLOW_HOME and the manifest path must not be relative."""
+    (tmp_path / "work").mkdir()
+    monkeypatch.chdir(tmp_path)
+    r = install.install(Path("work"), FIXED_TEST_KEY, write_registry=lambda k, v: None)
+    home = (tmp_path / "work").resolve()
+    assert Path(r["manifest"]).is_absolute() and Path(r["manifest"]) == home / "data" / "native-host" / Path(r["manifest"]).name
+    m = json.loads(Path(r["manifest"]).read_text())
+    assert Path(m["path"]).is_absolute()
+    assert f'set "JOBFLOW_HOME={home}"' in Path(m["path"]).read_text()

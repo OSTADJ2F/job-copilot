@@ -26,7 +26,8 @@ def winreg_writer(key_path: str, value: str) -> None:
 
 def install(home: Path, manifest_key_b64: str, write_registry: Callable[[str, str], None] = winreg_writer) -> dict:
     ext_id = extension_id(base64.b64decode(manifest_key_b64))
-    host_dir = Path(home) / "data" / "native-host"
+    home = Path(home).resolve()   # Chrome starts the host from its own folder: every path written is absolute
+    host_dir = home / "data" / "native-host"
     host_dir.mkdir(parents=True, exist_ok=True)
     cmd = host_dir / "jobcopilot-host.cmd"
     cmd.write_text(f'@echo off\r\nset "JOBFLOW_HOME={home}"\r\n"{sys.executable}" -m jobflow.helper\r\n',
