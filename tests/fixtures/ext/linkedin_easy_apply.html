@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Senior Backend Engineer | Acme | LinkedIn</title>
+<!-- Synthetic LinkedIn Easy Apply modal (step 1 of 2), modelled on the artdeco/Ember markup:
+     the page behind the modal is aria-hidden, the modal is a div[role=dialog], labels carry an
+     aria-hidden copy plus a visually-hidden copy, radios are visually hidden behind their labels.
+     Next (or window.__easyApplyNext()) swaps step 2 into the same modal. Escape anywhere opens a
+     "Save this application?" alertdialog, so a stray Escape is visible. -->
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(1px, 1px, 1px, 1px); white-space: nowrap; }
+  .artdeco-modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, .6); display: flex; align-items: flex-start; justify-content: center; }
+  .artdeco-modal { background: #fff; width: 744px; margin-top: 24px; border-radius: 8px; }
+  .fb-text-selectable__option { position: relative; padding: 4px 0; }
+  .fb-form-element__checkbox { position: absolute; opacity: 0; }
+  .fb-form-element__checkbox + label::before { content: ""; display: inline-block; width: 20px; height: 20px; margin-right: 8px; border: 1px solid #666; border-radius: 50%; vertical-align: middle; }
+  .fb-form-element__checkbox:checked + label::before { background: #0a66c2; }
+  .jobs-easy-apply-form-element { margin: 12px 0; }
+</style></head>
+<body>
+<div class="application-outlet" aria-hidden="true">
+  <header class="global-nav">
+    <input class="search-global-typeahead__input" placeholder="Search" role="combobox" aria-autocomplete="list"
+           aria-expanded="false" aria-label="Search" type="text">
+  </header>
+  <main class="scaffold-layout__main">
+    <h1 class="t-24 t-bold">Senior Backend Engineer</h1>
+    <p>Acme · Toronto, ON (Hybrid)</p>
+    <button class="jobs-apply-button artdeco-button" aria-label="Easy Apply to Senior Backend Engineer at Acme" type="button">Easy Apply</button>
+  </main>
+</div>
+
+<div id="artdeco-modal-outlet">
+<div class="artdeco-modal-overlay artdeco-modal-overlay--layer-default">
+<div data-test-modal="" role="dialog" tabindex="-1" aria-labelledby="jobs-apply-header" class="artdeco-modal jobs-easy-apply-modal">
+  <button aria-label="Dismiss" class="artdeco-modal__dismiss artdeco-button" data-test-modal-close-btn="" type="button">×</button>
+  <div class="artdeco-modal__header ph5 pv3"><h2 id="jobs-apply-header" class="t-20">Apply to Acme</h2></div>
+  <div class="artdeco-modal__content jobs-easy-apply-modal__content p0">
+    <form novalidate="">
+      <div class="ph5 pv3">
+        <div class="artdeco-completeness-meter-linear">
+          <progress max="100" value="50" aria-label="Your job application progress is at 50 percent."></progress>
+          <span aria-hidden="true">50%</span>
+        </div>
+      </div>
+      <div class="ph5" id="easy-apply-step">
+        <div class="pb4">
+          <h3 class="t-16 t-bold">Additional Questions</h3>
+          <div class="jobs-easy-apply-form-section__grouping">
+            <div class="jobs-easy-apply-form-element">
+              <fieldset data-test-form-builder-radio-button-form-component="true"
+                        id="radio-button-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-101-multipleChoice">
+                <legend class="fb-dash-form-element__label fb-dash-form-element__label-title--is-required">
+                  <span aria-hidden="true"><!---->Are you legally authorized to work in Canada?<!----></span><span class="visually-hidden"><!---->Are you legally authorized to work in Canada?<!----></span>
+                </legend>
+                <div data-test-text-selectable-option="0" class="fb-text-selectable__option display-flex">
+                  <input data-test-text-selectable-option__input="Yes" id="urn:li:fsd_formElement:urn:li:jobs_applyformcommonelements:(4012345678,101,multipleChoice)-0"
+                         name="urn:li:fsd_formElement:urn:li:jobs_applyformcommonelements:(4012345678,101,multipleChoice)"
+                         required="" type="radio" class="fb-form-element__checkbox" value="Yes">
+                  <label data-test-text-selectable-option__label="Yes" for="urn:li:fsd_formElement:urn:li:jobs_applyformcommonelements:(4012345678,101,multipleChoice)-0" class="t-14">Yes</label>
+                </div>
+                <div data-test-text-selectable-option="1" class="fb-text-selectable__option display-flex">
+                  <input data-test-text-selectable-option__input="No" id="urn:li:fsd_formElement:urn:li:jobs_applyformcommonelements:(4012345678,101,multipleChoice)-1"
+                         name="urn:li:fsd_formElement:urn:li:jobs_applyformcommonelements:(4012345678,101,multipleChoice)"
+                         required="" type="radio" class="fb-form-element__checkbox" value="No">
+                  <label data-test-text-selectable-option__label="No" for="urn:li:fsd_formElement:urn:li:jobs_applyformcommonelements:(4012345678,101,multipleChoice)-1" class="t-14">No</label>
+                </div>
+              </fieldset>
+            </div>
+            <div class="jobs-easy-apply-form-element">
+              <div data-test-text-entity-list-form-component="">
+                <label for="text-entity-list-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-102-multipleChoice"
+                       class="fb-dash-form-element__label fb-dash-form-element__label-title--is-required">
+                  <span aria-hidden="true"><!---->What is your level of proficiency in English?<!----></span><span class="visually-hidden"><!---->What is your level of proficiency in English?<!----></span>
+                </label>
+                <select id="text-entity-list-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-102-multipleChoice"
+                        aria-describedby="text-entity-list-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-102-multipleChoice-error"
+                        aria-required="true" required="" data-test-text-entity-list-form-select="" class="fb-dash-form-element__select-dropdown">
+                  <option value="Select an option">Select an option</option>
+                  <option value="None">None</option>
+                  <option value="Conversational">Conversational</option>
+                  <option value="Professional">Professional</option>
+                  <option value="Native or bilingual">Native or bilingual</option>
+                </select>
+                <div id="text-entity-list-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-102-multipleChoice-error"></div>
+              </div>
+            </div>
+            <div class="jobs-easy-apply-form-element">
+              <div class="artdeco-text-input--container">
+                <label for="single-line-text-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-103-numeric"
+                       class="artdeco-text-input--label">How many years of work experience do you have with Python?</label>
+                <input class="artdeco-text-input--input" id="single-line-text-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-103-numeric"
+                       required="" aria-describedby="single-line-text-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-103-numeric-error"
+                       dir="auto" type="text">
+              </div>
+              <div id="single-line-text-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-103-numeric-error" class="artdeco-inline-feedback"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+      <footer role="presentation">
+        <div class="display-flex justify-flex-end ph5 pv4">
+          <button aria-label="Continue to next step" class="artdeco-button artdeco-button--2 artdeco-button--primary"
+                  data-easy-apply-next-button="" type="button"><span class="artdeco-button__text">Next</span></button>
+        </div>
+      </footer>
+    </form>
+  </div>
+</div>
+</div>
+</div>
+
+<template id="step-2">
+  <div class="pb4">
+    <h3 class="t-16 t-bold">Resume</h3>
+    <p class="t-12">Be sure to include an updated resume</p>
+    <div class="jobs-document-upload-redesign-card__container">
+      <label for="jobs-document-upload-file-input-upload-resume" class="jobs-document-upload__upload-button artdeco-button artdeco-button--secondary">
+        <span class="artdeco-button__text">Upload resume</span>
+      </label>
+      <input id="jobs-document-upload-file-input-upload-resume" name="file" type="file" class="hidden" style="display:none"
+             accept=".doc,.docx,.pdf" aria-describedby="jobs-document-upload-file-input-upload-resume-description">
+      <p id="jobs-document-upload-file-input-upload-resume-description" class="t-12">DOC, DOCX, PDF (2 MB)</p>
+    </div>
+    <div class="jobs-easy-apply-form-element">
+      <div class="artdeco-text-input--container">
+        <label for="single-line-text-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-104-numeric"
+               class="artdeco-text-input--label">What is your desired salary (CAD)?</label>
+        <input class="artdeco-text-input--input" id="single-line-text-form-component-formElement-urn-li-jobs-applyformcommonelements-4012345678-104-numeric"
+               required="" dir="auto" type="text">
+      </div>
+    </div>
+  </div>
+</template>
+<script>
+  // LinkedIn re-renders the next step inside the same modal; the Next button becomes Review.
+  window.__easyApplyNext = function () {
+    const step = document.getElementById("easy-apply-step");
+    step.replaceChildren(document.getElementById("step-2").content.cloneNode(true));
+    document.querySelector("progress").value = 100;
+    const next = document.querySelector("[data-easy-apply-next-button]");
+    next.setAttribute("aria-label", "Review your application");
+    next.querySelector(".artdeco-button__text").textContent = "Review";
+  };
+  document.querySelector("[data-easy-apply-next-button]").addEventListener("click", () => window.__easyApplyNext());
+  // Escape on the modal asks whether to discard the application, as LinkedIn does.
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || document.querySelector("[role=alertdialog]")) return;
+    document.body.insertAdjacentHTML("beforeend",
+      '<div role="alertdialog" aria-labelledby="dialog-header" class="artdeco-modal"><h2 id="dialog-header">Save this application?</h2>' +
+      '<button type="button" data-control-name="discard_application_confirm_btn">Discard</button>' +
+      '<button type="button" data-control-name="save_application_btn">Save</button></div>');
+  });
+</script>
+</body></html>

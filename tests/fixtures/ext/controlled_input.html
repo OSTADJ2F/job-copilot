@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Apply - Acme</title>
+<!-- Synthetic React controlled input. React tracks an input's value through the element's own
+     `value` setter, so `el.value = x` updates the tracker and the following input event looks like
+     no change; the component then re-renders its own state on blur, wiping the value. Only the
+     native HTMLInputElement.prototype setter followed by an input event (or real typing) sticks. -->
+</head>
+<body>
+<h1>Apply for Backend Engineer</h1>
+<form id="application" novalidate>
+  <label for="full_name">Full name</label>
+  <input id="full_name" name="full_name" type="text" autocomplete="name">
+</form>
+<script>
+  (function () {
+    const el = document.getElementById("full_name");
+    const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+    let state = "";     // the component's state
+    let tracked = "";   // React's value tracker
+    Object.defineProperty(el, "value", {
+      configurable: true,
+      get() { return native.get.call(this); },
+      set(v) { tracked = String(v); native.set.call(this, v); },
+    });
+    el.addEventListener("input", () => {
+      const now = native.get.call(el);
+      if (now === tracked) return;   // React sees no change: onChange is not called
+      tracked = now;
+      state = now;
+    });
+    el.addEventListener("blur", () => { native.set.call(el, state); tracked = state; });
+  })();
+</script>
+</body></html>
