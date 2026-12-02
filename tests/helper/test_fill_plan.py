@@ -1,11 +1,13 @@
 import json
+import logging
 import shutil
 
+import jsonschema
 import pytest
 
 from jobflow.helper import app, store
 from jobflow.helper.app import HelperError
-from jobflow.helper.claude import ClaudeTaskError, FakeRunner
+from jobflow.helper.claude import ClaudeTaskError, FakeRunner, UsageLimitError
 from jobflow.helper.tasks import fill_plan as fp
 
 
@@ -25,6 +27,11 @@ async def plan(ctx, fields, items, shorten=()):
     return {i["id"]: i for i in out}
 
 
+async def prompt_of(ctx):
+    await plan(ctx, [field(1)], [fill(1, "x")])
+    return ctx.runner.calls[0][1]
+
+
 def block(prompt, name):
     return prompt.split(f'<data name="{name}">\n', 1)[1].split("\n</data>", 1)[0]
 
@@ -33,12 +40,11 @@ async def test_option_mismatch_becomes_ask_user(ctx_job):
     fields = [field(1, "select", "Country", options=["Canada", "United States"]),
               field(2, "radio", "Remote?", options=["Yes", "No"]),
               field(3, "checkbox_group", "Languages", options=["Python", "Go"]),
-              field(4, "combobox", "City", options=["Toronto", "Ottawa"]),
               field(5, "radio", "Level", options=["Senior", "SENIOR"]),
               field(6, "radio", "Remote again", options=["Yes", "No"])]
     got = await plan(ctx_job, fields, [fill(1, "Mexico"), fill(2, "Maybe"), fill(3, ["Python", "Rust"]),
-                                       fill(4, "Montreal"), fill(5, "senior"), fill(6, True)])
-    for n, label in enumerate(["Country", "Remote?", "Languages", "City", "Level", "Remote again"], 1):
+                                       fill(5, "senior"), fill(6, True)])
+    for n, label in [(1, "Country"), (2, "Remote?"), (3, "Languages"), (5, "Level"), (6, "Remote again")]:
         assert got[f"0:{n}"] == {"id": f"0:{n}", "action": "ask_user", "question": label}
 
 
@@ -61,6 +67,18 @@ async def test_option_case_insensitive_unique_match_is_normalized(ctx_job):
     assert got["0:6"]["value"] == "Anything I type"
     assert got["0:7"]["value"] == "United States"
     assert all(i["action"] == "fill" for i in got.values())
+
+
+async def test_combobox_keeps_a_value_its_partial_options_dont_list(ctx_job):
+    fields = [field(1, "combobox", "City", options=["Toronto", "Ottawa"]),
+              field(2, "combobox", "City again", options=["Toronto", "Ottawa"]),
+              field(3, "select", "Country", options=["Canada"])]
+    got = await plan(ctx_job, fields, [fill(1, "Montreal"), fill(2, "ottawa", source="inferred", reason="r"),
+                                       fill(3, "France")])
+    assert got["0:1"] == fill(1, "Montreal")   # typed; the extension's read-back decides
+    assert got["0:2"] == fill(2, "Ottawa", source="inferred", reason="r")
+    assert got["0:3"] == {"id": "0:3", "action": "ask_user", "question": "Country"}   # select stays strict
+    assert "combobox's options may be incomplete" in ctx_job.runner.calls[0][1]
 
 
 async def test_consent_forced_to_leave(ctx_job):
@@ -95,6 +113,42 @@ async def test_password_field_aborts(ctx_job):
     assert ctx_job.runner.calls == []
 
 
+NULLS_AND_NUMBERS = [
+    {"id": "0:1", "action": "fill", "value": None, "source": None, "reason": None, "question": None},
+    {"id": "0:2", "action": "fill", "value": 5, "source": "inferred", "reason": "two jobs, 2019 to now"},
+    {"id": "0:3", "action": "fill", "value": 2.5, "source": "inferred", "reason": None},
+    {"id": "0:4", "action": "fill", "value": ["Python", "Go"], "source": "profile"},
+    {"id": "0:5", "action": "leave"},
+    {"id": "0:6", "action": "ask_user", "question": "Q?", "value": None, "source": None, "reason": None},
+    {"id": "0:7", "action": "fill", "value": 2, "source": "answers"},
+    {"id": "0:8", "action": "fill", "value": 3.0, "source": "inferred", "reason": "r"},
+]
+
+
+def test_reply_schema_tolerates_nulls_and_numbers():
+    jsonschema.validate({"items": NULLS_AND_NUMBERS}, fp.FILL_SCHEMA)
+    for bad in ({"items": [{"id": "0:1", "action": "skip"}]}, {"items": [{"action": "leave"}]},
+                {"items": [{"id": "0:1", "action": "fill", "value": 1, "source": "guess"}]}, {}):
+        with pytest.raises(jsonschema.ValidationError):
+            jsonschema.validate(bad, fp.FILL_SCHEMA)
+
+
+async def test_null_and_number_values_are_handled(ctx_job):
+    fields = [field(1), field(2, "number"), field(3), field(4, "checkbox_group", options=["Python", "Go"]),
+              field(5), field(6), field(7, "select", options=["1", "2", "3+"]), field(8)]
+    got = await plan(ctx_job, fields, NULLS_AND_NUMBERS)
+    assert got["0:1"] == {"id": "0:1", "action": "leave", "reason": "no value"}
+    assert got["0:2"] == fill(2, "5", source="inferred", reason="two jobs, 2019 to now")
+    assert got["0:3"] == fill(3, "2.5", source="inferred", reason="inferred")
+    assert got["0:4"] == fill(4, ["Python", "Go"])
+    assert got["0:5"]["action"] == "leave"
+    assert got["0:6"] == {"id": "0:6", "action": "ask_user", "question": "Q?"}
+    assert fp.check_items([field(1)], [{"id": ["0:1"]}, {"id": 5}, None])[0]["action"] == "leave"   # no crash
+    assert got["0:7"] == fill(7, "2", source="answers")
+    assert got["0:8"]["value"] == "3"
+    assert "Omit keys that don't apply" in ctx_job.runner.calls[0][1]
+
+
 async def test_inferred_without_reason_gets_default(ctx_job):
     fields = [field(n) for n in range(1, 6)]
     got = await plan(ctx_job, fields, [
@@ -105,6 +159,65 @@ async def test_inferred_without_reason_gets_default(ctx_job):
     assert got["0:3"]["reason"] == "Python in both jobs, 2019 to now"
     assert got["0:4"]["source"] == "inferred" and got["0:4"]["reason"] == "inferred"   # no source is never green
     assert got["0:5"] == fill(5, "Sam")
+
+
+async def test_eeo_is_never_inferred(ctx_job):
+    fields = [field(1, "radio", "Gender", options=["Male", "Female", "Decline"]),
+              field(2, "select", "Race / Ethnicity", options=["White", "Asian"]),
+              field(3, "radio", "Are you Hispanic or Latino?", options=["Yes", "No"]),
+              field(4, "radio", "Do you have a disability?", options=["Yes", "No", "I don't wish to answer"]),
+              field(5, label="Pronouns"),
+              field(6, "radio", "Protected veteran status", options=["I am not a protected veteran", "Other"]),
+              field(7, label="Grace period in days"),
+              field(8, "radio", "Sexual orientation", options=["Straight", "Gay"]),
+              field(9, label="Gender identity (optional)")]
+    got = await plan(ctx_job, fields, [
+        fill(1, "Male", source="inferred", reason="name"), {"id": "0:2", "action": "fill", "value": "Asian"},
+        fill(3, "No", source="inferred", reason="r"), fill(4, "I don't wish to answer"),
+        fill(5, "he/him", source="answers"), fill(6, "I am not a protected veteran", source="profile"),
+        fill(7, "30", source="inferred", reason="r"), {"id": "0:8", "action": "ask_user", "question": "Which?"},
+        fill(9, "Man", source="drafted")])
+    for n, label in [(1, "Gender"), (2, "Race / Ethnicity"), (3, "Are you Hispanic or Latino?"),
+                     (9, "Gender identity (optional)")]:
+        assert got[f"0:{n}"] == {"id": f"0:{n}", "action": "ask_user", "question": label}
+    assert got["0:4"] == fill(4, "I don't wish to answer")
+    assert got["0:5"] == fill(5, "he/him", source="answers")
+    assert got["0:6"]["source"] == "profile"
+    assert got["0:7"] == fill(7, "30", source="inferred", reason="r")   # "Grace" is not "race"
+    assert got["0:8"]["question"] == "Which?"
+    prompt = ctx_job.runner.calls[0][1]
+    assert "EEO questions" in prompt and "are never inferred" in prompt
+    assert "A topic missing from eeo counts as decline" in prompt
+    assert "no decline option and no option text from eeo_if_no_decline for the topic: ask_user" in prompt
+    assert "eeo: the user's own answer to an EEO question" in prompt
+
+
+async def test_prompt_keeps_earlier_guesses_amber(ctx_job):
+    prompt = await prompt_of(ctx_job)
+    assert "source: inferred" in prompt and "is an earlier guess" in prompt
+    assert '"earlier inferred answer"' in prompt
+    assert "Reasons and questions: at most 12 words" in prompt
+
+
+async def test_replacing_the_sites_value_is_inferred(ctx_job):
+    fields = [field(1, label="First name", value="Samuel"), field(2, value="sam "), field(3, value="x" * 60),
+              field(4, value=""), field(5, value="Old"),
+              field(6, "checkbox_group", options=["Python", "Go"], value=["Go", "Python"]),
+              field(7, "checkbox", "Relocate", value=False), field(8, "checkbox", "Remote ok", value=True),
+              field(9, "radio", options=["Yes", "No"], value=None)]
+    got = await plan(ctx_job, fields, [
+        fill(1, "Sam"), fill(2, "Sam"), fill(3, "y", source="resume"), fill(4, "Sam"),
+        fill(5, "New", source="inferred", reason="r"), fill(6, ["python", "go"]), fill(7, True),
+        fill(8, False, source="answers"), fill(9, "Yes")])
+    assert got["0:1"] == fill(1, "Sam", source="inferred", reason="replaced the site's value: Samuel")
+    assert got["0:2"] == fill(2, "Sam")
+    assert got["0:3"]["reason"] == "replaced the site's value: " + "x" * 39 + "…"
+    assert got["0:4"] == fill(4, "Sam")
+    assert got["0:5"] == fill(5, "New", source="inferred", reason="r")
+    assert got["0:6"] == fill(6, ["Python", "Go"])
+    assert got["0:7"] == fill(7, True)
+    assert got["0:8"] == fill(8, False, source="inferred", reason="replaced the site's value: true")
+    assert got["0:9"] == fill(9, "Yes")
 
 
 async def test_empty_value_and_file_fields_are_left(ctx_job):
@@ -119,17 +232,19 @@ async def test_empty_value_and_file_fields_are_left(ctx_job):
         assert got[f"0:{n}"] == {"id": f"0:{n}", "action": "leave", "reason": "résumé/cover handled separately"}
 
 
-async def test_one_item_per_field_in_field_order(ctx_job):
+async def test_one_item_per_field_in_field_order(ctx_job, caplog):
     fields = [field(1, label="First name"), field(2, label="Nickname"), field(3, label="Pronouns", required=True),
               field(4, label="Middle name")]
-    got = await plan(ctx_job, fields, [
-        {"id": "9:9", "action": "fill", "value": "x", "source": "profile"},
-        fill(1, "Sam"), fill(1, "Samuel"), {"id": "0:4", "action": "ask_user"},
-        {"id": "0:2", "action": "leave", "reason": "optional, no answer"}])
+    with caplog.at_level(logging.WARNING, logger="jobflow.helper"):
+        got = await plan(ctx_job, fields, [
+            {"id": "9:9", "action": "fill", "value": "x", "source": "profile"},
+            fill(1, "Sam"), fill(1, "Samuel"), {"id": "0:4", "action": "ask_user"},
+            {"id": "0:2", "action": "leave", "reason": "optional, no answer"}])
     assert got["0:1"] == fill(1, "Sam")
     assert got["0:2"] == {"id": "0:2", "action": "leave", "reason": "optional, no answer"}
     assert got["0:3"] == {"id": "0:3", "action": "ask_user", "question": "Pronouns"}   # required, not planned
     assert got["0:4"] == {"id": "0:4", "action": "ask_user", "question": "Middle name"}
+    assert "omit 1, duplicate 1 and misname 1 field ids" in caplog.text
 
 
 async def test_unplanned_optional_field_is_left(ctx_job):
@@ -165,12 +280,10 @@ async def test_prompt_adds_tailored_resume_when_ready_and_cover_letter(ctx_job):
     folder = store.job_folder(ctx_job.conn, ctx_job.job_id)
     shutil.copyfile(ctx_job.home / "data" / "resumes" / "resume.docx", folder / "resume.docx")
     (folder / "tailor.json").write_text(json.dumps({"state": "running"}), encoding="utf-8")
-    await plan(ctx_job, [field(1)], [fill(1, "x")])
-    assert '<data name="tailored_resume">' not in ctx_job.runner.calls[0][1]
+    assert '<data name="tailored_resume">' not in await prompt_of(ctx_job)
     (folder / "tailor.json").write_text(json.dumps({"state": "ready", "edits": []}), encoding="utf-8")
     (folder / "cover-letter.md").write_text("Dear Acme team, I build payment systems.", encoding="utf-8")
-    await plan(ctx_job, [field(1)], [fill(1, "x")])
-    prompt = ctx_job.runner.calls[0][1]
+    prompt = await prompt_of(ctx_job)
     assert "Built a payments API" in block(prompt, "tailored_resume")
     assert block(prompt, "cover_letter") == "Dear Acme team, I build payment systems."
 
@@ -192,17 +305,25 @@ async def test_overlong_value_gets_one_shorten_request(ctx_job):
 async def test_still_too_long_is_truncated_at_a_word_boundary(ctx_job):
     got = await plan(ctx_job, [field(1, maxlength=20)], [fill(1, "x" * 30, source="answers")],
                      shorten=[{"value": "alpha beta gamma delta epsilon"}])
-    assert got["0:1"]["value"] == "alpha beta gamma"
-    assert got["0:1"]["source"] == "drafted"   # Claude reworded a stated value: no longer verbatim
+    assert got["0:1"] == fill(1, "alpha beta gamma", source="inferred", reason="shortened to fit 20 characters")
 
 
 async def test_failed_shorten_truncates_the_original(ctx_job):
     got = await plan(ctx_job, [field(1, maxlength=12)], [fill(1, "Toronto, Ontario, Canada", source="profile")],
                      shorten=[ClaudeTaskError("fill_shorten: bad reply")])
-    assert got["0:1"] == fill(1, "Toronto", source="profile")   # a prefix of the stated value: source kept
+    assert got["0:1"] == fill(1, "Toronto", source="inferred", reason="shortened to fit 12 characters")
     got = await plan(ctx_job, [field(1, maxlength=5)], [fill(1, "Supercalifragilistic", source="inferred",
                                                              reason="r")], shorten=[{"value": "Supercalif"}])
-    assert got["0:1"]["value"] == "Super"
+    assert got["0:1"] == fill(1, "Super", source="inferred", reason="r")
+
+
+async def test_usage_limit_in_shorten_is_not_swallowed(ctx_job):
+    limit = UsageLimitError(reset_at="2026-12-02T18:00:00+00:00")
+    ctx_job.runner = FakeRunner({"fill_plan": [{"items": [fill(1, "x" * 30)]}], "fill_shorten": [limit]})
+    reply = await app.dispatch(ctx_job, {"id": 3, "type": "fill_plan", "job_id": ctx_job.job_id,
+                                         "fields": [field(1, maxlength=10)]})
+    assert reply["ok"] is False and reply["code"] == "usage_limit"
+    assert reply["reset_at"] == "2026-12-02T18:00:00+00:00"
 
 
 async def test_counts(ctx_job):

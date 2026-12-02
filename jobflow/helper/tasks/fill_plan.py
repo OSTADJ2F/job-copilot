@@ -1,5 +1,6 @@
 """Fill plan: one Claude call decides, for each form field, fill / ask_user / leave. Code checks then
-enforce the rules Claude must not decide alone: options, consent, files, empty values and maxlength."""
+enforce the rules Claude must not decide alone: options, consent, EEO, files, empty values, maxlength,
+and amber marking for any value that isn't stated outright."""
 import asyncio
 import json
 import logging
@@ -11,100 +12,20 @@ from xml.etree import ElementTree
 from jobflow import db
 from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
-from jobflow.helper.claude import Runner, data_block
+from jobflow.helper.claude import ClaudeTaskError, Runner, data_block
+from jobflow.helper.tasks.fill_prompts import FILL_SCHEMA, INSTRUCTIONS, SHORTEN, SOURCES, shorten_schema
 
 log = logging.getLogger("jobflow.helper")
 
-ACTIONS = ("fill", "ask_user", "leave")
-SOURCES = ("profile", "answers", "resume", "inferred", "drafted")
 STATED = {"profile", "answers", "resume"}
-CHOICE_KINDS = {"select", "radio", "checkbox_group", "combobox"}
+STRICT_KINDS = {"select", "radio", "checkbox_group"}
+CHOICE_KINDS = STRICT_KINDS | {"combobox"}
 # The same pattern as the extension's CONSENT (widgets.ts): consent is the user's alone.
 CONSENT = re.compile(r"agree|consent|terms|privacy|acknowledge|certify", re.IGNORECASE)
+EEO = re.compile(r"\b(?:gender|race|racial|ethnic(?:ity)?|hispanic|latin[oax]|veteran|disabilit(?:y|ies)"
+                 r"|sexual orientation|transgender|pronouns?)\b", re.IGNORECASE)
 CONSENT_REASON = "consent is yours to give"
 FILE_REASON = "résumé/cover handled separately"
-
-_STR = {"type": "string"}
-FILL_SCHEMA = {
-    "type": "object",
-    "properties": {
-        "items": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": _STR,
-                    "action": {"type": "string", "enum": list(ACTIONS)},
-                    "value": {"anyOf": [_STR, {"type": "boolean"}, {"type": "array", "items": _STR}]},
-                    "source": {"type": "string", "enum": list(SOURCES)},
-                    "reason": _STR,
-                    "question": _STR,
-                },
-                "required": ["id", "action"],
-            },
-        },
-    },
-    "required": ["items"],
-}
-
-INSTRUCTIONS = """\
-Plan how to fill the user's job application form. The form's fields are in the data block named \
-"fields". Each field has an id, a kind, a label, and may have a section, help text, whether it is \
-required, its current value (the site's résumé parser may have filled it), a maxlength and options.
-
-The sources, each in its own data block:
-- "profile": the user's profile (YAML). Its eeo and eeo_if_no_decline keys are the user's EEO \
-preferences.
-- "answers": the user's answers bank (YAML). Entries of kind factual are facts about the user. An \
-entry scoped company:<name> or job:<id> applies only to that company or job (see the "job" block). \
-Entries of kind freetext were written for earlier applications: use them as context for similar \
-questions, not word for word. Never use an entry of kind consent.
-- "resume": the user's master résumé. "tailored_resume", when present: the résumé tailored for this \
-job.
-- "cover_letter", when present: the cover letter for this job.
-- "job": this job's id, company, title and location. "posting": the job posting.
-
-Reply with exactly one item per field id, covering every field, each with one action:
-- fill: give the value and its source.
-  - source profile, answers or resume: the value is stated outright in that source.
-  - source inferred: you worked the value out from the sources; give a one-line reason.
-  - source drafted: free text you wrote for this job, such as "Why do you want to work here?". \
-Make it specific to this posting and concise, and state no fact about the user that the sources \
-don't support.
-- ask_user: give a short question for the user. Use it only when nothing in the sources gives a \
-reasonable basis for an answer.
-- leave: give a short reason. Leave consent, terms, privacy, acknowledgement and certification boxes \
-and questions, CAPTCHAs, and file uploads. Leave an optional field blank when the user has no \
-answer for it.
-
-Inference policy (the user's choice): infer everything, and mark it. Answer every question you can \
-reasonably work out, with source inferred and a reason:
-- skill and years-of-experience questions: count the years from the dates of the jobs in the \
-profile and résumé where the skill appears;
-- willingness and preference questions (days on site, background checks, relocation, travel): judge \
-them from the profile's availability and work_auth data and from earlier answers.
-Work authorization and sponsorship: when the profile's work_auth covers the job's country (from the \
-"job" block and the posting), answer from it with source profile. When it doesn't, infer the answer \
-and mark it inferred.
-EEO questions (gender, race or ethnicity, veteran status, disability, sexual orientation): follow \
-the profile's eeo preferences. When the preference is to decline and the field offers no way to \
-decline, use the option texts listed for that topic in eeo_if_no_decline, tried in order.
-
-Values:
-- select, radio, and combobox with options: the exact text of one of the field's options.
-- checkbox_group: a list of the exact texts of the options to tick.
-- checkbox (single): true or false.
-- combobox without options: the text to type.
-- date: YYYY-MM-DD. Other kinds: the text to enter, in the format the label or help asks for.
-- Every value is a string, except a single checkbox (true or false) and a checkbox_group (a list).
-- Never longer than the field's maxlength, in characters.
-- A field whose current value is right: fill it with that value. A field holding a wrong value (for \
-example a résumé parser's mistake): fill it with the right one."""
-
-SHORTEN = """\
-The answer in the data block named "answer" is too long for a form field that allows at most \
-{limit} characters; the field's label is in the block named "label". Rewrite the answer in at most \
-{limit} characters. Keep its meaning and its most important points, and add nothing new."""
 
 
 def _read(path: Path) -> str:
@@ -179,6 +100,31 @@ def _fold(s: str) -> str:
     return " ".join(s.split()).casefold()
 
 
+def _as_list(value: object) -> list:
+    return value if isinstance(value, list) else [value]
+
+
+def _show(value: object) -> str:
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return ", ".join(str(v) for v in value) if isinstance(value, list) else str(value)
+
+
+def _key(value: object) -> list[str]:
+    return sorted(_fold(_show(v)) for v in _as_list(value))
+
+
+def _clip(text: str, n: int) -> str:
+    return text if len(text) <= n else text[:n - 1] + "…"
+
+
+def _number_text(value: object) -> object:
+    """A number becomes the text to enter (5.0 as "5"); anything else is returned unchanged."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(int(value)) if float(value).is_integer() else str(value)
+    return value
+
+
 def _option(options: list, value: object) -> str | None:
     """The option `value` names: an exact match, else the one option equal to it ignoring case and spacing."""
     if not isinstance(value, str):
@@ -189,14 +135,14 @@ def _option(options: list, value: object) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
-def _as_list(value: object) -> list:
-    return value if isinstance(value, list) else [value]
-
-
 def _empty(value: object) -> bool:
     if isinstance(value, list):
         return not any(isinstance(v, str) and v.strip() for v in value)
     return value is None or (isinstance(value, str) and not value.strip())
+
+
+def _text(value: object) -> str:
+    return value.strip() if isinstance(value, str) else ""
 
 
 def _leave(fid: str, reason: str) -> dict:
@@ -204,13 +150,20 @@ def _leave(fid: str, reason: str) -> dict:
 
 
 def _ask(field: dict, question: object = None) -> dict:
-    q = question.strip() if isinstance(question, str) else ""
-    return {"id": field["id"], "action": "ask_user", "question": q or field.get("label") or field["id"]}
+    q = _text(question) or field.get("label") or field["id"]
+    return {"id": field["id"], "action": "ask_user", "question": q}
+
+
+def _fill(fid: str, value: object, source: str, reason: str) -> dict:
+    out = {"id": fid, "action": "fill", "value": value, "source": source}
+    if reason or source == "inferred":
+        out["reason"] = reason or "inferred"
+    return out
 
 
 def _check_fill(field: dict, item: dict) -> dict:
     fid, kind, options = field["id"], field.get("kind"), field.get("options") or []
-    value = item.get("value")
+    value = _number_text(item.get("value"))
     if _empty(value):
         return _leave(fid, "no value")
     if kind == "checkbox_group" or (kind == "select" and isinstance(value, list)):
@@ -218,18 +171,22 @@ def _check_fill(field: dict, item: dict) -> dict:
         if None in members:
             return _ask(field)
         value = list(dict.fromkeys(members))
-    elif kind in ("select", "radio") or (kind == "combobox" and options):
+    elif kind in STRICT_KINDS:
         value = _option(options, value)
         if value is None:
             return _ask(field)
+    elif kind == "combobox":
+        value = _option(options, value) or value   # options may be partial: an unlisted value is typed
     if kind in CHOICE_KINDS and any(CONSENT.search(str(v)) for v in _as_list(value)):
         return _leave(fid, CONSENT_REASON)
     source = item.get("source") if item.get("source") in SOURCES else "inferred"   # never green by default
-    reason = item.get("reason").strip() if isinstance(item.get("reason"), str) else ""
-    out = {"id": fid, "action": "fill", "value": value, "source": source}
-    if reason or source == "inferred":
-        out["reason"] = reason or "inferred"
-    return out
+    if source not in STATED and EEO.search(field.get("label") or ""):
+        return _ask(field)   # EEO answers are never inferred (nor drafted)
+    reason = _text(item.get("reason"))
+    current = field.get("value")   # an unticked box (False) is not a value the site set
+    if source in STATED and current is not False and not _empty(current) and _key(current) != _key(value):
+        source, reason = "inferred", f"replaced the site's value: {_clip(_show(current), 40)}"
+    return _fill(fid, value, source, reason)
 
 
 def _check(field: dict, item: dict | None) -> dict:
@@ -242,17 +199,26 @@ def _check(field: dict, item: dict | None) -> dict:
     if item.get("action") == "fill":
         return _check_fill(field, item)
     if item.get("action") == "leave":
-        reason = item.get("reason")
-        return _leave(field["id"], reason.strip() if isinstance(reason, str) and reason.strip() else "left blank")
+        return _leave(field["id"], _text(item.get("reason")) or "left blank")
     return _ask(field, item.get("question"))
 
 
 def check_items(fields: list[dict], planned: list) -> list[dict]:
     """Exactly one checked item per field, in field order. Claude's first item per id wins; unknown ids drop."""
+    ids = {f["id"] for f in fields}
     by_id: dict[str, dict] = {}
+    duplicate = misnamed = 0
     for item in planned:
-        if isinstance(item, dict) and isinstance(item.get("id"), str):
-            by_id.setdefault(item["id"], item)
+        fid = item.get("id") if isinstance(item, dict) else None
+        if not isinstance(fid, str) or fid not in ids:
+            misnamed += 1
+        elif fid in by_id:
+            duplicate += 1
+        else:
+            by_id[fid] = item
+    if duplicate or misnamed or len(by_id) < len(ids):
+        log.warning("fill_plan: Claude's items omit %d, duplicate %d and misname %d field ids",
+                    len(ids) - len(by_id), duplicate, misnamed)
     return [_check(f, by_id.get(f["id"])) for f in fields]
 
 
@@ -267,24 +233,21 @@ def _truncate(text: str, limit: int) -> str:
 
 
 async def _shorten(runner: Runner, field: dict, item: dict, limit: int) -> dict:
-    value, source = item["value"], item["source"]
+    value = item["value"]
     prompt = "\n\n".join([SHORTEN.format(limit=limit), data_block("label", field.get("label") or ""),
                           data_block("answer", value)])
-    # The limit is stated, not enforced: an over-long reply is cut below instead of failing validation.
-    schema = {"type": "object", "required": ["value"],
-              "properties": {"value": {"type": "string", "description": f"at most {limit} characters"}}}
     try:
-        short = (await runner.run("fill_shorten", prompt, schema)).get("value")
-    except HelperError as e:
+        short = (await runner.run("fill_shorten", prompt, shorten_schema(limit))).get("value")
+    except ClaudeTaskError as e:   # a usage limit is not caught: the panel must show it
         log.warning("fill_shorten for %s failed (%s); truncating", field["id"], e)
         short = None
     if isinstance(short, str) and short.strip():
         value = short.strip()
-        if source in STATED:
-            source = "drafted"   # reworded by Claude, so no longer stated outright
     if len(value) > limit:
         value = _truncate(value, limit)
-    return {**item, "value": value, "source": source}
+    if item["source"] in STATED:   # no longer stated outright
+        return {**item, "value": value, "source": "inferred", "reason": f"shortened to fit {limit} characters"}
+    return {**item, "value": value}
 
 
 async def enforce_maxlength(runner: Runner, fields: list[dict], items: list[dict]) -> list[dict]:
@@ -299,7 +262,12 @@ async def enforce_maxlength(runner: Runner, fields: list[dict], items: list[dict
             return item
         return await _shorten(runner, field, item, limit)
 
-    return list(await asyncio.gather(*(fit(i) for i in items)))
+    # Let every request finish before raising, so no task is left running unobserved.
+    results = await asyncio.gather(*(fit(i) for i in items), return_exceptions=True)
+    for r in results:
+        if isinstance(r, BaseException):
+            raise r
+    return results
 
 
 async def fill_plan(ctx: Ctx, job_id: int, fields: list[dict], has_password: bool = False) -> list[dict]:
