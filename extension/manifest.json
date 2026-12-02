@@ -1,0 +1,47 @@
+{
+  "manifest_version": 3,
+  "name": "Job Copilot",
+  "version": "0.1.0",
+  "description": "Fills job application forms from your profile, with a local helper.",
+  "permissions": [
+    "sidePanel",
+    "nativeMessaging",
+    "storage",
+    "tabs",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "side_panel": {
+    "default_path": "panel.html"
+  },
+  "action": {
+    "default_icon": {
+      "16": "icon-16.png",
+      "48": "icon-48.png",
+      "128": "icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icon-16.png",
+    "48": "icon-48.png",
+    "128": "icon-128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw74bbIL5BGuZ27/WTl2WehvJzzLB6a+EdAtO+bR0t1TglKbk12US4TfYUXnl+ltktv5DRie7k4+nPJ09DOY3NrbpvO5/4qksMtp95MOeOIWvuG9+M5PUQ+EVk+TWABOp3oIY+BPralF3XQS+8qcyM5S2F3gmTD7DhdxcEHVpB/voWqPfDkoDdqwv899VwJpm2GC65AEAXcIazrx2aoQhVvn2AIYO3zXSiligdeEH+9CRhVod3DCh3STMAJQW2mZ5pnpN7KP9sJi3oSQVCDq7U5lXN3EmHlUJKkGDvMTv9SpyOnkFd6jZDTSSdMVrxvpU6awW1U7J2sPZb9Ev/OrDYQIDAQAB"
+}

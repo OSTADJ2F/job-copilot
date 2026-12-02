@@ -39,3 +39,18 @@ def cmd_helper_selftest(a) -> dict:
         raise CommandError(f"{e} (resets {e.reset_at or 'at an unknown time'})")
     except claude.ClaudeTaskError as e:
         raise CommandError(str(e))
+
+
+@command("helper-install", "Register the helper with Chrome (native messaging host, current user)")
+def cmd_helper_install(a) -> dict:
+    import json
+    from pathlib import Path
+
+    import jobflow
+    from .helper import install
+    manifest = Path(jobflow.__file__).resolve().parents[1] / "extension" / "manifest.json"
+    try:
+        key = json.loads(manifest.read_text(encoding="utf-8"))["key"]
+    except (OSError, KeyError, ValueError) as e:
+        raise CommandError(f"cannot read the extension key from {manifest}: {e}")
+    return install.install(config.home(), key)
