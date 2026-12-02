@@ -1,0 +1,171 @@
+import type { AppJob, AppView, AttachReply, CoverView, Field, FormMessage, ItemResult, PlanItem } from "../shared/types";
+import { coverFieldOf } from "./cover-fields";
+import { toTabError, unionFields } from "./session";
+
+export { coverFieldOf, isCoverField } from "./cover-fields";
+
+/*
+ * The cover letter in the background (spec §6.5). Per tab (and job): the letter the helper wrote (`cover_letter`),
+ * and what the tab's cover letter field got. The cover flow owns that field: the fill plan's own item for it is
+ * dropped (session.ts), and
+ * - when a plan is about to be made for a form with a cover letter field that holds nothing, the letter is asked for
+ *   (once per field of a document) in the background, without holding the plan up: a textarea gets it as a plan item
+ *   (`drafted`: it goes through the frame's applyItems, so the user's edits are respected and the field is outlined
+ *   amber), a file field gets the PDF through the résumé's attach path (with `which: "cover"`; a file the user chose
+ *   is kept);
+ * - the panel's Write cover letter does the same on request (and shows the letter even when the form has no such
+ *   field), Regenerate asks for a new one, and Save sends the user's edit, which goes into the field again.
+ * Nothing is ever clicked or submitted, and no file dialog opens. Everything outside comes in through CoverDeps.
+ */
+
+export interface CoverDeps {
+  ask(type: string, payload: object): Promise<unknown>;
+  /** Fills items planned for document `doc` in one frame of the tab (applyItems): its results, or null when the frame is gone. */
+  fill(tabId: number, frameId: number, doc: string, items: PlanItem[]): Promise<ItemResult[] | null>;
+  /** Attaches the job's cover letter PDF to a file field (Resumes.attachCover). */
+  attach(tabId: number, jobId: number, field: Field, doc: string): Promise<AttachReply>;
+  job(tabId: number): AppJob | undefined;
+  frames(tabId: number): Map<number, FormMessage> | undefined;
+  /** Some tab's view changed. */
+  changed(): void;
+}
+
+interface TabPart {
+  job: number;
+  state: CoverView["state"];
+  text?: string;
+  words?: number;
+  error?: string;
+  code?: string;
+  reset_at?: string;
+  delivered?: string;
+  deliverError?: string;
+  /** A request is in flight. */
+  busy?: boolean;
+  /** The job, frame, document and field the plan cycle last asked for. */
+  requested?: string;
+}
+
+/** An error's message without its "code: " prefix (RequestTracker adds it). */
+function message(e: unknown): string {
+  const t = toTabError(e);
+  return t.message.startsWith(`${t.code}: `) ? t.message.slice(t.code.length + 2) : t.message;
+}
+
+const defined = <T extends object>(o: T): T =>
+  Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as T;
+
+export class Covers {
+  private tabs = new Map<number, TabPart>();
+
+  constructor(private readonly deps: CoverDeps) {}
+
+  /** The tab's view with its job's cover letter, whenever the tab is linked to a job. */
+  decorate(tabId: number, view: AppView | null): AppView | null {
+    if (!view?.job) return view;
+    const part = this.tabs.get(tabId);
+    const mine = part?.job === view.job.job_id ? part : undefined;
+    const field = coverFieldOf(unionFields(this.deps.frames(tabId) ?? new Map()));
+    const cover = defined<CoverView>({ state: mine?.state ?? "none", mode: field?.kind === "file" ? "file" : "text",
+      field: !!field, text: mine?.text, words: mine?.words, error: mine?.error, code: mine?.code, reset_at: mine?.reset_at,
+      delivered: mine?.delivered, deliverError: mine?.deliverError });
+    return { ...view, cover };
+  }
+
+  remove(tabId: number): void {
+    this.tabs.delete(tabId);
+  }
+
+  /** Before the tab's plan: a cover letter field holding nothing, not asked for yet in this document, starts the
+   *  letter in the background. Never throws, never waits. */
+  onPlan(tabId: number, job: AppJob, frames: Map<number, FormMessage>): void {
+    try {
+      const field = coverFieldOf(unionFields(frames));
+      const doc = field && frames.get(field.frame)?.doc;
+      if (!field || doc === undefined || field.value) return;   // a field with something in it is the user's
+      const part = this.part(tabId, job.job_id);
+      const key = `${job.job_id}:${field.frame}:${doc}:${field.id}`;
+      if (part.busy || part.requested === key) return;
+      part.requested = key;
+      void this.run(tabId, {});
+    } catch (e) {
+      console.debug("Job Copilot: starting the cover letter failed", e);
+    }
+  }
+
+  /** The panel's Write cover letter: the saved letter, or a new one, into the field (when the form has one). */
+  write(tabId: number): Promise<void> {
+    return this.run(tabId, {});
+  }
+
+  /** The panel's Regenerate: a new letter, into the field again. */
+  regenerate(tabId: number): Promise<void> {
+    return this.run(tabId, { regenerate: true });
+  }
+
+  /** The panel's Save: the user's own text becomes the letter and goes into the field again. */
+  save(tabId: number, text: string): Promise<void> {
+    return this.run(tabId, { text });
+  }
+
+  private part(tabId: number, jobId: number): TabPart {
+    let part = this.tabs.get(tabId);
+    if (!part || part.job !== jobId) this.tabs.set(tabId, (part = { job: jobId, state: "none" }));
+    return part;
+  }
+
+  private async run(tabId: number, o: { regenerate?: boolean; text?: string }): Promise<void> {
+    const jobId = this.deps.job(tabId)?.job_id;
+    if (jobId === undefined) return;
+    const part = this.part(tabId, jobId);
+    if (part.busy) return;
+    const mode = this.modeOf(tabId);
+    Object.assign(part, { busy: true, state: "writing", error: undefined, code: undefined, reset_at: undefined,
+      delivered: undefined, deliverError: undefined });
+    this.deps.changed();
+    try {
+      const r = (await this.deps.ask("cover_letter", { job_id: jobId, mode, ...(o.regenerate ? { regenerate: true } : {}),
+        ...(o.text !== undefined ? { text: o.text } : {}) })) as { text?: string; words?: number };
+      if (typeof r?.text !== "string") throw new Error("internal: the helper sent no letter");
+      Object.assign(part, { state: "ready", text: r.text, words: typeof r.words === "number" ? r.words : undefined });
+      this.deps.changed();
+      await this.deliver(tabId, jobId, part, mode);
+    } catch (e) {
+      const t = toTabError(e);
+      Object.assign(part, { state: "failed", error: message(e), code: t.code, reset_at: t.reset_at });
+    } finally {
+      part.busy = false;
+      this.deps.changed();
+    }
+  }
+
+  /** How the letter is asked for: as a file when the form's cover letter field takes one, else as text. */
+  private modeOf(tabId: number): "text" | "file" {
+    const field = coverFieldOf(unionFields(this.deps.frames(tabId) ?? new Map()));
+    return field?.kind === "file" ? "file" : "text";
+  }
+
+  /** Puts the letter in the form's cover letter field as it is now (the form may have changed since the request;
+   *  a field of the other kind than was asked for is left alone). */
+  private async deliver(tabId: number, jobId: number, part: TabPart, mode: "text" | "file"): Promise<void> {
+    const frames = this.deps.frames(tabId);
+    const field = frames && coverFieldOf(unionFields(frames));
+    const doc = field && frames?.get(field.frame)?.doc;
+    if (!field || doc === undefined || this.deps.job(tabId)?.job_id !== jobId || part.text === undefined) return;
+    if ((field.kind === "file") !== (mode === "file")) {
+      part.deliverError = "The form changed; press Write cover letter again";
+      return;
+    }
+    if (mode === "file") {
+      const r = await this.deps.attach(tabId, jobId, field, doc);
+      if (r.ok) part.delivered = `Attached ${r.name ?? "the cover letter"}`;
+      else part.deliverError = r.removed ? "This site removed the file; attach it yourself" : `Couldn't attach it: ${r.error ?? "it did not stick"}`;
+      return;
+    }
+    const item: PlanItem = { id: field.id, action: "fill", value: part.text, source: "drafted", reason: "cover letter" };
+    const r = (await this.deps.fill(tabId, field.frame, doc, [item]).catch(() => null))?.[0];
+    if (r?.state === "filled" || r?.state === "same") part.delivered = "Filled into the form";
+    else if (r?.state === "user") part.deliverError = "You've already changed that field, so it was left alone";
+    else part.deliverError = `Couldn't fill it${r?.error ? `: ${r.error}` : r ? "" : ": the page changed"}`;
+  }
+}

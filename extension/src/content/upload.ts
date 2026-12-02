@@ -170,31 +170,36 @@ export function attachResumeAndRestore(fieldId: string, name: string, mime: stri
   return attachAndSettle(fieldId, { name, mime, b64 }, opts, true);
 }
 
-/** The background's attach command: refused for another document, a cover letter field, or (unless `force`) a
- *  field holding the user's own file, checked again just before attaching (they may pick one meanwhile); else the
- *  résumé's parts are fetched through `get`, in the format the field accepts, attached, and with `restore` the
- *  parser's overwrites are put back. `frame`: for the snapshot. */
+/** The background's attach command: refused for another document, a cover letter field (the résumé) or any other
+ *  field (`which: "cover"`: the cover letter PDF, outlined amber), or (unless `force`) a field holding the user's
+ *  own file, checked again just before attaching (they may pick one meanwhile); else the file's parts are fetched
+ *  through `get`, in the format the field accepts, attached, and with `restore` the parser's overwrites are put
+ *  back. `frame`: for the snapshot. */
 export async function attachCommand(cmd: AttachCommand, get: (req: FileRequest) => Promise<FileReply | null | undefined>,
   frame: number, opts: AttachOptions = {}): Promise<AttachReply> {
   const no = (error: string): AttachReply => ({ ok: false, error, restored: [] });
   if (cmd.doc !== DOC) return no("the page changed");
   const field = describedField(cmd.id), el = fieldElement(cmd.id);
   if (!field || !el) return no("not found");
-  if (COVER.test(field.label)) return no("a cover letter field");
+  const cover = cmd.which === "cover";
+  if (cover !== COVER.test(field.label)) return no(cover ? "not a cover letter field" : "a cover letter field");
   const theirs = (): boolean => {
     const now = fieldElement(cmd.id);
     return !cmd.force && now instanceof HTMLInputElement && usersOwnFile(now);
   };
   if (theirs()) return no(OWN);
   const format = formatFor(el.getAttribute("accept"));
+  if (cover && format !== "pdf") return no("this field takes Word files only; the cover letter is a PDF");
   let file;
   try {
-    file = await fetchFile((part) => get({ kind: "file", job_id: cmd.job_id, which: "resume", part, format, original: cmd.original }));
+    file = await fetchFile((part) => get({ kind: "file", job_id: cmd.job_id, which: cover ? "cover" : "resume", part, format,
+      original: !cover && cmd.original }));
   } catch (e) {
     return no(e instanceof Error ? e.message : String(e));
   }
   if (theirs()) return no(OWN);   // picked while the file was on its way; nothing awaits from here to the attach
-  const done = await attachAndSettle(cmd.id, file, opts, cmd.restore);
+  const done = await attachAndSettle(cmd.id, file, opts, cmd.restore && !cover);
+  if (cover && done.ok && field) outline(field, "amber");   // a drafted document: the user reads it before submitting
   return (done.ok || done.removed) && cmd.snapshot ? { ...done, fields: await snapshotFields(document, frame) } : done;
 }
 

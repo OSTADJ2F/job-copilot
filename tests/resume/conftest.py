@@ -20,6 +20,7 @@ from jobflow.cli import main
 from jobflow.resume import render
 from jobflow.resume.blocks import extract_blocks, file_sha256, plain_text
 from jobflow.resume.resume_map import save_map
+from jobflow.resume.tailor_state import write_state
 
 # The template's bullet list. Word gives every bullet list in a document the same numId, so both lists
 # here share it too.
@@ -199,3 +200,22 @@ def home_with_resume(tmp_path, monkeypatch, docx, fake_render) -> ResumeHome:
     finally:
         conn.close()
     return ResumeHome(home, job_id)
+
+
+@pytest.fixture
+def home_job(home_with_resume) -> ResumeHome:
+    """home_with_resume, and the job's tailoring is done: a ready tailor.json for the master as it is, with
+    resume.docx (a copy of the master) and a stub resume.pdf in the job folder."""
+    from jobflow.helper import store
+    home, job_id = home_with_resume
+    master = home / "data" / "resumes" / "resume.docx"
+    conn = db.connect(home / "data" / "jobs.db")
+    try:
+        folder = store.job_folder(conn, job_id)
+    finally:
+        conn.close()
+    shutil.copyfile(master, folder / "resume.docx")
+    (folder / "resume.pdf").write_bytes(b"%PDF-1.4\n% tailored stub\n")
+    write_state(folder, {"state": "ready", "started": db.now(), "finished": db.now(), "resume_sha256": file_sha256(master),
+                         "edits": [], "reorders": [], "dropped": [], "pages": 1, "original_pages": 1})
+    return home_with_resume

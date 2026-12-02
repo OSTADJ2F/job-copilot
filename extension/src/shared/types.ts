@@ -62,6 +62,8 @@ export type ContentMessage = PageMessage | FormMessage | { kind: "frame" } | { k
  *  the frame's fields as they are afterwards; `force`: even over a file the user chose (the panel asked). */
 export interface AttachCommand {
   kind: "attach"; doc: string; id: string; job_id: number; original: boolean; restore: boolean; snapshot: boolean; force: boolean;
+  /** "cover": the job's cover letter PDF, into a cover letter field. Absent: the résumé. */
+  which?: "cover";
 }
 /** What attaching did: the file name the field shows, the fields set again after the parser (ok: they show our
  *  value again), and with `snapshot`, the frame's fields. `removed`: the file went in and the site took it out of
@@ -102,6 +104,24 @@ export interface AppView {
   autoFill: boolean;
   /** The job's tailored résumé, once known (background/resume.ts). */
   resume?: ResumeView;
+  /** The job's cover letter (background/cover.ts), whenever the tab is linked to a job. */
+  cover?: CoverView;
+}
+
+/** The cover letter of a tab's job. `mode`: how Write cover letter delivers it ("file" when the form's cover letter
+ *  field takes a file, else "text"); `field`: the form has a cover letter field. `delivered`: what the field got;
+ *  `deliverError`: why it got nothing. */
+export interface CoverView {
+  state: "none" | "writing" | "ready" | "failed";
+  mode: "text" | "file";
+  field: boolean;
+  text?: string;
+  words?: number;
+  error?: string;
+  code?: string;
+  reset_at?: string;
+  delivered?: string;
+  deliverError?: string;
 }
 
 /** One edit of the tailored résumé (tailor.json). */
@@ -136,4 +156,5 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | { kind: "scroll_to"; tabId: number; frame: number; id: string } | { kind: "fill"; tabId: number }
   | ({ kind: "answer"; tabId?: number } & AnswerRequest)
   | { kind: "resume_compare" | "resume_retry" | "resume_original"; tabId: number }
-  | { kind: "resume_revert"; tabId: number; block_id: string };
+  | { kind: "resume_revert"; tabId: number; block_id: string }
+  | { kind: "cover_write" | "cover_regenerate"; tabId: number } | { kind: "cover_save"; tabId: number; text: string };

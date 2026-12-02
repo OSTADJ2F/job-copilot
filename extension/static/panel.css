@@ -31,7 +31,8 @@ section h2 { font-size: 13px; margin: 0 0 4px; }
 section ul { margin: 0; padding-left: 16px; }
 section li { margin-bottom: 4px; }
 .note { color: var(--muted); }
-section.resume { border-color: var(--accent); }
+section.resume, section.cover { border-color: var(--accent); }
+.letter { white-space: pre-wrap; margin-bottom: 6px; }
 .edits .old { text-decoration: line-through; color: var(--muted); }
 li.reverted { opacity: .55; }
 .actions { display: flex; flex-wrap: wrap; gap: 6px; }

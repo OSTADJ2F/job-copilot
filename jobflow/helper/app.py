@@ -13,7 +13,8 @@ if TYPE_CHECKING:   # claude.py imports this module
 
 log = logging.getLogger("jobflow.helper")
 
-CODES = ("bad_request", "usage_limit", "claude_error", "not_application_form", "internal")
+CODES = ("bad_request", "usage_limit", "claude_error", "not_application_form", "cover_unsupported", "render_failed",
+         "internal")
 
 
 @dataclass

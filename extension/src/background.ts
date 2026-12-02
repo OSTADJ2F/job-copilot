@@ -1,3 +1,4 @@
+import { Covers } from "./background/cover";
 import { RequestTracker } from "./background/requests";
 import { Resumes, type ResumeStatus } from "./background/resume";
 import { AppSessions, toTabError } from "./background/session";
@@ -40,7 +41,7 @@ async function pushToPanels(): Promise<void> {
     const [tab] = await chrome.tabs.query({ active: true, windowId });
     const id = tab?.id;
     const msg: PanelPush = id === undefined ? { state: null, connected }
-      : { state: getState(id), connected, tabId: id, app: resumes.decorate(id, apps.view(id)) };
+      : { state: getState(id), connected, tabId: id, app: covers.decorate(id, resumes.decorate(id, apps.view(id))) };
     try { p.postMessage(msg); } catch { /* panel closed */ }
   }
   await updateBadges();
@@ -170,6 +171,14 @@ const resumes = new Resumes({
   changed: () => void pushToPanels(),
 });
 
+const covers = new Covers({
+  ask, fill: fillFrame,
+  attach: (tabId, jobId, field, doc) => resumes.attachCover(tabId, jobId, field, doc),
+  job: (tabId) => apps.job(tabId),
+  frames: (tabId) => apps.frames(tabId),
+  changed: () => void pushToPanels(),
+});
+
 const apps = new AppSessions({
   ask, ownPosting,
   openerPosting: openerPostingOf,   // what the opener showed when this tab opened, never a later posting
@@ -177,7 +186,10 @@ const apps = new AppSessions({
   changed: () => void pushToPanels(),
   autoFill: () => true,   // Task 21: per-site setting
   linked: (tabId, job) => resumes.linked(tabId, job),
-  beforePlan: (tabId, job, frames) => resumes.beforePlan(tabId, job, frames),   // the résumé first, when ready
+  beforePlan: (tabId, job, frames) => {
+    covers.onPlan(tabId, job, frames);   // the cover letter is written meanwhile, never waited for
+    return resumes.beforePlan(tabId, job, frames);   // the résumé first, when ready
+  },
 });
 
 /** An Apply click on a digested posting starts the application (and tailoring) before the form loads. */
@@ -249,6 +261,9 @@ chrome.runtime.onConnect.addListener((p) => {
     else if (c?.kind === "resume_revert") void resumes.revert(c.tabId, c.block_id);
     else if (c?.kind === "resume_retry") void resumes.retry(c.tabId);
     else if (c?.kind === "resume_original") void resumes.useOriginal(c.tabId);
+    else if (c?.kind === "cover_write") void covers.write(c.tabId);
+    else if (c?.kind === "cover_regenerate") void covers.regenerate(c.tabId);
+    else if (c?.kind === "cover_save" && typeof c.text === "string") void covers.save(c.tabId, c.text);
   });
   p.onDisconnect.addListener(() => { panels.delete(p); void pushToPanels(); });
 });
@@ -265,6 +280,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   forgetTab(tabId);
   apps.remove(tabId);
   resumes.remove(tabId);
+  covers.remove(tabId);
   digesting.delete(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, info) => {

@@ -1,3 +1,4 @@
+import { isCoverField } from "./cover-fields";
 import type { HelperError } from "./requests";
 import type {
   AnswerOutcome, AnswerRequest, AppJob, AppView, DigestResult, Field, FixAction, FixRequest, FormMessage, ItemResult, PlanItem, PostingRef, Source, TabError,
@@ -356,7 +357,8 @@ export class AppSessions {
     let items: PlanItem[];
     try {
       const r = (await this.deps.ask("fill_plan", { job_id: job.job_id, fields, has_password: password })) as { items?: PlanItem[] };
-      items = r?.items ?? [];
+      const cover = new Set(fields.filter(isCoverField).map((f) => f.id));   // the cover letter flow owns that field
+      items = (r?.items ?? []).filter((i) => !cover.has(i.id));
       // planned only while every frame still shows the planned document; else the next cycle plans the new one
       if ([...planned].every(([frame, m]) => app.frames.get(frame)?.doc === m.doc)) app.planned = asked;
     } catch (e) {

@@ -55,7 +55,7 @@ interface TabPart {
   attachError?: string;
   removed?: boolean;
 }
-type AttachOptions = Pick<AttachCommand, "original" | "restore" | "snapshot" | "force">;
+type AttachOptions = Pick<AttachCommand, "original" | "restore" | "snapshot" | "force" | "which">;
 
 /** An error's message without its "code: " prefix (RequestTracker adds it). */
 function message(e: unknown): string {
@@ -203,6 +203,13 @@ export class Resumes {
     }
   }
 
+  /** The job's cover letter PDF into the tab's cover letter field `field` (document `doc`): the same attach as the
+   *  résumé's, without a parser to restore after, and without touching the résumé's state in the panel. The frame
+   *  refuses a field holding the user's own file unless `force`. */
+  attachCover(tabId: number, jobId: number, field: Field, doc: string, force = false): Promise<AttachReply> {
+    return this.attach(tabId, jobId, field, doc, { original: false, restore: false, snapshot: false, force, which: "cover" });
+  }
+
   private tab(tabId: number): TabPart {
     let t = this.tabs.get(tabId);
     if (!t) this.tabs.set(tabId, (t = {}));
@@ -271,12 +278,16 @@ export class Resumes {
 
   private async attach(tabId: number, jobId: number, field: Field, doc: string, o: AttachOptions): Promise<AttachReply> {
     const tab = this.tab(tabId);
-    tab.attaching = true;
-    this.deps.changed();
+    const cover = o.which === "cover";
+    if (!cover) {
+      tab.attaching = true;
+      this.deps.changed();
+    }
     const cmd: AttachCommand = { kind: "attach", doc, id: field.id, job_id: jobId, ...o };
     const raw = await this.deps.send(tabId, field.frame, cmd).catch(() => null);
     const reply: AttachReply = raw && typeof raw === "object" && "ok" in raw ? raw as AttachReply
       : { ok: false, error: "the page changed", restored: [] };
+    if (cover) return reply;   // no parser to restore after, and the résumé's state stays as it is
     tab.attaching = false;
     if (reply.ok || reply.removed) {   // a file the site took out again is not attached again by itself either
       tab.attachedIn = { job: jobId, at: `${field.frame}:${doc}` };
