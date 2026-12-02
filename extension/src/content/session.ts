@@ -148,14 +148,29 @@ export class FormSession {
 
 const APPLY = /\bapply\b/i;
 const CLICKABLE = "a, button, [role=button], input[type=submit], input[type=button]";
+/** A toggle (a search filter pill, a tab, a checkbox): it says "Easy Apply" but applies to nothing. */
+const TOGGLE = "[aria-pressed], [aria-checked], [role=switch], [role=checkbox], [role=radio], [role=tab], "
+  + "[role=menuitemcheckbox], [role=menuitemradio], [role=option]";
+/** The site's own chrome: search, toolbars, navigation, and the page's banner (a header outside the content). */
+const CHROME = "[role=search], [role=toolbar], [role=navigation], [role=banner], nav";
+const CONTENT = "main, article, section, aside, [role=main], [role=dialog], [role=article]";
 
-/** On a job posting, reports the user's click on a link or button reading "apply" (capture phase). The click
- *  itself goes on untouched: nothing is prevented or changed. Returns stop. */
+function inChrome(el: Element): boolean {
+  if (el.closest(CHROME)) return true;
+  for (let h = el.closest("header"); h; h = h.parentElement?.closest("header") ?? null) {
+    if (!h.parentElement?.closest(CONTENT)) return true;   // the page's banner, not a posting's own header
+  }
+  return false;
+}
+
+/** On a job posting, reports the user's click on a link or button reading "apply" (capture phase), never a toggle
+ *  or a control in the site's search, toolbars, navigation or banner. The click itself goes on untouched: nothing is
+ *  prevented or changed. Returns stop. */
 export function watchApplyClicks(doc: Document, report: () => void): () => void {
   const onClick = (e: Event): void => {
     if (!e.isTrusted || !(e.target instanceof Element)) return;
     const hit = e.target.closest<HTMLElement>(CLICKABLE);
-    if (!hit) return;
+    if (!hit || hit.closest(TOGGLE) || inChrome(hit)) return;
     const words = norm(hit.innerText || (hit as HTMLInputElement).value || hit.getAttribute("aria-label"));
     if (words.length <= 60 && APPLY.test(words) && isPosting(doc, doc.location.href)) report();
   };

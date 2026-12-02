@@ -265,6 +265,27 @@ def test_settle_waits_for_quiet_ignores_attributes_and_busy_and_is_capped(page_f
     assert r == [0, 0, 1, True]
 
 
+def test_apply_click_ignores_filter_toggles_and_search_or_navigation_chrome(page_for):
+    # LinkedIn's "Easy Apply" search filter pill on /jobs/search?currentJobId=...: a toggle, not an Apply
+    p = page_for("posting_jsonld.html")
+    p.evaluate("""() => { window.__n = 0;
+      document.body.insertAdjacentHTML('afterbegin', '<header id=site><a id=hdr href="#h">Apply</a></header>'
+        + '<nav><a id=nav href="#n">Easy Apply jobs</a></nav>'
+        + '<div role=search><button type=button id=insearch>Easy Apply</button></div>'
+        + '<div role=toolbar><button type=button id=intool>Easy Apply</button></div>');
+      document.querySelector('main').insertAdjacentHTML('beforeend',
+        '<button type=button id=pill aria-pressed=false>Easy Apply</button>'
+        + '<button type=button id=chk role=checkbox aria-checked=false>Easy Apply</button>'
+        + '<div role=tablist><button type=button id=tab role=tab aria-selected=false>Apply</button></div>'
+        + '<article><header><h1>Backend Developer</h1><button type=button id=real>Apply for this job</button></header></article>');
+      __jc.session.watchApplyClicks(document, () => window.__n++); }""")
+    for sel in ("#hdr", "#nav", "#insearch", "#intool", "#pill", "#chk", "#tab"):
+        p.click(sel)
+    assert p.evaluate("window.__n") == 0
+    p.click("#real")                                                       # the posting's own header: an Apply
+    assert p.evaluate("window.__n") == 1
+
+
 def test_apply_click_reported_and_not_blocked(page_for):
     p = page_for("posting_jsonld.html")
     p.context.route("https://site.test/apply/1", lambda r: r.fulfill(status=200, content_type="text/html", body="<p>Form</p>"))
