@@ -1,4 +1,4 @@
-"""Phase 4: feedback, calibration, dashboard, résumé variants, open applications."""
+"""Phase 4: dashboard, open applications."""
 import json
 
 import pytest
@@ -34,33 +34,6 @@ def run(capsys, *args):
     capsys.readouterr()
     code = main([*args, "--json"])
     return code, json.loads(capsys.readouterr().out.strip().splitlines()[-1])
-
-
-# ---- Task 17: feedback and calibration ----------------------------------------------------------
-
-def test_stats_approval_rate_by_verdict(conn, capsys):
-    a1, a2, a3 = (job(conn, i, "apply", 80) for i in (1, 2, 3))
-    m1 = job(conn, 4, "maybe", 60)
-    job(conn, 5, "skip", 20)                      # never decided
-    db.set_status(conn, a1, "approved")
-    db.set_status(conn, a2, "applied")            # applied straight from the shortlist counts as approved
-    db.set_status(conn, a2, "interview")
-    db.set_status(conn, a3, "skipped", reason="on-site")
-    db.set_status(conn, m1, "skipped", reason="On-site")
-    _, out = run(capsys, "stats")
-    v = out["by_verdict"]
-    assert v["apply"] == {"decided": 3, "approved": 2, "skipped": 1, "approval_rate": 0.67,
-                          "applied": 1, "interviews": 1}
-    assert v["maybe"]["approval_rate"] == 0.0
-    assert v["skip"] == {"decided": 0, "approved": 0, "skipped": 0, "approval_rate": None,
-                         "applied": 0, "interviews": 0}
-
-
-def test_stats_top_skip_reasons(conn, capsys):
-    for i, r in enumerate(["On-site", "on-site ", "too junior", "on-site", "Too junior", "pay"], 1):
-        db.set_status(conn, job(conn, i, "apply", 75), "skipped", reason=r)
-    _, out = run(capsys, "stats")
-    assert out["skip_reasons"][:2] == [{"reason": "on-site", "count": 3}, {"reason": "too junior", "count": 2}]
 
 
 # ---- Task 18: dashboard -------------------------------------------------------------------------
@@ -158,14 +131,6 @@ def test_prepared_job_is_not_counted_as_applied(home, conn, capsys):
 
 
 # ---- Phase 4 review fixes -----------------------------------------------------------------------
-
-def test_interview_later_rejected_still_counts(conn, capsys):
-    a = job(conn, 1, "apply", 85)
-    for s in ("applied", "interview", "rejected"):
-        db.set_status(conn, a, s)
-    _, out = run(capsys, "stats")
-    assert out["by_verdict"]["apply"]["interviews"] == 1
-
 
 def test_dashboard_error_does_not_fail_a_committed_change(home, conn, capsys, monkeypatch):
     import sqlite3

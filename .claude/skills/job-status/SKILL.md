@@ -32,13 +32,6 @@ rejected me", "second interview at Beta on Tuesday"):
    - one line: `<total> tracked · <applied> applied · response rate <rate or n/a>`, then the
      `by_status` counts in one line
    - if anything is due, a table `id | company | title | applied | follow up since`
-   - if `by_verdict` has 5 or more `decided` in total, one line:
-     `Scorer: you approved <apply.approval_rate> of "apply" picks, <maybe.approval_rate> of "maybe"`
-     (as percentages; `n/a` for null), then `· top skip reasons: <reason (count)>, …` from `skip_reasons`
-   - if `apply.decided` is 10 or more and `apply.approval_rate` is below 0.5, or a skip reason has a
-     count of 3 or more: offer in one line to add the top reasons to `dealbreakers` or
-     `titles_exclude` in `data/preferences.yaml`, so the filter and scorer stop showing such jobs.
-     Edit it only after they agree.
    - one line: `Dashboard: <path from jf dashboard --json>` (a local page; open it in a browser)
 3. If follow-ups are due, offer in one line to draft short follow-up emails. Draft only; never
    send anything.

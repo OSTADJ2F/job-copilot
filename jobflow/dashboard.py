@@ -74,7 +74,6 @@ def table(cols: list[str], rows: list[list[str]], empty: str, num: set[int] = fr
 
 
 def render(conn: sqlite3.Connection, today: str) -> str:
-    from .commands import calibration, skip_reasons      # avoid import cycle
     by = {r[0]: r[1] for r in conn.execute("SELECT status, count(*) FROM jobs GROUP BY status")}
     total = sum(by.values())
     applied = conn.execute("SELECT count(*) FROM applications WHERE applied_at IS NOT NULL").fetchone()[0]
@@ -92,7 +91,6 @@ def render(conn: sqlite3.Connection, today: str) -> str:
     recent = conn.execute(
         "SELECT j.id, j.company, j.title, j.url, a.applied_at, a.outcome FROM applications a "
         "JOIN jobs j ON j.id = a.job_id WHERE a.applied_at IS NOT NULL ORDER BY a.applied_at DESC LIMIT 25").fetchall()
-    cal, reasons = calibration(conn), skip_reasons(conn)
 
     tiles = "".join(f'<div class="tile"><div class="v">{esc(v)}</div><div class="k">{esc(k)}</div></div>' for k, v in [
         ("jobs tracked", total), ("applied", applied),
@@ -111,15 +109,10 @@ def render(conn: sqlite3.Connection, today: str) -> str:
     open_t = table(["#", "status", "company", "title", "location", "score", "why"],
                    [[esc(r["id"]), esc(r["status"]), esc(r["company"]), link(r["url"], r["title"]),
                      esc(r["location"]), esc(r["score"]), esc(r["why"])] for r in open_rows],
-                   "Nothing in progress. Run /job-search.", {0, 5})
+                   "Nothing in progress. Open a job posting in Chrome and use the side panel.", {0, 5})
     recent_t = table(["applied", "company", "title", "outcome"],
                      [[esc((r["applied_at"] or "")[:10]), esc(r["company"]), link(r["url"], r["title"]),
                        esc(r["outcome"] or "waiting")] for r in recent], "No applications yet.")
-    cal_t = table(["scorer said", "you decided", "approved", "applied", "interviews"],
-                  [[v, esc(c["decided"]), pct(c["approval_rate"]), esc(c["applied"]), esc(c["interviews"])]
-                   for v, c in cal.items()], "", {1, 2, 3, 4})
-    reasons_t = table(["skip reason", "times"], [[esc(r["reason"]), esc(r["count"])] for r in reasons],
-                      "No skips yet.", {1})
 
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -135,7 +128,6 @@ def render(conn: sqlite3.Connection, today: str) -> str:
 <section id="open"><h2>In progress</h2>{open_t}</section>
 <div class="cols">
 <section id="recent"><h2>Recent applications</h2>{recent_t}</section>
-<section id="calibration"><h2>Scorer vs. your decisions</h2>{cal_t}<br>{reasons_t}</section>
 </div>
 </main></body></html>
 """

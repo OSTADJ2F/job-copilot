@@ -70,7 +70,7 @@ def test_empty_answers_file_is_empty_list(tmp_path):
 def test_init_creates_data_files(tmp_path, monkeypatch):
     monkeypatch.setenv("JOBFLOW_HOME", str(tmp_path))
     assert main(["init", "--json"]) == 0
-    for name in ("profile.yaml", "preferences.yaml", "answers.yaml", "companies.yaml"):
+    for name in ("profile.yaml", "preferences.yaml", "answers.yaml"):
         assert (tmp_path / "data" / name).exists()
 
 

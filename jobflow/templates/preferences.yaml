@@ -6,7 +6,7 @@ remote: true              # true | false | hybrid
 min_salary: null
 max_age_days: 14
 keywords: []              # single words/short terms looked for in the posting, e.g. [python, postgres, aws]
-must_have: []             # plain-language rubric items for the scorer
+must_have: []             # no longer used (kept so older files still load)
 nice_to_have: []
 dealbreakers: []
 company_blocklist: []

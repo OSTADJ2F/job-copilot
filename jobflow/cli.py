@@ -10,7 +10,7 @@ from pathlib import Path
 from . import config
 
 TEMPLATES = Path(__file__).parent / "templates"
-DATA_FILES = ("profile.yaml", "preferences.yaml", "answers.yaml", "companies.yaml")
+DATA_FILES = ("profile.yaml", "preferences.yaml", "answers.yaml")
 
 
 class CommandError(Exception):
