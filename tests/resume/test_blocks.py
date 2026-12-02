@@ -5,11 +5,47 @@ from pathlib import Path
 
 import pytest
 from docx import Document
+from docx.enum.style import WD_STYLE_TYPE
+from docx.oxml import OxmlElement, parse_xml
 from docx.oxml.ns import qn
 from docx.shared import RGBColor
 
-from jobflow.resume.blocks import apply_edits, extract_blocks, file_sha256, plain_text
+from jobflow.resume.blocks import apply_edits, extract_blocks, file_sha256, is_bold, plain_text
 from tests.resume.conftest import add_hyperlink, bulletize
+
+NS = ('xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+      'xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
+      'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape" '
+      'xmlns:v="urn:schemas-microsoft-com:vml"')
+
+
+def t(text: str) -> str:
+    return f'<w:t xml:space="preserve">{text}</w:t>'
+
+
+def r(content: str, rpr: str = "") -> str:
+    return f"<w:r>{f'<w:rPr>{rpr}</w:rPr>' if rpr else ''}{content}</w:r>"
+
+
+def para(*runs: str, ppr: str = "") -> str:
+    return f"<w:p {NS}>{ppr}{''.join(runs)}</w:p>"
+
+
+def fld(kind: str) -> str:
+    return r(f'<w:fldChar w:fldCharType="{kind}"/>')
+
+
+def instr(code: str) -> str:
+    return r(f'<w:instrText xml:space="preserve"> {code} </w:instrText>')
+
+
+def xml_docx(path: Path, *body: str) -> Path:
+    """A document whose body holds the given block-level XML (each declaring NS), in order."""
+    doc = Document()
+    for xml in body:
+        doc.element.body.sectPr.addprevious(parse_xml(xml))
+    doc.save(path)
+    return path
 
 
 def blocks_of(path: Path, para: int) -> list[tuple[str, str]]:
@@ -204,13 +240,13 @@ def test_tabs_and_breaks_inside_an_edited_block_stay_in_place(layout, tmp_path):
     assert [r.text for r in p[3].runs] == ["First", "\n", "Second"]
     assert [r.text for r in p[4].runs] == ["Rust", "", ""]
     assert p[6].runs[0].text == "Note:\tMoved"
-    # No tabs or breaks in the new text: it all goes in the first w:t and the tab element stays after it.
-    out = tmp_path / "none.docx"
-    apply_edits(layout, out, {"p1.r0-0": "Lead Engineer"}, [])
-    assert Document(str(out)).paragraphs[1].runs[0].text == "Lead Engineer\t"
-    # Different ones: refused, since the block's tab/break elements are layout.
-    with pytest.raises(ValueError, match="tabs and line breaks"):
-        apply_edits(layout, tmp_path / "other.docx", {"p1.r0-0": "Lead\nEngineer"}, [])
+    # Any other tabs or breaks, none included, are refused: the block's tab/break elements are layout.
+    for text in ("Lead Engineer", "Lead\nEngineer", "Lead\tEngineer\tToronto"):
+        with pytest.raises(ValueError, match="separators differ"):
+            apply_edits(layout, tmp_path / "other.docx", {"p1.r0-0": text}, [])
+    with pytest.raises(ValueError, match="separators differ"):
+        apply_edits(layout, tmp_path / "other.docx", {"p3.r0-2": "One line"}, [])
+    assert not (tmp_path / "other.docx").exists()
 
 
 def test_reorder_bullets_within_list(docx, tmp_path):
@@ -230,10 +266,10 @@ def test_reorder_bullets_within_list(docx, tmp_path):
 
 def test_reorder_across_lists_raises(docx, tmp_path):
     out = tmp_path / "out.docx"
-    for reorder in (["p5.r0-0", "p9.r0-0"],     # two lists, though both use numId 1
-                    ["p2.r0-0", "p5.r0-0"],     # the summary is not a bullet
-                    ["p5.r0-0", "p5.r0-0"]):    # one paragraph twice
-        with pytest.raises(ValueError):
+    for reorder, why in ((["p5.r0-0", "p9.r0-0"], "one list"),     # two lists, though both use numId 1
+                         (["p2.r0-0", "p5.r0-0"], "one list"),     # the summary is not a bullet
+                         (["p5.r0-0", "p5.r0-0"], "twice")):       # one paragraph twice
+        with pytest.raises(ValueError, match=why):
             apply_edits(docx, out, {}, [reorder])
     assert not out.exists()
 
@@ -245,3 +281,144 @@ def test_unknown_block_id_raises(docx, tmp_path):
     with pytest.raises(ValueError, match="p5.r0-1"):
         apply_edits(docx, out, {}, [["p5.r0-1", "p6.r0-0"]])
     assert not out.exists()
+
+
+def test_fmt_records_each_visible_property(tmp_path):
+    props = {
+        "italic": "<w:i/>", "underline=single": "<w:u/>", "underline=double": '<w:u w:val="double"/>',
+        "font=Arial": '<w:rFonts w:ascii="Arial"/>', "sz=22": '<w:sz w:val="22"/>',
+        "color=FF0000": '<w:color w:val="FF0000"/>', "rStyle=Strong": '<w:rStyle w:val="Strong"/>',
+        "strike": "<w:strike/>", "caps": "<w:caps/>", "smallCaps": "<w:smallCaps/>",
+        "vertAlign=superscript": '<w:vertAlign w:val="superscript"/>', "highlight=yellow": '<w:highlight w:val="yellow"/>',
+        "bold;italic;sz=24": '<w:b/><w:i/><w:sz w:val="24"/>',
+        # Off is the same as absent.
+        "": '<w:b w:val="0"/><w:i w:val="false"/><w:u w:val="none"/><w:vertAlign w:val="baseline"/>'
+            '<w:highlight w:val="none"/>',
+    }
+    path = xml_docx(tmp_path / "fmt.docx", *(para(r(t("x"), rpr)) for rpr in props.values()))
+    assert [b.fmt for b in extract_blocks(path)] == list(props)
+    path = xml_docx(tmp_path / "off.docx", para(r(t("off "), '<w:b w:val="0"/>'), r(t("absent ")),
+                                                r(t("false "), '<w:b w:val="false"/>'), r(t("on"), "<w:b/>")))
+    assert blocks_of(path, 0) == [("p0.r0-2", "off absent false "), ("p0.r3-3", "on")]
+
+
+def test_character_style_label_is_its_own_block_and_bold(tmp_path):
+    doc = Document()
+    label = doc.styles.add_style("Label", WD_STYLE_TYPE.CHARACTER)
+    label.base_style = doc.styles["Strong"]             # bold only through basedOn
+    quiet = doc.styles.add_style("Quiet", WD_STYLE_TYPE.CHARACTER)
+    quiet.base_style, quiet.font.bold = doc.styles["Strong"], False
+    for style, name in (("Strong", "Languages: "), ("Label", "Tools: "), ("Quiet", "Note: "), (None, "Plain: ")):
+        p = doc.add_paragraph()
+        p.add_run(name, style=style)
+        p.add_run("Python, SQL")
+    doc.add_paragraph().add_run("Direct").bold = True
+    doc.save(path := tmp_path / "styles.docx")
+    blocks = extract_blocks(path)
+    assert [(b.id, b.text, b.fmt) for b in blocks if b.para == 0] == [
+        ("p0.r0-0", "Languages: ", "rStyle=Strong"), ("p0.r1-1", "Python, SQL", "")]
+    loaded = Document(str(path))
+    assert [(b.text, is_bold(b, loaded)) for b in blocks if b.runs[0] == 0] == [
+        ("Languages: ", True), ("Tools: ", True), ("Note: ", False), ("Plain: Python, SQL", False), ("Direct", True)]
+    out = tmp_path / "out.docx"
+    apply_edits(path, out, {"p0.r1-1": "Python, Go"}, [])
+    runs = Document(str(out)).paragraphs[0].runs
+    assert [(r.style.name, r.text) for r in runs] == [("Strong", "Languages: "), ("Default Paragraph Font", "Python, Go")]
+
+
+HYPERLINK_FIELD = (fld("begin") + instr('HYPERLINK "https://example.test"') + fld("separate")
+                   + r(t("example.test"), '<w:rStyle w:val="Hyperlink"/>') + fld("end"))
+
+
+def test_complex_fields_are_kept_whole_and_never_blocks(tmp_path):
+    path = xml_docx(
+        tmp_path / "fields.docx",
+        para(r(t("Code at ")), HYPERLINK_FIELD, r(t(" and more"))),
+        # A field inside another: only the outer end closes it.
+        para(r(t("A")), fld("begin"), instr("IF 1 = 1"), fld("begin"), instr("PAGE"), fld("separate"), r(t("1")),
+             fld("end"), fld("separate"), r(t("outer")), fld("end"), r(t("B"))),
+        # A field may span paragraphs.
+        para(r(t("Before ")), fld("begin"), instr("TOC"), fld("separate"), r(t("Entry one"))),
+        para(r(t("Entry two")), fld("end"), r(t(" after"))))
+    assert [blocks_of(path, i) for i in range(4)] == [
+        [("p0.r0-0", "Code at "), ("p0.r6-6", " and more")], [("p1.r0-0", "A"), ("p1.r11-11", "B")],
+        [("p2.r0-0", "Before ")], [("p3.r2-2", " after")]]
+    assert plain_text(path).split("\n") == [
+        "Code at example.test and more", "A1outerB", "Before Entry one", "Entry two after"]
+    out = tmp_path / "out.docx"
+    apply_edits(path, out, {"p0.r0-0": "Source at ", "p0.r6-6": " and docs"}, [])
+    p = Document(str(out)).paragraphs[0]._p
+    assert plain_text(out).split("\n")[0] == "Source at example.test and docs"
+    assert [f.get(qn("w:fldCharType")) for f in p.iter(qn("w:fldChar"))] == ["begin", "separate", "end"]
+    assert "HYPERLINK" in p.find(f"{qn('w:r')}/{qn('w:instrText')}").text
+
+
+def test_hyphens_symbols_and_positional_tabs(tmp_path):
+    path = xml_docx(
+        tmp_path / "chars.docx",
+        para(r(t("e") + "<w:noBreakHyphen/>" + t("mail"))),
+        para(r(t("data") + "<w:softHyphen/>" + t("base"))),
+        para(r(t("2019 ") + '<w:sym w:font="Calibri" w:char="2013"/>' + t(" 2024"))),
+        para(r(t("Phone")), r('<w:sym w:font="Wingdings" w:char="F0B7"/>'), r(t("Email"))),   # a font symbol
+        para(r(t("Left") + '<w:ptab w:relativeTo="margin" w:alignment="right" w:leader="none"/>' + t("Right"))))
+    assert [blocks_of(path, i) for i in range(5)] == [
+        [("p0.r0-0", "e‑mail")], [("p1.r0-0", "data­base")], [("p2.r0-0", "2019 – 2024")],
+        [("p3.r0-0", "Phone"), ("p3.r2-2", "Email")], [("p4.r0-0", "Left\tRight")]]
+    out = tmp_path / "out.docx"
+    apply_edits(path, out, {"p0.r0-0": "e‑mail address", "p2.r0-0": "2019–2025",
+                            "p3.r2-2": "Mail", "p4.r0-0": "Up\tDown"}, [])
+    runs = [p._p.findall(qn("w:r")) for p in Document(str(out)).paragraphs]
+    tags = [[child.tag.split("}")[1] for child in run] for run in (runs[0][0], runs[2][0], runs[3][1], runs[4][0])]
+    assert tags == [["t", "t"], ["t", "t"], ["sym"], ["t", "ptab", "t"]]   # hyphen and symbol now text
+    assert [blocks_of(out, i) for i in (0, 2, 3, 4)] == [
+        [("p0.r0-0", "e‑mail address")], [("p2.r0-0", "2019–2025")],
+        [("p3.r0-0", "Phone"), ("p3.r2-2", "Mail")], [("p4.r0-0", "Up\tDown")]]
+
+
+def test_section_break_paragraph_is_never_reordered(tmp_path):
+    doc = Document()
+    for text in ("one", "two", "three", "four"):
+        bulletize(doc.add_paragraph(text))
+    doc.paragraphs[1]._p.get_or_add_pPr().append(OxmlElement("w:sectPr"))   # "two" ends a section
+    doc.save(path := tmp_path / "sections.docx")
+    assert [b.list_id for b in extract_blocks(path)] == ["1@p0", None, "1@p2", "1@p2"]
+    for reorder in (["p1.r0-0", "p0.r0-0"], ["p2.r0-0", "p0.r0-0"]):
+        with pytest.raises(ValueError, match="one list"):
+            apply_edits(path, tmp_path / "out.docx", {}, [reorder])
+
+
+SDT = f"<w:sdt {NS}><w:sdtPr/><w:sdtContent>{para(r(t('In a control')))}</w:sdtContent></w:sdt>"
+CUSTOM_XML = f'<w:customXml {NS} w:element="contact">{para(r(t("Custom")))}</w:customXml>'
+BOXED = '<w:txbxContent><w:p><w:r><w:t>Boxed</w:t></w:r></w:p></w:txbxContent>'
+TEXT_BOX = r('<mc:AlternateContent><mc:Choice Requires="wps"><w:drawing><wps:txbx>' + BOXED
+             + '</wps:txbx></w:drawing></mc:Choice><mc:Fallback><w:pict><v:textbox>' + BOXED
+             + '</v:textbox></w:pict></mc:Fallback></mc:AlternateContent>')
+ALTERNATE_RUNS = ('<mc:AlternateContent><mc:Choice Requires="wps">' + r(t("Once")) + '</mc:Choice>'
+                  '<mc:Fallback>' + r(t("Once")) + '</mc:Fallback></mc:AlternateContent>')
+
+
+def test_controls_custom_xml_text_boxes_and_alternate_content(tmp_path):
+    path = xml_docx(tmp_path / "wrapped.docx", para(r(t("Anchor ")), TEXT_BOX), SDT, CUSTOM_XML,
+                    para(ALTERNATE_RUNS))
+    # Text boxes and alternate content are not blocks; their text is in plain_text once.
+    assert [(b.id, b.text) for b in extract_blocks(path)] == [
+        ("p0.r0-0", "Anchor "), ("p1.r0-0", "In a control"), ("p2.r0-0", "Custom")]
+    assert plain_text(path).split("\n") == ["Anchor ", "Boxed", "In a control", "Custom", "Once"]
+
+
+def test_a_failed_write_leaves_no_file(docx, tmp_path, monkeypatch):
+    folder = tmp_path / "job"
+    folder.mkdir()
+    dst = folder / "resume.docx"
+
+    def disk_full(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(zipfile.ZipFile, "writestr", disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        apply_edits(docx, dst, {}, [])
+    assert list(folder.iterdir()) == []
+    dst.write_bytes(b"the previous tailored copy")
+    with pytest.raises(OSError, match="disk full"):
+        apply_edits(docx, dst, {}, [])
+    assert list(folder.iterdir()) == [dst] and dst.read_bytes() == b"the previous tailored copy"
