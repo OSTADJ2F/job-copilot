@@ -1,3 +1,4 @@
+import { APPLIED_STATUSES } from "../shared/status";
 import { isCoverField } from "./cover-fields";
 import type { HelperError } from "./requests";
 import { siteOf } from "./site-identity";
@@ -401,6 +402,11 @@ export class AppSessions {
     if (app.job === undefined && await this.linkTab(tabId, app) !== "linked") return;
     const job = app.job;
     if (!job) return;
+    if (APPLIED_STATUSES.includes(job.status ?? "")) {   // nothing left to fill (Workday's Candidate Home after a submit)
+      app.view = blank(app.view.autoFill, job);
+      this.deps.changed(tabId);
+      return;
+    }
     const force = app.force;
     app.force = false;
     if (!force && !this.deps.autoFill(tabId)) {
@@ -425,14 +431,19 @@ export class AppSessions {
       this.set(tabId, app, { status: "idle" });
       return;
     }
+    // a Change or a relink while Claude planned: the plan is for a job the tab no longer applies for (the pump goes on
+    // with the tab's job now); the tab closed: nothing to show
+    const stale = (): boolean => app.job !== job || this.apps.get(tabId) !== app;
     let items: PlanItem[];
     try {
       const r = (await this.deps.ask("fill_plan", { job_id: job.job_id, fields, has_password: password })) as { items?: PlanItem[] };
+      if (stale()) return;
       const cover = new Set(fields.filter(isCoverField).map((f) => f.id));   // the cover letter flow owns that field
       items = (r?.items ?? []).filter((i) => !cover.has(i.id));
       // planned only while every frame still shows the planned document; else the next cycle plans the new one
       if ([...planned].every(([frame, m]) => app.frames.get(frame)?.doc === m.doc)) app.planned = asked;
     } catch (e) {
+      if (stale()) return;
       const err = toTabError(e);
       if (err.code === "not_application_form") {
         app.stopped = true;
@@ -443,17 +454,23 @@ export class AppSessions {
       }
       return;
     }
+    // only the frames still showing the documents planned (their IDs mean other fields in another one); none: the top
+    // frame navigated, and the pump plans what the tab shows now
+    const shown = new Map([...planned].filter(([frame, m]) => app.frames.get(frame)?.doc === m.doc));
+    if (!shown.size) return;
+    const now = unionFields(shown), ids = new Set(now.map((f) => f.id));
+    items = items.filter((i) => ids.has(i.id));
     const results = new Map<string, ItemResult>();
     const total = items.filter((i) => i.action === "fill").length;
-    this.set(tabId, app, { status: "filling", total, ...summarize(items, fields, results) });
-    await Promise.all([...route(items, planned)].map(async ([frame, mine]) => {
-      const doc = planned.get(frame)!.doc;
-      if (app.frames.get(frame)?.doc !== doc) return;   // the frame shows another document now: its IDs mean other fields
+    this.set(tabId, app, { status: "filling", total, ...summarize(items, now, results) });
+    await Promise.all([...route(items, shown)].map(async ([frame, mine]) => {
+      const doc = shown.get(frame)!.doc;
+      if (app.frames.get(frame)?.doc !== doc || stale()) return;   // another document now, or another job
       const done = await this.deps.fill(tabId, frame, doc, mine).catch(() => null);
       for (const r of done ?? []) results.set(r.id, r);
-      this.set(tabId, app, summarize(items, fields, results));
+      if (!stale()) this.set(tabId, app, summarize(items, now, results));
     }));
-    this.set(tabId, app, { status: "done" });
+    if (!stale()) this.set(tabId, app, { status: "done" });
   }
 
   /** The posting the user applies to: one this tab digested itself, else what its opener showed when it opened,

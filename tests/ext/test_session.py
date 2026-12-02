@@ -860,6 +860,57 @@ def test_a_plan_in_flight_never_reaches_the_next_document(page_for):
     assert p.evaluate("window.__log.sent") == [{"frame": 3, "doc": "iframe2", "values": ["90000"]}]
 
 
+def test_a_plan_for_the_job_the_tab_had_before_change_is_never_filled(page_for):
+    # the user presses Change while "Reading form…": job A's drafted text must not go into the form
+    other = {"job_id": 77, "title": "Platform Engineer", "company": "Beta", "status": "applying"}
+    p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": [STARTED, other], "fill_plan": [
+        plan(fill_item("0:0", "drafted") | {"value": "A's draft"}), plan(fill_item("0:0") | {"value": "B"})]}})
+    sent = p.evaluate("""async (m) => { let open; window.__cfg.gates = {fill_plan: new Promise((r) => { open = r; })};
+      const done = window.__apps.onForm(7, 0, m);
+      await window.__until(() => window.__log.asks.some(([t]) => t === 'fill_plan'));
+      const changed = window.__apps.change(7, 'url:other');
+      await window.__until(() => window.__log.asks.filter(([t]) => t === 'start_application').length === 2);
+      window.__cfg.gates = {}; open(); await changed; await done;
+      await window.__until(() => window.__apps.view(7).status === 'done');
+      return window.__log.sent; }""", form(0, [fld("0:0")]))
+    assert sent == [{"frame": 0, "doc": "d0", "values": ["B"]}]
+    assert [a[1]["job_id"] for a in asks(p) if a[0] == "fill_plan"] == [42, 77]
+
+
+def test_a_plan_that_comes_back_after_the_top_frame_navigated_sets_nothing(page_for):
+    p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": STARTED, "fill_plan": [
+        plan({"id": "0:0", "action": "ask_user", "question": "Old question?"}), plan()]}})
+    r = p.evaluate("""async ([a, b]) => { let open1, open2;
+      window.__cfg.gates = {fill_plan: new Promise((r) => { open1 = r; })};
+      const done = window.__apps.onForm(7, 0, a);
+      await window.__until(() => window.__log.asks.some(([t]) => t === 'fill_plan'));
+      window.__apps.dropFrames(7, 0);                         // the top frame navigated ...
+      window.__apps.onForm(7, 0, b);                          // ... to the next page's form
+      window.__cfg.gates = {fill_plan: new Promise((r) => { open2 = r; })};
+      open1();
+      await window.__until(() => window.__log.asks.filter(([t]) => t === 'fill_plan').length === 2);
+      const during = window.__apps.view(7);                   // the next page's plan is in flight
+      open2(); await done;
+      return {during, fills: window.__log.fills}; }""", [form(0, [fld("0:0", "Old")], doc="p1"), form(0, [fld("0:0", "New")], doc="p2")])
+    assert r["during"]["status"] == "reading" and r["during"]["questions"] == [] and not r["during"].get("counts")
+
+
+def test_a_job_already_applied_is_not_planned(page_for):
+    # Workday's Candidate Home after the submit shows a search box: nothing to plan for an applied job
+    p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": STARTED | {"status": "applied"},
+                                                              "fill_plan": plan(fill_item("0:0"))}})
+    on_form(p, 7, 0, form(0, [fld("0:0", "Search jobs")]))
+    assert [a[0] for a in asks(p)] == ["start_application"]
+    view = p.evaluate("window.__apps.view(7)")
+    assert view["status"] == "idle" and view["job"]["status"] == "applied"
+    # a job that becomes applied while the tab shows it (a confirmation): its next form is not planned either
+    p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": STARTED, "fill_plan": plan(fill_item("0:0"))}})
+    on_form(p, 7, 0, form(0, [fld("0:0", "Name")]))
+    p.evaluate("window.__apps.jobStatus(42, 'applied')")
+    on_form(p, 7, 0, form(0, [fld("0:1", "Search jobs")]))
+    assert [a[0] for a in asks(p)].count("fill_plan") == 1
+
+
 @pytest.mark.parametrize("navigated", [True, False], ids=["with-onCommitted", "doc-only"])
 def test_a_form_reloaded_while_its_plan_is_in_flight_is_still_filled(page_for, navigated):
     # the same questions in a new document (a reload, a full-load Back): its plan is not the old one's

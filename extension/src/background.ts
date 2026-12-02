@@ -285,7 +285,7 @@ const records = new Records({
   cover: (tabId, jobId) => covers.delivery(tabId, jobId),
   pageText: async (tabId, frameId) => { const r = await toFrame(tabId, frameId, { kind: "page_text" }); return typeof r === "string" ? r : null; },
   changed: () => void pushToPanels(),
-  applied: (job) => apps.forgetStart(job.key),
+  applied: (job) => { apps.forgetStart(job.key); apps.jobStatus(job.job_id, "applied"); },   // nothing more is planned for it
 });
 
 /** An Apply click on a digested posting starts the application (and tailoring) before the form loads. */
