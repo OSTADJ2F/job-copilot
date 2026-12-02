@@ -433,6 +433,10 @@ and work mode.
 - **EEO questions** follow the existing `eeo` and `eeo_if_no_decline` preferences in the profile.
 - **Never touched by the extension:** consent boxes, CAPTCHAs, password fields, Submit, Next and
   Continue buttons.
+- **Secrets** (passwords and PINs, government ID numbers such as SIN, SSN, passport or driver's
+  licence number, bank details and card numbers) are always left for the user: never filled, inferred
+  or asked for, never saved to the answers bank, and recorded in `answers-sent.json` as
+  `"[not recorded]"`. A date of birth is a fact, not a secret.
 - **Per-site settings** in the panel: auto-digest on or off, and auto-fill on or off.
 
 ### 6.7 Submit and record
@@ -488,7 +492,8 @@ fails validation is retried once (with the reason it was rejected).
   conversation, so nothing carries over between jobs. A replacement starts warming in the background
   immediately.
 - **Concurrency.** Up to 3 tasks run at once (for example, a digest in one tab while another fills);
-  extra tasks queue.
+  extra tasks queue. Background work (tailoring, its fact-checks and shortening) runs one Claude call
+  at a time before taking a slot, so saving several jobs never leaves a digest or a fill waiting.
 - **Isolation.** Sessions run with no built-in tools (no Bash, no file access, no web), no MCP servers,
   and none of the user's settings, skills, plugins or `CLAUDE.md`. This keeps startup fast and means
   text from a job page can't make Claude act. The builder must confirm which SDK options achieve this
