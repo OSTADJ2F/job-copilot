@@ -500,6 +500,7 @@ HARNESS = """(cfg) => {
     fill: async (tab, frame, doc, items) => {
       log.fills.push([tab, frame, items.map((i) => i.id)]);
       log.sent.push({frame, doc, values: items.map((i) => i.value)});
+      (log.items = log.items || []).push(items);
       const fail = window.__cfg.fail || [];
       return items.map((i) => i.action !== 'fill' ? {id: i.id, state: i.action === 'ask_user' ? 'ask' : 'left'}
         : fail.includes(i.id) ? {id: i.id, state: 'failed', error: 'value did not stick'} : {id: i.id, state: 'filled'});
@@ -678,7 +679,8 @@ def test_view_counts_lists_and_questions(page_for):
     assert view["amber"] == [{"id": "0:1", "frame": 0, "label": "Years of Python", "reason": "from job dates"},
                              {"id": "0:2", "frame": 0, "label": "Why us?", "reason": "drafted for this job"}]
     assert view["red"] == [{"id": "0:4", "frame": 0, "label": "Country", "why": "value did not stick"}]
-    assert view["questions"] == [{"id": "0:3", "frame": 0, "question": "Authorized?", "options": ["Yes", "No"]}]
+    assert view["questions"] == [{"id": "0:3", "frame": 0, "kind": "radio", "question": "Authorized?",
+                                  "options": ["Yes", "No"]}]
 
 
 def test_field_fix_goes_to_the_helper_with_the_sessions_job(page_for):
@@ -820,3 +822,83 @@ def test_helper_error_while_linking_shows_and_retries(page_for):
     assert view["status"] == "error" and view["error"]["code"] == "usage_limit"
     on_form(p, 7, 0, form(0, [fld("0:1")]))
     assert [a[0] for a in asks(p)] == ["start_application", "start_application"]
+
+
+# ---- answering a question
+
+ANSWER = {"field_id": "0:1", "question": "Authorized?", "answer": "Yes", "options": ["Yes", "No"]}
+SAVED_NOT_FILLED = "Saved — the form changed, so it wasn't filled"
+
+
+def answering(page_for, **cfg):
+    replies = {"start_application": STARTED, "answer": {"ok": True},
+               "fill_plan": plan(fill_item("0:0"), {"id": "0:1", "action": "ask_user", "question": "Authorized?"},
+                                 {"id": "3:0", "action": "ask_user", "question": "Notice period?"})}
+    p = bg(page_for, {"own": {"key": "url:own"}, **cfg, "replies": replies | cfg.get("replies", {})})
+    p.evaluate("([a, b]) => Promise.all([window.__apps.onForm(7, 0, a), window.__apps.onForm(7, 3, b)])",
+               [form(0, [fld("0:0", "Name"), fld("0:1", "Authorized?", "radio", ["Yes", "No"])], doc="d0"),
+                form(3, [fld("3:0", "Notice period?")], doc="f3")])
+    return p
+
+
+def answer(p, a=ANSWER):
+    return p.evaluate("(a) => window.__apps.answer(7, a)", a)
+
+
+def test_answer_saves_then_fills_the_field_in_its_frame_with_its_current_doc(page_for):
+    p = answering(page_for)
+    before = p.evaluate("window.__apps.view(7)")
+    assert [q["id"] for q in before["questions"]] == ["0:1", "3:0"] and before["counts"] == {"filled": 1, "amber": 0, "red": 2}
+    sent = len(p.evaluate("window.__log.sent"))
+    assert answer(p) == {"saved": True, "filled": True}
+    assert asks(p)[-1] == ["answer", {"job_id": 42, **ANSWER}]
+    assert p.evaluate("window.__log.sent")[sent:] == [{"frame": 0, "doc": "d0", "values": ["Yes"]}]   # that frame only
+    assert p.evaluate("window.__log.items")[-1] == [{"id": "0:1", "action": "fill", "value": "Yes", "source": "answers"}]
+    view = p.evaluate("window.__apps.view(7)")
+    assert [q["id"] for q in view["questions"]] == ["3:0"]                   # answered: gone from the list
+    assert view["counts"] == {"filled": 2, "amber": 0, "red": 1} and not view.get("notice")
+
+
+def test_answer_for_a_frame_that_changed_is_saved_but_not_filled(page_for):
+    # the user navigated while the answer was being saved: the frame's IDs mean other fields now
+    for change in ["window.__apps.dropFrames(7, 0)",                          # frame gone
+                   "window.__apps.onForm(7, 0, f)"]:                          # same frame, new document
+        p = answering(page_for)
+        sent = len(p.evaluate("window.__log.sent"))
+        got = p.evaluate(f"""async ([a, f]) => {{ let open; window.__cfg.gates = {{answer: new Promise((r) => {{ open = r; }})}};
+          const done = window.__apps.answer(7, a);
+          await window.__until(() => window.__log.asks.some(([t]) => t === 'answer'));
+          {change};
+          window.__cfg.gates = {{}}; open(); return done; }}""",
+                         [ANSWER, form(0, [fld("0:1", "Authorized?", "radio", ["Yes", "No"])], doc="d9")])
+        assert got == {"saved": True, "filled": False}
+        assert [a[0] for a in asks(p)].count("answer") == 1                    # saved all the same
+        # the answer went to no frame (the new document's own plan may fill it, but never with the old IDs' answer)
+        assert not any("Yes" in s["values"] for s in p.evaluate("window.__log.sent")[sent:])
+    assert p.evaluate("window.__apps.view(7).notice") == SAVED_NOT_FILLED
+
+
+def test_answer_for_an_unknown_field_is_saved_but_not_filled(page_for):
+    p = answering(page_for)
+    sent = len(p.evaluate("window.__log.sent"))
+    assert answer(p, ANSWER | {"field_id": "0:9"}) == {"saved": True, "filled": False}
+    assert len(p.evaluate("window.__log.sent")) == sent
+    assert p.evaluate("window.__apps.view(7).notice") == SAVED_NOT_FILLED
+
+
+def test_answer_the_helper_refuses_stays_a_question(page_for):
+    p = answering(page_for, replies={"answer": {"error": "answer is empty", "code": "bad_request"}})
+    sent = len(p.evaluate("window.__log.sent"))
+    assert answer(p) == {"saved": False, "filled": False, "error": "answer is empty"}
+    view = p.evaluate("window.__apps.view(7)")
+    assert [q["id"] for q in view["questions"]] == ["0:1", "3:0"] and view["notice"] == "Couldn't save: answer is empty"
+    assert len(p.evaluate("window.__log.sent")) == sent
+
+
+def test_answer_that_does_not_stick_moves_to_left_for_you(page_for):
+    p = answering(page_for, fail=["0:1"])
+    assert answer(p) == {"saved": True, "filled": False}
+    view = p.evaluate("window.__apps.view(7)")
+    assert [q["id"] for q in view["questions"]] == ["3:0"]
+    assert view["red"] == [{"id": "0:1", "frame": 0, "label": "Authorized?", "why": "value did not stick"}]
+    assert view["counts"] == {"filled": 1, "amber": 0, "red": 2}

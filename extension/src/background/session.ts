@@ -1,6 +1,6 @@
 import type { HelperError } from "./requests";
 import type {
-  AppJob, AppView, DigestResult, Field, FixAction, FixRequest, FormMessage, ItemResult, PlanItem, PostingRef, Source, TabError,
+  AnswerOutcome, AnswerRequest, AppJob, AppView, DigestResult, Field, FixAction, FixRequest, FormMessage, ItemResult, PlanItem, PostingRef, Source, TabError,
 } from "../shared/types";
 
 /*
@@ -101,7 +101,7 @@ export function summarize(items: PlanItem[], fields: Field[], results: Map<strin
     if (!f || r?.state === "user") continue;
     const at = { id: item.id, frame: f.frame, label: f.label || item.id };
     if (item.action === "ask_user") {
-      view.questions.push({ id: item.id, frame: f.frame, question: item.question || at.label,
+      view.questions.push({ id: item.id, frame: f.frame, kind: f.kind, question: item.question || at.label,
         ...(f.options?.length ? { options: f.options } : {}) });
     } else if (item.action === "fill" && (r?.state === "filled" || r?.state === "same")) {
       if (STATED.has(item.source)) filled++;
@@ -211,6 +211,48 @@ export class AppSessions {
     const r = (await this.deps.ask("field_fix", { job_id: job.job_id, field: req.field, html: req.html, target: req.target,
       attempts: req.attempts })) as { actions?: FixAction[] };
     return Array.isArray(r?.actions) ? r.actions : [];
+  }
+
+  /** The user answered one of the tab's questions: saves it to the answers bank, then fills the field in its
+   *  frame at once. The frame is looked up, with its document, before saving; if it shows another document
+   *  afterwards (or no longer exists) the answer is still saved but nothing is filled, since its field IDs
+   *  mean other fields now. */
+  async answer(tabId: number, a: AnswerRequest): Promise<AnswerOutcome> {
+    const app = this.apps.get(tabId);
+    const job = app?.job;
+    if (!app || !job) return { saved: false, filled: false, error: "this tab has no application" };
+    let frame: number | undefined;
+    for (const [n, m] of app.frames) if (m.fields.some((f) => f.id === a.field_id)) frame = n;
+    const doc = frame === undefined ? undefined : app.frames.get(frame)?.doc;
+    try {
+      await this.deps.ask("answer", { job_id: job.job_id, ...a });
+    } catch (e) {
+      const error = toTabError(e).message;
+      this.set(tabId, app, { notice: `Couldn't save: ${error}` });
+      return { saved: false, filled: false, error };
+    }
+    const item: PlanItem = { id: a.field_id, action: "fill", value: a.answer, source: "answers" };
+    const result = frame !== undefined && app.frames.get(frame)?.doc === doc
+      ? ((await this.deps.fill(tabId, frame, doc!, [item]).catch(() => null)) ?? [])[0] : undefined;
+    const q = app.view.questions.find((x) => x.id === a.field_id);
+    const view: AppView = { ...app.view, questions: app.view.questions.filter((x) => x.id !== a.field_id) };
+    const counts = view.counts && { ...view.counts };
+    if (counts && q) counts.red = Math.max(0, counts.red - 1);   // it was one of the questions "for you"
+    if (result?.state === "filled" || result?.state === "same") {
+      if (counts) counts.filled++;
+      delete view.notice;
+    } else if (result) {   // the frame was there but the answer did not go in (or the user already edited the field)
+      delete view.notice;
+      if (result.state === "failed" && q) {
+        view.red = [...view.red, { id: q.id, frame: q.frame, label: q.question, why: result.error || "value did not stick" }];
+        if (counts) counts.red++;
+      }
+    } else {
+      view.notice = "Saved — the form changed, so it wasn't filled";
+    }
+    if (counts) view.counts = counts;
+    this.set(tabId, app, view);
+    return { saved: true, filled: result?.state === "filled" || result?.state === "same" };
   }
 
   /** Links the tab: one link per relink generation, shared by the pump, relink and field fix. "dropped": a

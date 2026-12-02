@@ -51,6 +51,12 @@ export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[] } | { 
 export interface PostingRef { key: string; title?: string; company?: string; }
 /** The job a tab is applying for. */
 export interface AppJob { job_id: number; key: string; title?: string; company?: string; }
+/** A question the plan could not answer: the field's id and kind, and its options when it has them. */
+export interface AppQuestion { id: string; frame: number; kind: FieldKind; question: string; options?: string[]; }
+/** The user's answer to a question: the exact option text, or a list of them for a checkbox group. */
+export interface AnswerRequest { field_id: string; question: string; answer: string | string[]; options: string[]; }
+/** What answering did: saved to the answers bank, and filled into the form right away (or why not). */
+export interface AnswerOutcome { saved: boolean; filled: boolean; error?: string; }
 /** The panel's application view of one tab. idle: linked, nothing running; ready: auto-fill is off. */
 export interface AppView {
   status: "linking" | "reading" | "filling" | "done" | "unlinked" | "ready" | "idle" | "error";
@@ -60,7 +66,9 @@ export interface AppView {
   counts?: { filled: number; amber: number; red: number };
   amber: { id: string; frame: number; label: string; reason: string }[];
   red: { id: string; frame: number; label: string; why: string }[];
-  questions: { id: string; frame: number; question: string; options?: string[] }[];
+  questions: AppQuestion[];
+  /** A line of feedback on the last answer ("Saved — the form changed, so it wasn't filled"). */
+  notice?: string;
   error?: TabError;
   autoFill: boolean;
 }
@@ -69,4 +77,5 @@ export interface AppView {
 export interface PanelPush { state: TabState | null; connected: boolean; tabId?: number; app?: AppView | null; }
 /** Panel to background. */
 export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save"; key: string }
-  | { kind: "scroll_to"; tabId: number; frame: number; id: string } | { kind: "fill"; tabId: number };
+  | { kind: "scroll_to"; tabId: number; frame: number; id: string } | { kind: "fill"; tabId: number }
+  | ({ kind: "answer"; tabId?: number } & AnswerRequest);

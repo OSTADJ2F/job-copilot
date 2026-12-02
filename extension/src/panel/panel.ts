@@ -1,4 +1,5 @@
 import type { AppView, Digest, PanelCommand, PanelPush, TabError, TabState } from "../shared/types";
+import { answerMessage, questionForm } from "./questions";
 
 const app = document.getElementById("app")!;
 let port: chrome.runtime.Port;
@@ -89,6 +90,16 @@ function list(cls: string, title: string, lines: HTMLElement[]): HTMLElement | n
   return box;
 }
 
+/** Each question with its controls; answering sends it to the worker, which saves it and fills the field. */
+function questionList(a: AppView, tabId: number): HTMLElement | null {
+  const items = a.questions.map((q) => {
+    const li = fieldLine(tabId, q, q.question);
+    li.append(questionForm(q, (answer) => port.postMessage(answerMessage(tabId, q, answer))));
+    return li;
+  });
+  return list("questions", "Questions for you", items);
+}
+
 function appView(a: AppView, tabId: number): HTMLElement[] {
   const out: (HTMLElement | null)[] = [];
   if (a.job) {
@@ -101,8 +112,8 @@ function appView(a: AppView, tabId: number): HTMLElement[] {
     const { filled, amber, red } = a.counts;
     out.push(el("p", "counts", `${filled} filled · ${amber} drafted or inferred · ${red} for you`));
   }
-  out.push(list("questions", "Questions for you", a.questions.map((q) =>
-    fieldLine(tabId, q, q.question, q.options?.length ? q.options.join(" / ") : undefined))));
+  if (a.notice) out.push(el("p", "notice", a.notice));
+  out.push(questionList(a, tabId));
   out.push(list("amber", "Check these (inferred or drafted)", a.amber.map((x) => fieldLine(tabId, x, x.label, x.reason))));
   out.push(list("red", "Left for you", a.red.map((x) => fieldLine(tabId, x, x.label, x.why))));
   if (!a.autoFill) {
@@ -138,7 +149,16 @@ function render(push: PanelPush): void {
     // A helper-down error is already explained above.
     if (s.error && s.error.code !== "helper_disconnected") nodes.push(el("p", "error", resetMessage(s)));
   }
+  // Every push rebuilds the page: keep the caret in the answer the user is typing.
+  const controls = () => [...app.querySelectorAll<HTMLInputElement>("input, textarea, select")];
+  const at = controls().indexOf(document.activeElement as HTMLInputElement);
+  const caret = at >= 0 ? (document.activeElement as HTMLInputElement).selectionStart : null;
   app.replaceChildren(...nodes);
+  if (at >= 0) {
+    const again = controls()[at];
+    again?.focus();
+    if (again && caret !== null && again.type !== "checkbox") again.setSelectionRange?.(caret, caret);
+  }
 }
 
 function connect(): void {

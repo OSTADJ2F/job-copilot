@@ -171,6 +171,19 @@ async function onApplyClicked(tabId: number): Promise<void> {
   if (ref) await apps.start(ref.key).catch(() => { /* linking retries when the form appears */ });
 }
 
+/** The panel's answer to a question: saved, and filled into the field's frame (the active tab of the panel's window
+ *  when the panel names no tab). */
+async function onAnswer(p: chrome.runtime.Port, c: Extract<PanelCommand, { kind: "answer" }>): Promise<void> {
+  let tabId = c.tabId;
+  if (tabId === undefined) {
+    const windowId = panels.get(p);
+    if (windowId !== undefined) tabId = (await chrome.tabs.query({ active: true, windowId }))[0]?.id;
+  }
+  if (tabId === undefined) return;
+  const { field_id, question, answer, options } = c;
+  await apps.answer(tabId, { field_id, question, answer, options });
+}
+
 // ---- wiring ---------------------------------------------------------------
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => { /* older Chrome */ });
@@ -209,6 +222,7 @@ chrome.runtime.onConnect.addListener((p) => {
     if (c?.kind === "hello") { panels.set(p, c.windowId); void pushToPanels(); }
     else if (c?.kind === "save") void onSave(c.key);
     else if (c?.kind === "fill") void apps.fillNow(c.tabId);
+    else if (c?.kind === "answer") void onAnswer(p, c);
     else if (c?.kind === "scroll_to") {
       const cmd: FrameCommand = { kind: "scroll_to", id: c.id };
       chrome.tabs.sendMessage(c.tabId, cmd, { frameId: c.frame }).catch(() => { /* the frame is gone */ });
