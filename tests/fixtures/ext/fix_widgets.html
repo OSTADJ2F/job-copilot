@@ -15,11 +15,29 @@
 <form id="gform"><p>Pronouns</p><label><input type="radio" name="g" id="r1" data-jc-id="0:8" data-jc-group="0:8">He</label>
   <label><input type="radio" name="g" id="r2" data-jc-group="0:8">She</label>
   <p>Email</p><input id="gemail" value="me@x.test"><button type="submit">Send</button></form>
+<div id="yn"><span>Authorized to work here?</span>
+  <button type="button" id="yes" aria-pressed="false">Yes</button><button type="button" id="no" aria-pressed="false">No</button>
+  <button type="button" id="later">Save for later</button><input id="ynin" data-jc-id="0:9" readonly value=""></div>
+<div id="cbw"><label for="cbi">City</label>
+  <input id="cbi" data-jc-id="0:10" autocomplete="off" role="combobox" aria-controls="cbl" aria-expanded="false" aria-autocomplete="list">
+  <ul id="cbl" role="listbox" hidden><li role="option">Toronto</li><li role="option">Tokyo</li></ul></div>
+<div id="cqw"><label for="cq">Do you agree to the privacy policy?</label><select id="cq" data-jc-id="0:11"><option>Pick</option><option>Yes</option></select></div>
 <div id="out">outside</div>
 <script>
   document.getElementById("cc").addEventListener("click", (e) => {
     e.currentTarget.setAttribute("aria-checked", String(e.currentTarget.getAttribute("aria-checked") !== "true"));
   });
+  for (const b of document.querySelectorAll("#yn button[aria-pressed]")) b.addEventListener("click", () => {
+    document.getElementById("ynin").value = b.textContent;
+    for (const o of document.querySelectorAll("#yn button[aria-pressed]")) o.setAttribute("aria-pressed", String(o === b));
+  });
+  const cbi = document.getElementById("cbi"), cbl = document.getElementById("cbl");
+  const showList = (on) => { cbl.hidden = !on; cbi.setAttribute("aria-expanded", String(on)); };
+  cbi.addEventListener("input", () => {
+    for (const o of cbl.children) o.hidden = !o.textContent.toLowerCase().startsWith(cbi.value.toLowerCase());
+    showList(!!cbi.value);
+  });
+  for (const o of cbl.children) o.addEventListener("click", () => { cbi.value = o.textContent; showList(false); });
   document.getElementById("big").textContent = "word ".repeat(5000);
 </script>
 </body></html>

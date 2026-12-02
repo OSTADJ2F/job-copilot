@@ -56,7 +56,8 @@ def test_actions_never_click_submit(page_for):
         {"do": "click", "selector": back}], back)
     assert p.evaluate("window.__events") == 0
     assert out["ran"] == [] and len(out["skipped"]) == 4
-    assert all("button" in s["why"] or "leaves" in s["why"] for s in out["skipped"])      # refused for what they are
+    assert all(s["why"] for s in out["skipped"])
+    assert "leaves" in out["skipped"][3]["why"]      # Back, the field itself, is refused for what it says
 
 
 def test_actions_scoped_to_container(page_for):
@@ -93,7 +94,7 @@ def test_indirect_reach_is_refused(page_for, selector, action, probe):
 def test_only_the_fields_own_widget_is_touched(page_for):
     p = page_for("fix_probe.html")
     out = run(p, "#box", [{"do": "click", "selector": "#lfine"}, {"do": "type", "selector": "#inside", "text": "ok"}], "#inside")
-    assert [a["do"] for a in out["ran"]] == ["type"] and "outside" in out["skipped"][0]["why"]
+    assert [a["do"] for a in out["ran"]] == ["type"] and "not the field" in out["skipped"][0]["why"]
     assert p.evaluate("document.getElementById('fine').checked") is False      # another control, even a harmless one
     assert p.input_value("#inside") == "ok"
 
@@ -105,6 +106,24 @@ def test_password_and_bad_selectors_skipped(page_for):
                           {"do": "type", "selector": "#inside", "text": "555"}], "#inside")
     assert p.input_value("#pw") == "" and p.input_value("#inside") == "555"
     assert [a["do"] for a in out["ran"]] == ["type"] and len(out["skipped"]) == 2
+
+
+def test_keys_are_limited_to_navigation_and_enter_needs_an_open_list(page_for):
+    p = page_for("workday_step.html")
+    keys = lambda *ks: run(p, COUNTRY, [{"do": "key", "selector": TRIGGER, "key": k} for k in ks], TRIGGER)
+    out = keys("F5", "Enter", " ", "Control", "Meta")        # the list is closed
+    assert out["ran"] == [] and len(out["skipped"]) == 5
+    out = keys("ArrowDown", "a", "Backspace", "Tab", "Escape")
+    assert len(out["ran"]) == 5 and out["skipped"] == []
+    run(p, COUNTRY, [{"do": "click", "selector": TRIGGER}], TRIGGER)
+    assert [a["key"] for a in keys("ArrowDown", "Enter")["ran"]] == ["ArrowDown", "Enter"]       # the list is open now
+    assert p.evaluate("document.getElementById('input-4').textContent") == "Canada"
+
+
+def test_key_only_on_the_field_itself(page_for):
+    p = page_for("workday_step.html")
+    out = run(p, COUNTRY, [{"do": "key", "selector": "label", "key": "ArrowDown"}], TRIGGER)
+    assert out["ran"] == []
 
 
 def test_wait_clamp(page_for):

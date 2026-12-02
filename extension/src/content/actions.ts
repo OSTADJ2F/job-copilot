@@ -1,6 +1,6 @@
 import type { FixAction } from "../shared/types";
 import { idText, labelsOf, norm, singleLabel } from "./labels";
-import { defaultRoots } from "./scope";
+import { defaultScope } from "./scope";
 import { listboxOf, press, shown, waitFor } from "./snapshot";
 import { CONSENT, fold, forbidden, ours, setEditable, setSelect, setText, type TextControl } from "./widgets";
 
@@ -35,7 +35,8 @@ const INTERACTIVE = `${NATIVE}, [role=checkbox], [role=radio], [role=switch], [r
   + " [role=link], [role=tab]";
 const ACTION = /\b(submit|next|continue|apply|send|back|previous|cancel|delete|remove|withdraw|save and exit|save & exit|sign out|log ?out|discard)\b/i;
 const CONSENT_HOLDERS = "label, input, option, [role=checkbox], [role=radio], [role=switch], [role=option]";
-const NOT_TEXT = /^(checkbox|radio|file|button|submit|reset|image|hidden|password)$/i;
+const KEYS = new Set(["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "Escape", "Backspace", "Delete", "Tab", "Enter", " "]);
+const NOT_TEXT =/^(checkbox|radio|file|button|submit|reset|image|hidden|password)$/i;
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
@@ -43,8 +44,38 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 export const waitMs = (a: FixAction, left: number): number =>
   Math.max(0, Math.min(a.timeout_ms ?? DEFAULT_WAIT_MS, MAX_WAIT_MS, left));
 
+/** The words an element carries as an answer: its ARIA label, its own text, or its label's text. */
+function answerTexts(e: Element): string[] {
+  const labels = isField(e) ? labelsOf(e as HTMLElement).map((l) => l.innerText || l.textContent || "") : [];
+  return [e.getAttribute("aria-label") ?? "", e instanceof HTMLElement ? e.innerText || e.textContent || "" : "", ...labels].map(fold);
+}
+
 class Reach {
-  constructor(readonly lookup: Element, readonly roots: Element[], readonly field?: HTMLElement) {}
+  constructor(readonly lookup: Element, readonly roots: Element[], readonly own: Element[], readonly answers: Set<string>,
+    readonly field?: HTMLElement) {}
+
+  /** The field's own control, group option or label, or something inside one; or its combobox's wrapper. */
+  ownPart(e: Element): boolean {
+    if (this.own.some((o) => o === e || o.contains(e))) return true;
+    const wrap = e.closest("[role=combobox]");
+    return !!wrap && this.own.some((o) => wrap.contains(o));
+  }
+
+  /** What may be typed into or sent a key: the field's own control (not a label) or its combobox input. */
+  ownControl(e: Element): boolean {
+    return !(e instanceof HTMLLabelElement) && this.ownPart(e);
+  }
+
+  /** An option of the field's own list, when it is the closest interactive thing to `e` (nothing nested in it). */
+  listChoice(e: Element): boolean {
+    const o = this.listOption(e);
+    return !!o && e.closest(INTERACTIVE) === o;
+  }
+
+  /** Inside the widget root, with its own visible text or label equal to an answer: a Yes button, a choice chip. */
+  carriesAnswer(e: Element): boolean {
+    return this.roots.some((r) => r.contains(e)) && answerTexts(e).some((t) => t && this.answers.has(t));
+  }
 
   /** The field's own list of options, while one is open. */
   listbox(): Element | null {
@@ -57,8 +88,9 @@ class Reach {
     return o && this.listbox()?.contains(o) ? o : null;
   }
 
+  /** May a click land on `e`: the field's own parts, its list's options, or an element carrying the answer. */
   allowed(e: Element): boolean {
-    return this.roots.some((r) => r.contains(e)) || !!this.listOption(e);
+    return this.ownPart(e) || this.listChoice(e) || this.carriesAnswer(e);
   }
 
   /** The first element matching `sel` in `lookup` (itself included) or the own list; an allowed one first. */
@@ -82,12 +114,23 @@ class Reach {
   }
 }
 
-/** Everything a click on `el` activates: the hit, the native control around it, or else the label's control. */
+/** Interactive in the browser's own sense: a label click stops at one. Not a hidden input, a bare summary or an ARIA role. */
+const interactive = (e: Element): boolean => (e instanceof HTMLInputElement && e.type !== "hidden") || e instanceof HTMLButtonElement
+  || e instanceof HTMLSelectElement || e instanceof HTMLTextAreaElement || e instanceof HTMLDetailsElement
+  || (e instanceof HTMLAnchorElement && e.hasAttribute("href"));
+
+/** Everything a click on `el` activates: the hit, every native control around it (a summary included, to be
+ *  safe), and the control of its label unless something truly interactive lies between them. */
 function activated(el: HTMLElement): HTMLElement[] {
-  const native = el.closest<HTMLElement>(NATIVE);
-  if (native) return native === el ? [el] : [el, native];
-  const control = el.closest("label")?.control;
-  return control ? [el, control] : [el];
+  const out = [el];
+  for (let a = el.parentElement; a; a = a.parentElement) if (interactive(a) || a.tagName === "SUMMARY") out.push(a);
+  const label = el.closest("label");
+  if (label?.control) {
+    let blocked = false;
+    for (let e: Element | null = el; e && e !== label; e = e.parentElement) blocked ||= interactive(e);
+    if (!blocked) out.push(label.control);
+  }
+  return out;
 }
 
 /** `el` and its ancestors up to `stop` (excluded; when `el` is `stop`, just `el`). */
@@ -135,8 +178,11 @@ function actionText(e: Element): string {
 
 /** Why `el` must not be acted on with `verb`, or null. */
 function refusalFor(reach: Reach, el: HTMLElement, verb: FixAction["do"]): string | null {
-  const targets = verb === "click" || verb === "choose" ? activated(el) : [el];
-  for (const t of targets) if (!reach.allowed(t)) return "outside this field's widget";
+  const clicks = verb === "click" || verb === "choose";
+  const targets = clicks ? activated(el) : [el];
+  if (clicks) {
+    for (const t of targets) if (!reach.allowed(t)) return "not the field, its options or the answer";
+  } else if (!reach.ownControl(el)) return "not the field itself";
   for (const t of targets) {
     if (isPassword(t)) return "password field";
     if (forbidden(t)) return "submit, reset or next button";
@@ -197,7 +243,13 @@ async function one(reach: Reach, a: FixAction, left: number): Promise<string | n
   const why = refusalFor(reach, el, a.do);
   if (why) return why;
   if (a.do === "click") ours(() => press(el));
-  else if (a.do === "key") { if (a.key) key(el, a.key); }
+  else if (a.do === "key") {
+    const k = a.key === "Space" ? " " : a.key ?? "";
+    if (!KEYS.has(k) && !(k.length === 1 && k !== " ")) return "key not allowed";
+    const lb = reach.listbox();
+    if ((k === "Enter" || k === " ") && !(lb && shown(lb))) return "Enter and Space need an open list";
+    key(el, k);
+  }
   else if (a.do === "type") {
     if (!shown(el)) return "not visible";
     const v = a.text ?? "";
@@ -209,11 +261,20 @@ async function one(reach: Reach, a: FixAction, left: number): Promise<string | n
   return null;
 }
 
-/** `lookup` is where selectors are looked up; `field` is the field's element; `roots` (default: its widget
- *  root and labels) is all an action may touch besides the options of its own listbox. */
+export interface RunOptions {
+  /** The widget root and labels (default: computed from the field). Elements carrying an answer are looked for here only. */
+  roots?: Element[];
+  /** The field's own elements (default: the field and its labels). */
+  own?: Element[];
+  /** The values a click may carry: the target and the field's options. */
+  answers?: string[];
+}
+
+/** `lookup` is where selectors are looked up; `field` is the field's element. */
 export async function runActions(lookup: Element, actions: FixAction[], field?: HTMLElement,
-  budgetMs: number = ROUND_MS, roots?: Element[]): Promise<RunResult> {
-  const reach = new Reach(lookup, roots ?? (field ? defaultRoots(field) : []), field);
+  budgetMs: number = ROUND_MS, opts: RunOptions = {}): Promise<RunResult> {
+  const dflt = field ? defaultScope(field) : { roots: [], own: [] };
+  const reach = new Reach(lookup, opts.roots ?? dflt.roots, opts.own ?? dflt.own, new Set((opts.answers ?? []).map(fold)), field);
   const end = Date.now() + budgetMs;
   const out: RunResult = { ran: [], skipped: [] };
   for (const a of actions) {

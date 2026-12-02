@@ -82,6 +82,21 @@ async def test_combobox_keeps_a_value_its_partial_options_dont_list(ctx_job):
     assert "combobox's options may be incomplete" in ctx_job.runner.calls[0][1]
 
 
+async def test_consent_labelled_questions_are_left_for_every_kind(ctx_job):
+    yes_no = ["Yes", "No"]
+    fields = [field(1, "select", "Do you agree to the privacy policy?", options=yes_no),
+              field(2, "radio", "I accept the Terms of Use", options=yes_no),
+              field(3, "combobox", "Data retention: do you consent?", options=yes_no),
+              field(4, "text", "Please acknowledge the data processing notice"),
+              field(5, "checkbox_group", "Privacy preferences", options=["Email", "Phone"]),
+              field(6, "radio", "Are you willing to relocate?", options=yes_no)]
+    got = await plan(ctx_job, fields, [fill(1, "Yes"), fill(2, "Yes"), fill(3, "Yes", source="inferred", reason="r"),
+                                       fill(4, "ok"), fill(5, ["Email"]), fill(6, "Yes")])
+    for n in range(1, 6):
+        assert got[f"0:{n}"] == {"id": f"0:{n}", "action": "leave", "reason": "consent is yours to give"}
+    assert got["0:6"]["action"] == "fill"
+
+
 async def test_consent_forced_to_leave(ctx_job):
     fields = [field(1, "checkbox", "I agree to the Terms of Service"),
               field(2, "checkbox", "I have read the privacy notice"),

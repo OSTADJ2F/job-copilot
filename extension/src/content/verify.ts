@@ -14,6 +14,8 @@ import { CONSENT, fold, forbidden, groupMembers, matchText, readSelect } from ".
 
 export type Value = PlanItem["value"];
 
+/** A question that asks for consent, whatever its kind: the answer is the user's alone. Keep in step with fill_plan.py. */
+const CONSENT_QUESTION = /privacy|terms (of|and)|consent|acknowledg|certif|data (processing|retention)|\bI (agree|accept)\b/i;
 const TEXT_KINDS = new Set(["text", "textarea", "email", "tel", "number", "date"]);
 
 export const text = (v: Value): string => (Array.isArray(v) ? v.join(", ") : String(v));
@@ -30,6 +32,7 @@ export const isMulti = (field: Field, el: HTMLElement): boolean =>
 export function refusal(field: Field, el: HTMLElement, value: Value, strictGroup = false): "refused" | "no value" | null {
   if ((el instanceof HTMLInputElement && el.type === "password") || forbidden(el)) return "refused";
   if (empty(value, isMulti(field, el))) return "no value";
+  if (CONSENT_QUESTION.test(field.label)) return "refused";
   if (field.kind === "checkbox" && (CONSENT.test(field.label) || CONSENT.test(clean(singleLabel(el))))) return "refused";
   const choice = field.kind === "select" || field.kind === "radio" || field.kind === "combobox"
     || (strictGroup && field.kind === "checkbox_group");

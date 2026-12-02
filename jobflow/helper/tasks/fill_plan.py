@@ -24,6 +24,10 @@ CHOICE_KINDS = STRICT_KINDS | {"combobox"}
 CONSENT = re.compile(r"agree|consent|terms|privacy|acknowledge|certify", re.IGNORECASE)
 EEO = re.compile(r"\b(?:gender|race|racial|ethnic(?:ity)?|hispanic|latin[oax]|veteran|disabilit(?:y|ies)"
                  r"|sexual orientation|transgender|pronouns?)\b", re.IGNORECASE)
+# A question that asks for consent, whatever its kind; the same pattern as CONSENT_QUESTION in the
+# extension's verify.ts.
+CONSENT_QUESTION = re.compile(r"privacy|terms (?:of|and)|consent|acknowledg|certif|data (?:processing|retention)"
+                              r"|\bI (?:agree|accept)\b", re.IGNORECASE)
 CONSENT_REASON = "consent is yours to give"
 FILE_REASON = "résumé/cover handled separately"
 
@@ -192,7 +196,8 @@ def _check_fill(field: dict, item: dict) -> dict:
 def _check(field: dict, item: dict | None) -> dict:
     if field.get("kind") == "file":
         return _leave(field["id"], FILE_REASON)
-    if field.get("kind") == "checkbox" and CONSENT.search(field.get("label") or ""):
+    label = field.get("label") or ""
+    if (field.get("kind") == "checkbox" and CONSENT.search(label)) or CONSENT_QUESTION.search(label):
         return _leave(field["id"], CONSENT_REASON)
     if item is None:
         return _ask(field) if field.get("required") else _leave(field["id"], "not planned")

@@ -150,6 +150,32 @@ def test_group_target_with_a_missing_option_is_not_ok(page_for):
     assert res["ok"] is False
 
 
+def test_yes_no_toggle_pair_clicks_the_button_carrying_the_answer(page_for):
+    p = page_for("fix_widgets.html")
+    ask = Asker(p, [{"do": "click", "selector": "#later"}, {"do": "click", "selector": "#no"}, {"do": "click", "selector": "#yes"}])
+    res = fix(p, field("0:9", "text", "Authorized to work here?"), "Yes")
+    assert res["ok"] is True
+    assert p.evaluate("[document.getElementById('no'), document.getElementById('yes')].map(b => b.getAttribute('aria-pressed'))") == ["false", "true"]
+    assert ask.requests[0]["target"] == "Yes"
+
+
+def test_typeahead_into_a_combobox_input_and_picking_from_its_own_list(page_for):
+    p = page_for("fix_widgets.html")
+    Asker(p, [{"do": "type", "selector": "#cbi", "text": "Tor"}, {"do": "wait_for", "selector": "[role=option]", "timeout_ms": 1000},
+              {"do": "choose", "selector": "[role=listbox]", "text": "Toronto"}])
+    res = fix(p, field("0:10", "combobox", "City"), "Toronto")
+    assert res == {"id": "0:10", "ok": True, "got": "Toronto"}
+
+
+def test_consent_question_is_refused_for_every_kind_without_asking(page_for):
+    p = page_for("fix_widgets.html")
+    ask = Asker(p, [{"do": "choose", "selector": "#cq", "text": "Yes"}])
+    f = field("0:11", "select", "Do you agree to the privacy policy?")
+    assert fix(p, f, "Yes") == {"id": "0:11", "ok": False, "error": "refused"} and ask.requests == []
+    assert p.evaluate("([f]) => __jc.fill.fillField(f, 'Yes')", [f])["error"] == "refused"
+    assert p.evaluate("document.getElementById('cq').value") == "Pick"
+
+
 def test_oversize_wrapper_falls_back_to_the_widget(page_for):
     p = page_for("fix_widgets.html")
     p.evaluate("document.getElementById('ta').insertAdjacentHTML('beforeend', '<p>' + 'filler '.repeat(3000) + '</p>')")

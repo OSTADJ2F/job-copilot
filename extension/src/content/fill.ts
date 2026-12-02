@@ -164,7 +164,8 @@ async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?:
     for (let round = 1; round <= FIX_ROUNDS; round++) {
       const actions = await ask({ field, html: scope.html, target, attempts: [...attempts] });
       if (!actions.length) { attempts.push(`round ${round}: no actions`); break; }
-      const { skipped } = await runActions(scope.lookup, actions, el, ROUND_MS, scope.roots);
+      const answers = [...list(target), ...(field.options ?? [])];
+      const { skipped } = await runActions(scope.lookup, actions, el, ROUND_MS, { roots: scope.roots, own: scope.own, answers });
       await afterFrames(el.ownerDocument.defaultView ?? window);
       const r = checkValue(field, el, target);
       got = r.got;

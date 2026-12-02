@@ -14,7 +14,7 @@ import { groupMembers } from "./widgets";
 
 export const HTML_CAP = 8000;
 const BOUNDARY = new Set(["FORM", "FIELDSET", "BODY", "HTML"]);
-const CONTROLS = "input:not([type=hidden]), select, textarea, [role=combobox], button[aria-haspopup=listbox],"
+const CONTROLS = "input:not([type=hidden]), select, textarea, [role=combobox], [aria-haspopup=listbox],"
   + " [role=checkbox], [role=radio], [role=switch], [role=slider], [role=spinbutton], [role=textbox],"
   + " [contenteditable]:not([contenteditable=false])";
 
@@ -23,6 +23,8 @@ export interface FieldScope {
   lookup: HTMLElement;
   /** The elements an action may touch, with everything inside them. */
   roots: HTMLElement[];
+  /** The field's own elements (its control, or a group's options) and their labels: always clickable. */
+  own: HTMLElement[];
   /** The context shown to Claude, at most HTML_CAP characters. */
   html: string;
 }
@@ -59,24 +61,21 @@ export function scopeOf(field: Field, el: HTMLElement): FieldScope {
   const group = field.kind === "radio" || field.kind === "checkbox_group" ? groupMembers(el, field.id) : [];
   if (group.length) {
     const root = widgetRoot(group);
-    if (root) return { lookup: root, roots: [root], html: windowOf(root, group[0], HTML_CAP) };
-    const parts = group.flatMap((m) => {
-      const wrap = m.closest("label");
-      return wrap ? [wrap] : [m, ...labelsOf(m)];
-    });
-    const unique = [...new Set(parts)];
-    return { lookup: commonAncestor(group) as HTMLElement, roots: [...unique, ...group],
-      html: unique.map((e) => e.outerHTML).join("\n").slice(0, HTML_CAP) };
+    const parts = group.flatMap((m) => [m, ...labelsOf(m), ...(m.closest("label") ? [m.closest("label") as HTMLElement] : [])]);
+    const own = [...new Set(parts)];
+    if (root) return { lookup: root, roots: [root], own, html: windowOf(root, group[0], HTML_CAP) };
+    const shown = [...new Set(group.flatMap((m) => m.closest("label") ?? [m, ...labelsOf(m)]))];
+    return { lookup: commonAncestor(group) as HTMLElement, roots: own, own, html: shown.map((e) => e.outerHTML).join("\n").slice(0, HTML_CAP) };
   }
   const root = widgetRoot([el]) ?? el;
   const labels = outerLabels(el, root);
   const lead = labels.map((l) => l.outerHTML).join("\n").slice(0, HTML_CAP / 2);
   const body = windowOf(root, el, HTML_CAP - (lead ? lead.length + 1 : 0));
-  return { lookup: root, roots: [root, ...labels], html: lead ? `${lead}\n${body}` : body };
+  return { lookup: root, roots: [root, ...labels], own: [el, ...labelsOf(el)], html: lead ? `${lead}\n${body}` : body };
 }
 
-/** The roots for an element whose field is not known to be a group. */
-export const defaultRoots = (el: HTMLElement): HTMLElement[] => {
+/** Roots and own elements for an element whose field is not known to be a group. */
+export const defaultScope = (el: HTMLElement): { roots: HTMLElement[]; own: HTMLElement[] } => {
   const root = widgetRoot([el]) ?? el;
-  return [root, ...outerLabels(el, root)];
+  return { roots: [root, ...outerLabels(el, root)], own: [el, ...labelsOf(el)] };
 };
