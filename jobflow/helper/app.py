@@ -3,9 +3,12 @@ import logging
 import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 import jobflow
+
+if TYPE_CHECKING:   # claude.py imports this module
+    from jobflow.helper.claude import Runner
 
 log = logging.getLogger("jobflow.helper")
 
@@ -14,7 +17,7 @@ CODES = ("bad_request", "usage_limit", "claude_error", "internal")
 
 @dataclass
 class Ctx:
-    runner: Any  # claude.Runner (added in a later task)
+    runner: "Runner"
     conn: sqlite3.Connection
     emit: Callable[[dict], None]
     home: Path

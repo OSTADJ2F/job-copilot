@@ -1,0 +1,39 @@
+"""Commands for the browser extension's helper: helper-selftest."""
+from __future__ import annotations
+
+import asyncio
+import time
+
+from . import config
+from .cli import CommandError, command
+
+SELFTEST_SCHEMA = {"type": "object", "properties": {"ok": {"const": True}},
+                   "required": ["ok"], "additionalProperties": False}
+
+
+async def _selftest(runner) -> dict:
+    start = time.perf_counter()
+    runner.prewarm()
+    await runner.settle()
+    warm = time.perf_counter()
+    try:
+        await runner.run("selftest", "This is a connection check. Set ok to true.", SELFTEST_SCHEMA)
+        done = time.perf_counter()
+    finally:
+        await runner.close()
+    init = runner.last_init or {}
+    tools = init.get("tools")
+    return {"ok": tools == [], "latency_ms": round((done - warm) * 1000), "tools": tools,
+            "model": init.get("model"), "connect_ms": round((warm - start) * 1000),
+            "api_key_source": init.get("apiKeySource"), "_exit": 0 if tools == [] else 1}
+
+
+@command("helper-selftest", "Run one tiny Claude task through the helper's runner (a live call)")
+def cmd_helper_selftest(a) -> dict:
+    from .helper import claude   # the Agent SDK loads only for this command
+    try:
+        return asyncio.run(_selftest(claude.SdkRunner(config.home(), warm=1)))
+    except claude.UsageLimitError as e:
+        raise CommandError(f"{e} (resets {e.reset_at or 'at an unknown time'})")
+    except claude.ClaudeTaskError as e:
+        raise CommandError(str(e))

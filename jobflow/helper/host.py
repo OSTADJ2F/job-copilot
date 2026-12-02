@@ -9,7 +9,7 @@ import threading
 from typing import BinaryIO, Callable
 
 from jobflow import config, db
-from jobflow.helper import app
+from jobflow.helper import app, claude
 
 MAX_MESSAGE = 1_000_000
 
@@ -114,11 +114,18 @@ def main() -> None:
     logging.basicConfig(filename=data / "helper.log", level=logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s")
     conn = db.connect(data / "jobs.db")
+    runner = claude.SdkRunner(config.home())
 
     def make_ctx(emit: Callable[[dict], None]) -> app.Ctx:
-        return app.Ctx(runner=None, conn=conn, emit=emit, home=config.home())
+        return app.Ctx(runner=runner, conn=conn, emit=emit, home=config.home())
+
+    async def run() -> None:
+        try:
+            await serve(sys.stdin.buffer, stdout, make_ctx)
+        finally:
+            await runner.close()
 
     try:
-        asyncio.run(serve(sys.stdin.buffer, stdout, make_ctx))
+        asyncio.run(run())
     finally:
         conn.close()
