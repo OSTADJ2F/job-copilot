@@ -336,3 +336,15 @@ def test_the_panels_jobs_requests_are_answered_with_their_rid_and_change_relinks
     posted = p.evaluate("window.__posted")
     assert [m["key"] for m in posted if m["type"] == "start_application"] == ["url:own", "url:other"]
     assert [m["job_id"] for m in posted if m["type"] in ("resume_diff", "fill_plan")] == [42, 42, 77, 77]
+
+
+def test_a_resume_event_with_a_usage_limit_pauses_automatic_reading(page_for, dom_bundle):
+    reset = (datetime.now(timezone.utc) + timedelta(hours=3)).replace(microsecond=0)
+    p = background(page_for, dom_bundle, {"digest": digest_of("url:x")})
+    p.evaluate("(r) => window.__helperSays({event: 'resume_status', job_id: 42, state: 'failed', error: 'limit', code: 'usage_limit', reset_at: r})",
+               reset.isoformat())
+    p.wait_for_function("window.__pushes.at(-1).pausedUntil")
+    assert p.evaluate("window.__pushes.at(-1).pausedUntil") == int(reset.timestamp() * 1000)
+    p.evaluate(SAY, [PAGE | {"url": POSTING}, 0])
+    p.wait_for_timeout(150)
+    assert digests(p) == []

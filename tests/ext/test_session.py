@@ -344,6 +344,7 @@ def test_content_script_wiring(browser, dom_bundle):
 FAKE_BACKGROUND_CHROME = """(replies) => {
   const on = (name) => ({ addListener: (f) => { (window.__on[name] ||= []).push(f); } });
   const helperListeners = [];
+  window.__helperSays = (m) => helperListeners.forEach((f) => f(m));
   window.__on = {}; window.__posted = []; window.__toFrames = []; window.__pushes = [];
   // a reply by type; {byUrl: {...}} picks one by the request's url; {delay} holds it; {error, code} fails it
   const answer = (m) => { let r = replies[m.type]; if (r && r.byUrl) r = r.byUrl[m.url]; if (r && r.byKey) r = r.byKey[m.key];

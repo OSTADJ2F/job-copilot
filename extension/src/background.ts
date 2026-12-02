@@ -94,6 +94,8 @@ function connect(): void {
   port = p;
   p.onMessage.addListener((m: HelperResponse & { event?: string }) => {
     if (m.event) {
+      const ev = m as { code?: unknown; reset_at?: unknown };
+      if (ev.code === "usage_limit") pause.note(typeof ev.reset_at === "string" ? ev.reset_at : undefined);   // tailoring hit the limit
       if (m.event === "resume_status") resumes.onStatus(m as ResumeStatus);
       for (const panel of panels.keys()) panel.postMessage(m);
     } else {
