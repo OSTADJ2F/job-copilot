@@ -201,8 +201,8 @@ export const DOC = [...crypto.getRandomValues(new Uint32Array(2))].map((n) => n.
 
 /** Each value a plan put in a field (or found there already), with its document: what the résumé upload puts back
  *  when a site's résumé parser overwrites it (upload.ts). */
-const setByUs = new Map<string, { value: Value; doc: string }>();
-export const valuesSet = (): ReadonlyMap<string, { value: Value; doc: string }> => setByUs;
+const setByUs = new Map<string, { value: Value; doc: string; source?: Source }>();
+export const valuesSet = (): ReadonlyMap<string, { value: Value; doc: string; source?: Source }> => setByUs;
 
 /**
  * Carries out a fill plan's items in this frame (`fields`: the snapshot's descriptions; default: the latest
@@ -231,7 +231,7 @@ async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | und
   }
   const value = item.value, color: OutlineColor = STATED.has(item.source) ? "green" : "amber";
   const el = fieldElement(id)!;
-  const remember = (): void => { setByUs.set(id, { value, doc: DOC }); };
+  const remember = (): void => { setByUs.set(id, { value, doc: DOC, source: item.source }); };
   if (!refusal(field, el, value) && checkValue(field, el, value).ok) {
     outline(field, color);
     remember();

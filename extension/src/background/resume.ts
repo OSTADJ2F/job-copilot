@@ -90,6 +90,12 @@ export class Resumes {
     this.tabs.delete(tabId);
   }
 
+  /** Which résumé the tab's résumé field holds: undefined when nothing was attached here. */
+  used(tabId: number): "tailored" | "original" | undefined {
+    const tab = this.tabs.get(tabId);
+    return tab?.attached ? (tab.original ? "original" : "tailored") : undefined;
+  }
+
   /** The tab was linked to a job: its résumé's state is learnt now, résumé field or not. */
   linked(_tabId: number, job: AppJob): void {
     void this.known(job.job_id);

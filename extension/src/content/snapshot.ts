@@ -325,6 +325,22 @@ function claimId(el: HTMLElement, frame: number, used: Set<string>): string {
   return id;
 }
 
+/** A field's current value as the snapshot reads it, without opening anything (a file field: the first file's name). */
+export function readValue(kind: FieldKind, el: HTMLElement, members?: HTMLInputElement[]): Field["value"] {
+  if (members) {
+    const options = members.map(optionLabel);
+    const on = members.map((m) => m.checked);
+    return kind === "radio" ? options[on.indexOf(true)] ?? null : options.filter((_, i) => on[i]);
+  }
+  if (el instanceof HTMLSelectElement) {
+    const picked = selectOptions(el).filter((o) => o.selected).map((o) => norm(o.text));
+    return el.multiple ? picked : picked[0] ?? "";
+  }
+  if (kind === "combobox") return comboValue(el);
+  if (el instanceof HTMLInputElement) return kind === "checkbox" ? el.checked : kind === "file" ? el.files?.[0]?.name ?? "" : el.value;
+  return el instanceof HTMLTextAreaElement ? el.value : norm(el.innerText);
+}
+
 async function describe(it: Item, frame: number, used: Set<string>, open: boolean): Promise<Field> {
   const { el, kind, members } = it;
   const anchor = members ? anchorOf(members) : el;
@@ -337,25 +353,11 @@ async function describe(it: Item, frame: number, used: Set<string>, open: boolea
   if (it.section) f.section = it.section;
   const help = norm(idText(anchor, "aria-describedby"));
   if (help) f.help = help;
-  if (members) {
-    const options = members.map(optionLabel);
-    const on = members.map((m) => m.checked);
-    f.options = options;
-    f.value = kind === "radio" ? options[on.indexOf(true)] ?? null : options.filter((_, i) => on[i]);
-  } else if (el instanceof HTMLSelectElement) {
-    const opts = selectOptions(el);
-    const picked = opts.filter((o) => o.selected).map((o) => norm(o.text));
-    f.options = opts.map((o) => norm(o.text));
-    f.value = el.multiple ? picked : picked[0] ?? "";
-  } else if (kind === "combobox") {
-    f.value = comboValue(el);
-    f.options = await comboOptions(el, open);
-  } else if (el instanceof HTMLInputElement) {
-    f.value = kind === "checkbox" ? el.checked : kind === "file" ? el.files?.[0]?.name ?? "" : el.value;
-    if (el.accept && kind === "file") f.accept = el.accept;
-  } else {
-    f.value = el instanceof HTMLTextAreaElement ? el.value : norm(el.innerText);
-  }
+  f.value = readValue(kind, el, members);
+  if (members) f.options = members.map(optionLabel);
+  else if (el instanceof HTMLSelectElement) f.options = selectOptions(el).map((o) => norm(o.text));
+  else if (kind === "combobox") f.options = await comboOptions(el, open);
+  else if (el instanceof HTMLInputElement && el.accept && kind === "file") f.accept = el.accept;
   const max = (el as HTMLInputElement).maxLength;
   if (max > 0) f.maxlength = max;
   return f;

@@ -16,13 +16,10 @@ def _blank(answer) -> bool:
     return answer is None
 
 
-def save_answer(home: Path, q: str, answer, kind: str, source: str, options: list[str] | None,
-                scope: str = "global") -> None:
-    """Saves one answer to data/answers.yaml: replaces the entry with the same normalized question and scope
-    (merging the options seen), else appends one. Entries of other scopes are left alone.
-
-    Atomic with respect to other requests: the helper handles them on one event loop thread, and this is
-    synchronous (no `await` between load and save), so no other handler can run in between. Keep it that way."""
+def put_answer(rows: list[config.Answer], q: str, answer, kind: str, source: str, options: list[str] | None,
+               scope: str = "global") -> None:
+    """Puts one answer into the loaded bank `rows`: replaces the entry with the same normalized question and scope
+    (merging the options seen), else appends one. Entries of other scopes are left alone."""
     if _blank(answer):
         raise HelperError("answer is empty", "bad_request")
     if kind not in config.ANSWER_KINDS:
@@ -32,8 +29,6 @@ def save_answer(home: Path, q: str, answer, kind: str, source: str, options: lis
     key = config.normalize_question(q)
     if not key:
         raise HelperError("question is empty", "bad_request")
-    path = Path(home) / "data" / "answers.yaml"
-    rows = config.load_answers(path)
     seen = list(options or [])
     for row in rows:
         if row.scope == scope and row.q == key:
@@ -42,6 +37,17 @@ def save_answer(home: Path, q: str, answer, kind: str, source: str, options: lis
             break
     else:
         rows.append(config.Answer(q=key, answer=answer, kind=kind, options_seen=seen, scope=scope, source=source))
+
+
+def save_answer(home: Path, q: str, answer, kind: str, source: str, options: list[str] | None,
+                scope: str = "global") -> None:
+    """Saves one answer to data/answers.yaml (see put_answer).
+
+    Atomic with respect to other requests: the helper handles them on one event loop thread, and this is
+    synchronous (no `await` between load and save), so no other handler can run in between. Keep it that way."""
+    path = Path(home) / "data" / "answers.yaml"
+    rows = config.load_answers(path)
+    put_answer(rows, q, answer, kind, source, options, scope)
     config.save_answers(path, rows)
 
 

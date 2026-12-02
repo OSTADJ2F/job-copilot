@@ -1,4 +1,5 @@
 import { Covers } from "./background/cover";
+import { Records } from "./background/record";
 import { RequestTracker } from "./background/requests";
 import { Resumes, type ResumeStatus } from "./background/resume";
 import { AppSessions, toTabError } from "./background/session";
@@ -41,7 +42,7 @@ async function pushToPanels(): Promise<void> {
     const [tab] = await chrome.tabs.query({ active: true, windowId });
     const id = tab?.id;
     const msg: PanelPush = id === undefined ? { state: null, connected }
-      : { state: getState(id), connected, tabId: id, app: covers.decorate(id, resumes.decorate(id, apps.view(id))) };
+      : { state: getState(id), connected, tabId: id, app: records.decorate(id, covers.decorate(id, resumes.decorate(id, apps.view(id)))) };
     try { p.postMessage(msg); } catch { /* panel closed */ }
   }
   await updateBadges();
@@ -192,6 +193,14 @@ const apps = new AppSessions({
   },
 });
 
+/** The user's submit, and the page after it (record.ts): what was sent, and whether the application went through. */
+const records = new Records({
+  ask, job: (tabId) => apps.job(tabId),
+  resume: (tabId) => resumes.used(tabId),
+  pageText: async (tabId) => { const r = await toFrame(tabId, 0, { kind: "page_text" }); return typeof r === "string" ? r : null; },
+  changed: () => void pushToPanels(),
+});
+
 /** An Apply click on a digested posting starts the application (and tailoring) before the form loads. */
 async function onApplyClicked(tabId: number): Promise<void> {
   const ref = await ownPosting(tabId);
@@ -243,6 +252,12 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
     case "restored":   // fields a frame put back after a slow résumé parser
       resumes.restored(tabId, frameId, m);
       return undefined;
+    case "submit":   // the user clicked submit in a frame
+      records.onSubmit(tabId, frameId, m);
+      return undefined;
+    case "page_changed":   // a frame's page changed a lot after a submit
+      records.onChanged(tabId, m.text);
+      return undefined;
     default:
       return undefined;
   }
@@ -256,6 +271,7 @@ chrome.runtime.onConnect.addListener((p) => {
     else if (c?.kind === "save") void onSave(c.key);
     else if (c?.kind === "fill") void apps.fillNow(c.tabId);
     else if (c?.kind === "answer") void onAnswer(p, c);
+    else if (c?.kind === "mark_applied") void records.markApplied(c.tabId);
     else if (c?.kind === "scroll_to") void toFrame(c.tabId, c.frame, { kind: "scroll_to", id: c.id });
     else if (c?.kind === "resume_compare") void resumes.compare(c.tabId);
     else if (c?.kind === "resume_revert") void resumes.revert(c.tabId, c.block_id);
@@ -281,6 +297,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   apps.remove(tabId);
   resumes.remove(tabId);
   covers.remove(tabId);
+  records.remove(tabId);
   digesting.delete(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, info) => {
@@ -292,6 +309,9 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
   }
 });
 // A frame that loads a new document drops its fields from the tab's application (the top frame: all of them).
-chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => apps.dropFrames(tabId, frameId));
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => {
+  apps.dropFrames(tabId, frameId);
+  records.onCommitted(tabId, frameId);
+});
 
 connect();

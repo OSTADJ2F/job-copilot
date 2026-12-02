@@ -2,8 +2,9 @@ import { isPosting, selectedHint, watchUrl } from "./detect";
 import { trackUserEdits } from "./edits";
 import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
-import { FormSession, watchApplyClicks } from "./session";
+import { FormSession, settled, watchApplyClicks } from "./session";
 import { DOC } from "./fill";
+import { armChange, watchSubmit } from "./submit";
 import { attachCommand, outlineCommand, trackFilePicks, type Later } from "./upload";
 import { waitForNewText } from "./wait";
 import type {
@@ -74,11 +75,21 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
       .then(reply, (e) => reply({ ok: false, error: String(e), restored: [] } satisfies AttachReply));
     return true;
   }
+  if (m?.kind === "page_text") {   // the page after a submit, once it has settled (the background asks again while this isn't loaded)
+    settled(document).then(() => reply(visibleMainText(document, 20000)), () => reply(null));
+    return true;
+  }
   if (m?.kind === "outline") reply(outlineCommand(m));
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));
   return undefined;
 });
 session.start();
+// The user's submit: what this frame held goes to the background; a page that changes a lot without navigating
+// (a confirmation shown in place) is reported too.
+watchSubmit((m) => {
+  send({ kind: "submit", ...m });
+  armChange((text) => send({ kind: "page_changed", text }));
+});
 
 if (window === window.top) {
   schedule(true);
