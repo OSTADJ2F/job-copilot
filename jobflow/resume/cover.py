@@ -243,7 +243,9 @@ def cover_pdf(home: Path, job_id: int, folder: Path | None = None) -> Path:
         first = doc.paragraphs[0] if doc.paragraphs else None
         master_header = bool(identity["name"] and first is not None and _fold(identity["name"]) in _fold(first.text))
         keep = [p._p for p in doc.paragraphs[:HEADER_PARAGRAPHS]] if master_header else []
-        heading = first.style if first is not None and (first.style.name == "Title" or first.style.name.startswith("Heading")) else None
+        style = first.style if first is not None else None   # None also when the master has no default style
+        style_name = (style.name or "") if style is not None else ""
+        heading = style if style_name == "Title" or style_name.startswith("Heading") else None
         for child in list(doc.element.body):
             if child not in keep and not child.tag.endswith("}sectPr"):
                 doc.element.body.remove(child)

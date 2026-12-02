@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 import yaml
 from docx import Document
+from docx.oxml.ns import qn
 
 from jobflow import db
 from jobflow.helper import store
@@ -312,6 +313,21 @@ def test_a_heading_style_name_is_kept_and_missing_contact_parts_are_left_out(hom
     made = Document(folder_of(home_job) / "cover-letter.docx")
     assert [p.style.name for p in made.paragraphs[:2]] == ["Heading 1", "Normal"]
     assert made.paragraphs[0].text == "Sam Rivera" and made.paragraphs[1].text == "sam@example.test"
+
+
+def test_a_master_without_a_default_paragraph_style_still_gets_a_header(home_job, fake_render):
+    master = home_job.home / "data" / "resumes" / "resume.docx"
+    doc = Document()
+    for style in doc.styles.element.findall(qn("w:style")):
+        if style.get(qn("w:type")) == "paragraph":
+            style.attrib.pop(qn("w:default"), None)   # no default style: a paragraph without one has style None
+    doc.add_paragraph("SUMMARY")
+    doc.save(master)
+    assert Document(master).paragraphs[0].style is None
+    cover.save_letter(folder_of(home_job), LETTER)
+    cover.cover_pdf(home_job.home, home_job.job_id)
+    made = Document(folder_of(home_job) / "cover-letter.docx")
+    assert made.paragraphs[0].text == "Sam Rivera" and made.paragraphs[0].runs[0].bold is True
 
 
 def test_a_master_whose_first_paragraph_has_the_name_keeps_its_header(home_job, fake_render):
