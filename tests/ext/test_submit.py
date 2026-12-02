@@ -156,6 +156,51 @@ def test_apply_now_on_a_page_with_no_tagged_fields_records_nothing(page_for):
     assert p.evaluate("window.caps") == []
 
 
+STEPS = """() => { window.steps = [];
+  __jc.submit.watchSubmit(() => {}, document, (m) => window.steps.push(m));
+  document.getElementById('application').insertAdjacentHTML('beforeend',
+    '<button type="button" id="savecont">Save and Continue</button><div role="button" id="review" tabindex="0">Review</div>');
+}"""
+
+
+def test_next_continue_and_review_clicks_send_a_step_capture_never_a_submit(page_for):
+    p = started(page_for)
+    p.evaluate(STEPS)
+    p.fill("#first_name", "Sam")
+    for sel in ("#next", "#savecont", "#review"):
+        p.click(sel)
+    steps, i = p.evaluate("window.steps"), ids(p)
+    assert len(steps) == 3 and p.evaluate("window.caps") == []           # not a submit
+    assert all(s["values"][i["First name"]] == "Sam" and s["doc"] for s in steps)
+    assert steps[0]["fields"][i["First name"]] == {"label": "First name", "kind": "text", "user_edited": True}
+    assert not any("privacy" in f["label"].lower() for f in steps[0]["fields"].values())   # consent: never captured
+    p.evaluate("document.querySelector('#savecont').click()")             # a script's click: nothing
+    p.click("#back")                                                       # nor Back
+    assert len(p.evaluate("window.steps")) == 3
+
+
+def test_a_step_button_where_no_field_was_tagged_sends_nothing(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate("""() => { window.steps = []; __jc.submit.watchSubmit(() => {}, document, (m) => window.steps.push(m));
+        document.body.insertAdjacentHTML('beforeend', '<button id="go">Next</button>'); }""")
+    p.click("#go")
+    assert p.evaluate("window.steps") == []
+
+
+def test_a_submit_with_no_fields_left_counts_when_the_document_held_some(page_for):
+    # Workday's or Easy Apply's review step: the earlier steps' fields are gone, Submit is on a read-only page
+    p = started(page_for)
+    p.evaluate("""() => { document.getElementById('application').innerHTML =
+        '<p>Review your application</p><button type="button" id="final">Submit application</button>'; }""")
+    p.click("#final")
+    caps = p.evaluate("window.caps")
+    assert len(caps) == 1 and caps[0]["held"] is True and caps[0]["values"] == {} and caps[0]["fields"] == {}
+    p.wait_for_timeout(1100)
+    p.evaluate("document.body.insertAdjacentHTML('beforeend', '<button type=button id=other2>Show details</button>')")
+    p.click("#other2")                                                     # any other button: still nothing
+    assert len(p.evaluate("window.caps")) == 1
+
+
 def test_consent_choices_are_left_out_and_other_terms_are_kept(page_for):
     p = started(page_for)
     p.check("input[value=c]")
@@ -439,6 +484,113 @@ def test_a_form_less_page_that_is_not_a_confirmation_still_shows_the_record_for_
     assert p.evaluate("window.__rec.decorate(7, null)") is None
     p.evaluate("window.__cfg.job = {job_id: 42, key: 'k', status: 'applying'}; window.__cfg.now = Date.now() + 11 * 60 * 1000")
     assert p.evaluate("window.__rec.decorate(7, null)") is None
+
+
+def step(doc="a", values=None, fields=None, frame=0):
+    return {"kind": "step", "doc": doc, "url": "https://acme.example.test/apply", "values": values or {},
+            "fields": fields or {}, "frame": frame}
+
+
+def on_step(p, m):
+    p.evaluate("(m) => window.__rec.onStep(7, m.frame, m)", m)
+
+
+NAME_F = {"label": "First name", "kind": "text", "user_edited": False, "source": "profile"}
+CITY_F = {"label": "City", "kind": "text", "user_edited": True}
+WHY_F = {"label": "Why Acme?", "kind": "textarea", "user_edited": False, "source": "drafted"}
+
+
+def test_step_captures_are_merged_into_the_submit_latest_value_winning(page_for):
+    # Easy Apply / Workday: each Next sends what the step held; the review page's Submit has no fields left
+    p = rec(page_for, replies={"submitted": [{"saved": 3}]}, docs=["a", "b"])
+    on_step(p, step("a", {"0:1": "Sam"}, {"0:1": NAME_F}))
+    on_step(p, step("a", {"0:1": "Samuel", "0:2": "Toronto"}, {"0:1": NAME_F, "0:2": CITY_F}))   # Back, edit, Next
+    on_step(p, step("b", {"0:1": "Drafted."}, {"0:1": WHY_F}))             # a new document: its IDs restart
+    assert p.evaluate("window.__log.asks") == [] and p.evaluate("window.__rec.decorate(7, null)") is None   # not a submit
+    submit(p, 0, cap("b", {}, {}) | {"held": True})
+    p.evaluate("window.__until(() => window.__log.asks.length === 1)")
+    sub = asks(p, "submitted")[0]
+    assert sub["values"] == {"0:1@a": "Samuel", "0:2": "Toronto", "0:1": "Drafted."}
+    assert sub["fields"] == {"0:1@a": NAME_F, "0:2": CITY_F, "0:1": WHY_F}
+    assert p.evaluate("window.__rec.decorate(7, null)")["record"] == {"applied": False}   # the watch is on
+
+
+def test_a_submits_own_values_win_and_later_submits_keep_the_earlier_ones(page_for):
+    p = rec(page_for, replies={"submitted": [{"saved": 0}, {"saved": 0}]}, docs=["a"])
+    on_step(p, step("a", {"0:1": "Sam", "0:2": "Toronto"}, {"0:1": NAME_F, "0:2": CITY_F}))
+    submit(p, 0, cap("a", {"0:2": "Montreal", "0:3": "x"}, {"0:2": CITY_F, "0:3": FIELD["1:1"]}))
+    p.evaluate("window.__until(() => window.__log.asks.length === 1)")
+    assert asks(p, "submitted")[0]["values"] == {"0:1": "Sam", "0:2": "Montreal", "0:3": "x"}
+    p.wait_for_timeout(1100)
+    submit(p, 0, cap("a", {"0:3": "y"}, {"0:3": FIELD["1:1"]}))          # the form came back with an error: again
+    p.evaluate("window.__until(() => window.__log.asks.length === 2)")
+    assert asks(p, "submitted")[1]["values"] == {"0:1": "Sam", "0:2": "Montreal", "0:3": "y"}
+
+
+def test_step_captures_take_the_submit_gate_and_go_with_the_tabs_job(page_for):
+    p = rec(page_for, replies={"submitted": [{"saved": 0}] * 3}, docs=["a"])
+    on_step(p, step("zzz", {"0:1": "x"}, {"0:1": NAME_F}))                 # not a document of the tab's form
+    on_step(p, step("a", {}, {}))                                          # nothing captured
+    p.evaluate("window.__cfg.job = {job_id: 42, key: 'k', status: 'applied'}")
+    on_step(p, step("a", {"0:1": "x"}, {"0:1": NAME_F}))                   # the job is applied already
+    p.evaluate("window.__cfg.job = {job_id: 43, key: 'k2', status: 'applying'}")
+    on_step(p, step("a", {"0:9": "other job"}, {"0:9": CITY_F}))           # another job's step
+    p.evaluate("window.__cfg.job = {job_id: 42, key: 'k', status: 'applying'}")
+    on_step(p, step("a", {"0:1": "Sam"}, {"0:1": NAME_F}))
+    submit(p, 0, cap("a", {}, {}) | {"held": True})
+    p.evaluate("window.__until(() => window.__log.asks.length === 1)")
+    assert asks(p, "submitted")[0]["values"] == {"0:1": "Sam"}
+
+
+def test_step_captures_are_dropped_on_relink_and_a_submit_with_nothing_sends_nothing(page_for):
+    p = rec(page_for, replies={"submitted": [{"saved": 0}]}, docs=["a"])
+    on_step(p, step("a", {"0:1": "Sam"}, {"0:1": NAME_F}))
+    p.evaluate("window.__rec.dropSteps(7)")                                # relink, Change, another site
+    submit(p, 0, cap("a", {}, {}) | {"held": True})
+    p.wait_for_timeout(2300)                                               # past the combine timer
+    assert asks(p, "submitted") == []
+    assert p.evaluate("window.__rec.decorate(7, null)")["record"] == {"applied": False}   # still watched: Mark applied
+    p.evaluate("window.__rec.onChanged(7, 'Application received')")
+    p.evaluate("window.__until(() => window.__log.asks.some((a) => a[0] === 'confirm'))")
+
+
+def test_a_submit_with_no_fields_and_no_held_flag_is_still_ignored(page_for):
+    p = rec(page_for, replies={"submitted": [{"saved": 0}]}, docs=["a"])
+    on_step(p, step("a", {"0:1": "Sam"}, {"0:1": NAME_F}))
+    submit(p, 0, cap("a", {}, {}))
+    p.wait_for_timeout(150)
+    assert p.evaluate("window.__rec.decorate(7, null)") is None
+
+
+def test_a_review_step_with_no_fields_through_the_real_background(page_for, dom_bundle):
+    # step 1 (Next), then a read-only review page: the view keeps the job and Mark applied, and Submit records step 1
+    from tests.ext.test_session import FAKE_BACKGROUND_CHROME, PANEL, SAY, STARTED, fld, form
+    url = "https://jobs.example.test/apply"
+    p = page_for("plain_article.html")
+    p.evaluate(FAKE_BACKGROUND_CHROME, {"ping": {}, "link": {"found": True, "key": "url:1"}, "start_application": STARTED,
+                                        "fill_plan": "computed", "submitted": {"saved": 1},
+                                        "digest": {"key": "url:1", "cached": True, "found": True, "digest": {"title": "T"}}})
+    p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
+    p.evaluate(PANEL)
+    p.evaluate(SAY, [form(0, [fld("0:0", "First name")], doc="dW") | {"url": url}, 0])
+    p.wait_for_function("window.__posted.some((m) => m.type === 'fill_plan')")
+    p.evaluate(SAY, [step("dW", {"0:0": "Sam"}, {"0:0": NAME_F}) | {"url": url}, 0])
+    p.evaluate(SAY, [form(0, [], doc="dW") | {"url": url}, 0])             # the review step: no fields
+    p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.formless")
+    assert p.evaluate("window.__pushes.at(-1).app.job.job_id") == 42
+    p.evaluate(SAY, [cap("dW", {}, {}, url) | {"held": True}, 0])
+    p.wait_for_function("window.__posted.some((m) => m.type === 'submitted')", timeout=5000)
+    sub = [m for m in p.evaluate("window.__posted") if m["type"] == "submitted"]
+    assert len(sub) == 1 and sub[0]["values"] == {"0:0": "Sam"} and sub[0]["job_id"] == 42
+    p.wait_for_function("window.__pushes.at(-1).app.record && window.__pushes.at(-1).app.record.applied === false")
+    # the tab reads the posting again (a relink): what the steps held goes, so a later submit records nothing old
+    p.evaluate(SAY, [step("dW", {"0:0": "Old"}, {"0:0": NAME_F}) | {"url": url}, 0])
+    p.evaluate(SAY, [{"kind": "page", "url": url, "text": "Posting", "jsonld": [], "hint": None}, 0])
+    p.wait_for_function("window.__posted.filter((m) => m.type === 'digest').length === 1")
+    p.wait_for_timeout(1100)
+    p.evaluate(SAY, [cap("dW", {}, {}, url) | {"held": True}, 0])
+    p.wait_for_timeout(2300)
+    assert len([m for m in p.evaluate("window.__posted") if m["type"] == "submitted"]) == 1
 
 
 def test_the_record_stays_on_a_page_after_the_submit_that_relinked_the_tab(page_for):

@@ -270,6 +270,7 @@ const apps = new AppSessions({
   changed: () => void pushToPanels(),
   autoFill: (tabId) => sites.get(hosts.get(tabId) ?? "").auto_fill,
   linked: (tabId, job) => resumes.linked(tabId, job),
+  unlinked: (tabId) => records.dropSteps(tabId),
   beforePlan: (tabId, job, frames) => {
     covers.onPlan(tabId, job, frames);   // the cover letter is written meanwhile, never waited for
     return resumes.beforePlan(tabId, job, frames);   // the résumé first, when ready
@@ -344,6 +345,9 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
       return undefined;
     case "submit":   // the user clicked submit in a frame
       records.onSubmit(tabId, frameId, m);
+      return undefined;
+    case "step":     // the user clicked Next or Continue in a frame: what the step held, for the submit
+      records.onStep(tabId, frameId, m);
       return undefined;
     case "page_changed":   // a frame's page changed a lot after a submit
       records.onChanged(tabId, m.text);
@@ -431,6 +435,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionType, transitionQualifiers }) => {
   const top = frameId === 0 ? topCommitted(tabId, url, transitionType, transitionQualifiers ?? []) : undefined;
   apps.dropFrames(tabId, frameId, url);
+  if (top?.moved) records.dropSteps(tabId);
   if (top?.forgot) void apps.relink(tabId);
   records.onCommitted(tabId, frameId, transitionType, transitionQualifiers);
 });

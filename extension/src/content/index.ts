@@ -93,11 +93,11 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
 });
 session.start();
 // The user's submit: what this frame held goes to the background; a page that changes a lot without navigating
-// (a confirmation shown in place) is reported too.
+// (a confirmation shown in place) is reported too. A Next or Continue click sends what that step held.
 watchSubmit((m) => {
   send({ kind: "submit", ...m });
   armChange((text) => send({ kind: "page_changed", text }));
-});
+}, document, (m) => send({ kind: "step", ...m }));
 
 if (window === window.top) {
   schedule(true);

@@ -1,12 +1,16 @@
-import type { AppJob, AppView, CapturedField, RecordView, SubmitMessage } from "../shared/types";
+import type { AppJob, AppView, RecordView, StepMessage, SubmitMessage } from "../shared/types";
 import { APPLIED_STATUSES } from "../shared/status";
 import { toTabError } from "./session";
+import { Steps } from "./steps";
 
 /*
  * What was sent, and whether it went through (spec §6.6-6.7). Each frame reports the user's submit with its field
- * values (SubmitMessage); one is taken only from a document of the tab's own application form, for the job the tab
- * is linked to now, and never for a job that is applied already. The captures of one submit (same tab, within 2 s)
- * become one `submitted` call, which records them and banks the answers worth keeping. From the first capture the
+ * values (SubmitMessage), and each Next or Continue click of a multi-step form with what that step held (StepMessage,
+ * never a submit); one is taken only from a document of the tab's own application form, for the job the tab is linked
+ * to now, and never for a job that is applied already. A submit with no field left (a read-only review step) counts
+ * when its document held some (`held`). Every capture of the tab's job is kept (steps.ts), and the captures of one
+ * submit (same tab, within 2 s) become one `submitted` call with all of them, which records them and banks the answers
+ * worth keeping. From the first capture the
  * tab is watched for 30 s: the next navigation of its top frame or of a frame that sent a capture (never one the user
  * typed, bookmarked or went back to), or a big change of a frame's page text or a dialog (reported by the frame),
  * makes the background read that page and ask the helper `confirm`, which moves the job to applied if the page clearly
@@ -65,18 +69,12 @@ interface TabRecord {
   view: RecordView;
 }
 
-/** One `submitted` payload from the captures of one submit: values and fields of every frame (IDs carry the frame). */
-export function combine(caps: SubmitMessage[], frames: number[]): { url: string; values: Record<string, unknown>; fields: Record<string, CapturedField> } {
-  const top = frames.indexOf(0);
-  return {
-    url: caps[top >= 0 ? top : 0].url,
-    values: Object.assign({}, ...caps.map((c) => c.values)),
-    fields: Object.assign({}, ...caps.map((c) => c.fields)),
-  };
-}
+/** The URL a submit is recorded with: the top frame's, when it sent a capture. */
+const submitUrl = (caps: SubmitMessage[], frames: number[]): string => caps[Math.max(frames.indexOf(0), 0)].url;
 
 export class Records {
   private tabs = new Map<number, TabRecord>();
+  private steps = new Steps();
 
   constructor(private readonly deps: RecordDeps) {}
 
@@ -91,14 +89,32 @@ export class Records {
     return rec;
   }
 
-  /** A frame of the tab reported the user's submit. */
-  onSubmit(tabId: number, frameId: number, m: SubmitMessage): void {
+  /** The tab's job, when a capture from document `doc` counts for it: a document of the tab's form, something captured
+   *  (or, for a submit, a document that held fields), and a job not applied yet. */
+  private jobFor(tabId: number, m: StepMessage | SubmitMessage, empty: boolean): AppJob | null {
     const job = this.deps.job(tabId);
-    if (!job || !this.deps.docs(tabId).includes(m.doc) || !Object.keys(m.fields ?? {}).length) return;
+    if (!job || !this.deps.docs(tabId).includes(m.doc) || (!Object.keys(m.fields ?? {}).length && !empty)) return null;
     const before = this.tabs.get(tabId);
     const status = before?.job.job_id === job.job_id ? before.job.status : job.status;
-    if (before?.job.job_id === job.job_id && before.view.applied) return;
-    if (APPLIED_STATUSES.includes(status ?? "")) return;
+    if (before?.job.job_id === job.job_id && before.view.applied) return null;
+    return APPLIED_STATUSES.includes(status ?? "") ? null : job;
+  }
+
+  /** A frame of the tab reported a Next or Continue click: what the step held is kept for the submit. */
+  onStep(tabId: number, _frameId: number, m: StepMessage): void {
+    const job = this.jobFor(tabId, m, false);
+    if (job) this.steps.add(tabId, job.job_id, m);
+  }
+
+  /** The tab's application links again (relink, Change, another site): its steps belong to no job now. */
+  dropSteps(tabId: number): void {
+    this.steps.drop(tabId);
+  }
+
+  /** A frame of the tab reported the user's submit. */
+  onSubmit(tabId: number, frameId: number, m: SubmitMessage): void {
+    const job = this.jobFor(tabId, m, m.held === true);
+    if (!job) return;
     const rec = this.record(tabId, job);
     rec.until = this.now() + WATCH_MS;
     rec.active = this.now();
@@ -117,9 +133,12 @@ export class Records {
     const caps = rec.pending, frames = rec.frames;
     rec.pending = [];
     rec.frames = [];
+    const { values, fields } = this.steps.merged(rec.tab, rec.job.job_id, caps);
+    for (const c of caps) this.steps.add(rec.tab, rec.job.job_id, c);   // a later submit (after an error) sends them too
+    if (!Object.keys(fields).length) return;   // no field left and no step before it: nothing to record
     try {
-      await this.deps.ask("submitted", { job_id: rec.job.job_id, ...combine(caps, frames), resume: this.deps.resume(rec.tab),
-        cover: this.deps.cover(rec.tab, rec.job.job_id) });
+      await this.deps.ask("submitted", { job_id: rec.job.job_id, url: submitUrl(caps, frames), values, fields,
+        resume: this.deps.resume(rec.tab), cover: this.deps.cover(rec.tab, rec.job.job_id) });
     } catch { /* what was sent could not be recorded; the confirmation still counts */ }
   }
 
@@ -200,6 +219,7 @@ export class Records {
     if (r.status === "applied") {
       rec.until = 0;
       rec.appliedAt = this.now();
+      this.steps.drop(tabId);
       this.deps.applied?.(rec.job);
       this.set(tabId, rec, { applied: true, note: undefined, error: undefined });
     } else {
@@ -233,5 +253,6 @@ export class Records {
     const rec = this.tabs.get(tabId);
     if (rec) void this.flush(rec);   // what the user sent is recorded even if the tab closes at once
     this.tabs.delete(tabId);
+    this.steps.drop(tabId);
   }
 }

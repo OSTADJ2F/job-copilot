@@ -1,8 +1,8 @@
-import type { CapturedField, FieldKind, SubmitMessage } from "../shared/types";
+import type { CapturedField, FieldKind, StepMessage, SubmitMessage } from "../shared/types";
 import { DOC, userEdited, valuesSet } from "./fill";
 import { norm } from "./labels";
 import { visibleMainText } from "./pagetext";
-import { deepAll, describedField, readValue } from "./snapshot";
+import { deepAll, describedField, heldFields, readValue } from "./snapshot";
 import { CONSENT, CONSENT_QUESTION, groupMembers } from "./widgets";
 
 /*
@@ -12,14 +12,19 @@ import { CONSENT, CONSENT_QUESTION, groupMembers } from "./widgets";
  * stops anything: the user's click goes through. Only trusted events count. A click and the submit event it causes
  * count once. "Next" and "Continue" are not submits. Only a submit of a form that holds tagged fields counts (or, for
  * a button outside any form, a document that holds some): the "Apply now" of a posting and a footer's subscribe form
- * are none of ours. Never captured: file contents (the name only), consent (a checkbox or a question that says
- * so, as the fill plan's rule has it, or a choice whose value does), passwords (never tagged).
+ * are none of ours. A button that says submit in a document that held tagged fields, none of them left (a read-only
+ * review step), counts too, with nothing captured (`held`). Never captured: file contents (the name only), consent (a
+ * checkbox or a question that says so, as the fill plan's rule has it, or a choice whose value does), passwords
+ * (never tagged).
+ * A click on Next, Continue, Review or Save and continue (a step of a multi-step form) hands `onStep` what the step
+ * holds, by the same rules: it only reads, and it is never a submit.
  * armChange then watches the page for what a confirmation looks like when the site does not navigate: most of its
  * text replaced, or a dialog opening.
  */
 
 const SUBMIT_TEXT = /\b(submit( application)?|send application|apply now|finish( application)?|complete application)\b/i;
 const NOT_SUBMIT_TEXT = /^\s*(next|continue)\b/i;
+const STEP_TEXT = /^\s*(next|continue|review)\b|\bsave\s*(and|&)\s*continue\b/i;
 const NATIVE = "button[type=submit], input[type=submit], input[type=image], button:not([type])";
 const DIALOG = "[role=dialog], [role=alertdialog], dialog[open], [aria-modal=true]";
 const ONCE_MS = 1000;    // a click and the submit event it causes
@@ -62,6 +67,16 @@ export function submitButton(path: EventTarget[]): HTMLElement | null {
   return null;
 }
 
+/** The button a click lands on, when it moves a multi-step form on (Next, Continue, Review, Save and continue). */
+export function stepButton(path: EventTarget[]): HTMLElement | null {
+  for (const el of path) {
+    if (!(el instanceof HTMLElement) || !el.matches(`${NATIVE}, button, [role=button], input[type=button]`)) continue;
+    if ((el as HTMLButtonElement).disabled || el.getAttribute("aria-disabled") === "true") return null;
+    return STEP_TEXT.test(labelOf(el)) ? el : null;
+  }
+  return null;
+}
+
 /** Every tagged field of this document as the snapshot reads it now. */
 export function capture(doc: Document = document): Omit<SubmitMessage, "kind"> {
   const set = valuesSet();
@@ -82,20 +97,35 @@ export function capture(doc: Document = document): Omit<SubmitMessage, "kind"> {
   return { doc: DOC, url: doc.location.href, values, fields };
 }
 
-/** Calls `cb` with what the frame holds each time the user submits (see above). Returns stop. */
-export function watchSubmit(cb: (m: Omit<SubmitMessage, "kind">) => void, doc: Document = document): () => void {
+/** Calls `cb` with what the frame holds each time the user submits, and `onStep` each time the user moves a multi-step
+ *  form on (see above). Returns stop. */
+export function watchSubmit(cb: (m: Omit<SubmitMessage, "kind">) => void, doc: Document = document,
+  onStep?: (m: Omit<StepMessage, "kind">) => void): () => void {
   let last = -Infinity;
-  const fire = (): void => {
+  /** `held`: the document held tagged fields, perhaps none left: a submit with nothing captured counts. */
+  const fire = (held = false): void => {
     const now = Date.now();
     if (now - last < ONCE_MS) return;
     const m = capture(doc);
-    if (!Object.keys(m.fields).length) return;
+    const empty = !Object.keys(m.fields).length;
+    if (empty && !held) return;
     last = now;
-    cb(m);
+    cb(empty ? { ...m, held: true } : m);
   };
+  const says = (el: HTMLElement | null | undefined): boolean => !!el && SUBMIT_TEXT.test(labelOf(el)) && heldFields();
   const onClick = (e: Event): void => {
-    const button = e.isTrusted ? submitButton(e.composedPath()) : null;
-    if (button && holdsFields(button, doc)) fire();
+    if (!e.isTrusted) return;
+    const path = e.composedPath();
+    const button = submitButton(path);
+    if (button) {
+      if (holdsFields(button, doc)) fire();
+      else if (says(button)) fire(true);
+      return;
+    }
+    const step = onStep ? stepButton(path) : null;
+    if (!step || !holdsFields(step, doc)) return;
+    const m = capture(doc);
+    if (Object.keys(m.fields).length) onStep!(m);
   };
   const onSubmit = (e: Event): void => {
     // The browser itself fires a form's submit event, trusted, even when a script clicked the button: only the user's
@@ -104,6 +134,7 @@ export function watchSubmit(cb: (m: Omit<SubmitMessage, "kind">) => void, doc: D
     const by =(e as SubmitEvent).submitter;
     if (by && NOT_SUBMIT_TEXT.test(labelOf(by))) return;
     if (holdsFields(e.target instanceof Element ? e.target : null, doc)) fire();
+    else if (says(by)) fire(true);
   };
   doc.addEventListener("click", onClick, true);
   doc.addEventListener("submit", onSubmit, true);

@@ -37,6 +37,8 @@ export interface AppDeps {
   autoFill(tabId: number): boolean;
   /** The tab was linked to this job (resume.ts learns its résumé's state). */
   linked?(tabId: number, job: AppJob): void;
+  /** The tab's link was dropped (a relink, Change, another site): what record.ts kept of its form's steps goes. */
+  unlinked?(tabId: number): void;
   /** Just before a plan (resume.ts: the résumé goes first when it is ready). May replace a frame's form with what
    *  the frame shows afterwards; never throws. */
   beforePlan?(tabId: number, job: AppJob, frames: Map<number, FormMessage>): Promise<void>;
@@ -186,7 +188,7 @@ export class AppSessions {
     if (frameId === undefined || frameId === 0) {
       // another site's page (not a step of the same one) is another application: it links again, in the normal order
       const site = url ? siteOf(url) : undefined, was = app.site ?? (app.last ? siteOf(app.last.url) : undefined);
-      if (site && was && site !== was) { app.job = undefined; app.links++; app.version++; }
+      if (site && was && site !== was) { app.job = undefined; app.links++; app.version++; this.deps.unlinked?.(tabId); }
       if (site) app.site = site;
       app.frames.clear();
       app.stopped = false;
@@ -207,6 +209,7 @@ export class AppSessions {
     app.job = undefined;
     app.links++;
     app.version++;
+    this.deps.unlinked?.(tabId);
     if (unionFields(app.frames).length) void this.linkTab(tabId, app);
     return this.pump(tabId, app);
   }
@@ -221,6 +224,7 @@ export class AppSessions {
     app.job = undefined;
     app.links++;
     app.version++;
+    this.deps.unlinked?.(tabId);
     const gen = app.links;
     this.forgetStart(key);
     this.set(tabId, app, { status: "linking", error: undefined });
@@ -389,7 +393,10 @@ export class AppSessions {
 
   private async cycle(tabId: number, app: App): Promise<void> {
     app.seen = app.version;
-    if (!unionFields(app.frames).length) return;   // the forms went away: nothing to link or fill
+    if (!unionFields(app.frames).length) {   // the forms went away: nothing to link or fill; the panel shows the job only
+      this.deps.changed(tabId);
+      return;
+    }
     // relinked meanwhile ("dropped"): the pump runs this again; failed: the error shows until the next form
     if (app.job === undefined && await this.linkTab(tabId, app) !== "linked") return;
     const job = app.job;

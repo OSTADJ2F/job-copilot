@@ -337,6 +337,13 @@ def test_content_script_wiring(browser, dom_bundle):
         p.click("#ap")
         assert p.evaluate("window.__msgs.filter((m) => m.kind === 'apply_clicked').map((m) => m.url)") == [url]
         assert p.url == url + "#top"                                        # and the link still did its job
+        # a Next click sends what the step holds (read only; never a submit)
+        p.evaluate("""() => document.querySelector('[data-jc-id]').closest('form, body')
+            .insertAdjacentHTML('beforeend', '<button type=button id=nx>Next</button>')""")
+        p.click("#nx")
+        steps = p.evaluate("window.__msgs.filter((m) => m.kind === 'step')")
+        assert len(steps) == 1 and steps[0]["values"][name["id"]] == "My Own" and steps[0]["doc"] == sent["doc"]
+        assert not [m for m in p.evaluate("window.__msgs") if m["kind"] == "submit"]
     finally:
         ctx.close()
 

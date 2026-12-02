@@ -367,6 +367,8 @@ const described = new Map<string, Field>();
 const watchers: ((fields: Field[]) => void)[] = [];
 /** The field as a snapshot in this frame last described it. */
 export const describedField = (id: string): Field | undefined => described.get(id);
+/** A snapshot of this document has tagged fields (an application form), whether or not they are still on the page. */
+export const heldFields = (): boolean => described.size > 0;
 /** `cb` gets every snapshot's fields in this frame, once they carry their IDs. */
 export const onDescribed = (cb: (fields: Field[]) => void): void => { watchers.push(cb); };
 

@@ -45,8 +45,14 @@ export interface FormMessage {
 }
 /** What a frame held in one field when the user clicked submit. `source`: the plan source the extension filled it from. */
 export interface CapturedField { label: string; kind: FieldKind; source?: Source; user_edited: boolean; options?: string[]; }
-/** Content (any frame) to background: the user submitted; the frame's field values (never files' contents or consent). */
-export interface SubmitMessage { kind: "submit"; doc: string; url: string; values: Record<string, unknown>; fields: Record<string, CapturedField>; }
+/** Content (any frame) to background: the user submitted; the frame's field values (never files' contents or consent).
+ *  `held`: no tagged field is left on the page (a review step), but this document held some: the steps before count. */
+export interface SubmitMessage {
+  kind: "submit"; doc: string; url: string; values: Record<string, unknown>; fields: Record<string, CapturedField>; held?: boolean;
+}
+/** Content (any frame) to background: the user clicked Next or Continue on a multi-step form; what this step held
+ *  (read only, as a submit's capture is). Never a submit. */
+export interface StepMessage { kind: "step"; doc: string; url: string; values: Record<string, unknown>; fields: Record<string, CapturedField>; }
 /** Content to background: the page changed a lot after a submit (most of its text, or a dialog): its visible text. */
 export interface PageChangedMessage { kind: "page_changed"; text: string; }
 /** Content to background: one part of a file to upload, for the tab's job (the reply is FileReply). */
@@ -62,7 +68,7 @@ export type FileReply = ({ ok: true } & FilePart) | { ok: false; error: string }
 export interface RestoredMessage { kind: "restored"; doc: string; restored: AttachReply["restored"]; }
 /** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
 export type ContentMessage = PageMessage | FormMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
-  | ({ kind: "field_fix" } & FixRequest) | FileRequest | RestoredMessage | SubmitMessage | PageChangedMessage;
+  | ({ kind: "field_fix" } & FixRequest) | FileRequest | RestoredMessage | SubmitMessage | StepMessage | PageChangedMessage;
 /** Background to a frame: attach the job's résumé (the tailored one, or the master with `original`) to file field
  *  `id` of document `doc`. `restore`: then put back the fields the site's parser overwrote; `snapshot`: reply with
  *  the frame's fields as they are afterwards; `force`: even over a file the user chose (the panel asked). */
