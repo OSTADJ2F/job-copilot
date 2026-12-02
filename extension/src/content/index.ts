@@ -3,7 +3,8 @@ import { trackUserEdits } from "./edits";
 import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
 import { FormSession, watchApplyClicks } from "./session";
-import { attachCommand, outlineCommand } from "./upload";
+import { DOC } from "./fill";
+import { attachCommand, outlineCommand, trackFilePicks, type Later } from "./upload";
 import { waitForNewText } from "./wait";
 import type {
   AttachReply, ContentMessage, FileReply, FileRequest, FixAction, FixRequest, FrameCommand, PageMessage,
@@ -59,14 +60,17 @@ const filePart = (req: FileRequest): Promise<FileReply | null> =>
   chrome.runtime.sendMessage(req satisfies ContentMessage).catch(() => null);
 
 trackUserEdits();
+trackFilePicks();
 const session = new FormSession(document, { frame, send });
+/** Restores after the attach replied run in the session's turn too; what they put back goes to the background. */
+const later: Later = { run: (work) => session.run(work), report: (restored) => send({ kind: "restored", doc: DOC, restored }) };
 chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   if (m?.kind === "fill") {
     session.fill(m.items, ask, m.doc).then(reply, () => reply([]));   // a plan for another document does nothing
     return true;   // replies once the fills are done
   }
   if (m?.kind === "attach") {   // in the session's turn: reads and fills wait until the page has settled after it
-    frame().then((n) => session.run(() => attachCommand(m, filePart, n)))
+    frame().then((n) => session.run(() => attachCommand(m, filePart, n, { later })))
       .then(reply, (e) => reply({ ok: false, error: String(e), restored: [] } satisfies AttachReply));
     return true;
   }

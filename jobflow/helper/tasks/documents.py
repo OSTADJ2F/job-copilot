@@ -222,30 +222,41 @@ def _read_b64(path: Path) -> str:
     return base64.b64encode(path.read_bytes()).decode("ascii")
 
 
-async def _encoded(key: tuple, path: Path) -> str:
-    """The file's base64, read again only when its mtime or size changed."""
+def _version(path: Path) -> tuple[int, int]:
     try:
         st = path.stat()
     except OSError:
         raise HelperError(f"{path.name} is missing", "bad_request") from None
-    hit = _B64.get(key)
-    if hit is not None and hit[:2] == (st.st_mtime_ns, st.st_size):
+    return st.st_mtime_ns, st.st_size
+
+
+async def _encoded(key: tuple, path: Path) -> tuple[str, str]:
+    """The file's base64 and its version, "<mtime_ns>-<size>", read again only when the version changed. A file
+    replaced while it is read (a revert renders a new one) is read again, so the base64 always matches its version."""
+    for _ in range(3):
+        version = _version(path)
+        hit = _B64.get(key)
+        if hit is not None and hit[:2] == version:
+            _B64.move_to_end(key)
+            return hit[2], "%d-%d" % version
+        b64 = await asyncio.to_thread(_read_b64, path)
+        if _version(path) != version:
+            continue
+        _B64[key] = (*version, b64)
         _B64.move_to_end(key)
-        return hit[2]
-    b64 = await asyncio.to_thread(_read_b64, path)
-    _B64[key] = (st.st_mtime_ns, st.st_size, b64)
-    _B64.move_to_end(key)
-    while len(_B64) > _B64_MAX:
-        _B64.popitem(last=False)
-    return b64
+        while len(_B64) > _B64_MAX:
+            _B64.popitem(last=False)
+        return b64, "%d-%d" % version
+    raise HelperError(f"{path.name} keeps changing; try again", "bad_request")
 
 
 @handler("file")
 async def file_handler(ctx: Ctx, msg: dict) -> dict:
     """One part of a file to upload: {job_id, which: "resume"|"cover", part, format?: "pdf"|"docx", original?}
-    -> {name, mime, part, parts, b64}, each part at most PART_CHARS base64 characters. "resume" is the job's
-    tailored résumé, once tailor.json says ready; with original, the master résumé (as a PDF rendered once and
-    cached, or the .docx itself). "cover" is the job's cover-letter.pdf."""
+    -> {name, mime, part, parts, version, b64}, each part at most PART_CHARS base64 characters, cut from the
+    file version named by `version`, so parts of two versions are never joined. "resume" is the job's tailored
+    résumé, once tailor.json says ready; with original, the master résumé (as a PDF rendered once and cached, or
+    the .docx itself). "cover" is the job's cover-letter.pdf."""
     job_id = _job_id(ctx, msg, "file")
     which, part = msg.get("which"), msg.get("part")
     fmt, original = msg.get("format") or "pdf", msg.get("original", False)
@@ -258,9 +269,9 @@ async def file_handler(ctx: Ctx, msg: dict) -> dict:
     if which == "cover" and (fmt != "pdf" or original):
         raise HelperError("the cover letter is sent as a PDF", "bad_request")
     path = await _source(ctx, job_id, which, fmt, original)
-    b64 = await _encoded((str(ctx.home), job_id, which, fmt, original), path)
+    b64, version = await _encoded((str(ctx.home), job_id, which, fmt, original), path)
     parts = max(1, -(-len(b64) // PART_CHARS))
     if part >= parts:
         raise HelperError(f"part {part} is past the last part ({parts - 1})", "bad_request")
     return {"name": file_name(ctx.home, which, fmt), "mime": MIME[fmt], "part": part, "parts": parts,
-            "b64": b64[part * PART_CHARS:(part + 1) * PART_CHARS]}
+            "version": version, "b64": b64[part * PART_CHARS:(part + 1) * PART_CHARS]}

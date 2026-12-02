@@ -33,6 +33,8 @@ export interface AppDeps {
   changed(tabId: number): void;
   /** Auto-fill is on for this tab's site (Task 21; on by default). */
   autoFill(tabId: number): boolean;
+  /** The tab was linked to this job (resume.ts learns its résumé's state). */
+  linked?(tabId: number, job: AppJob): void;
   /** Just before a plan (resume.ts: the résumé goes first when it is ready). May replace a frame's form with what
    *  the frame shows afterwards; never throws. */
   beforePlan?(tabId: number, job: AppJob, frames: Map<number, FormMessage>): Promise<void>;
@@ -293,6 +295,7 @@ export class AppSessions {
       app.job = job;
       app.linking = undefined;
       this.set(tabId, app, job ? { status: "idle", job } : { status: "unlinked" });
+      if (job) this.deps.linked?.(tabId, job);
       return "linked";
     }, (e): LinkEnd => {
       if (gen !== app.links) return "dropped";
@@ -346,7 +349,10 @@ export class AppSessions {
     const planned = new Map(app.frames);   // each frame's document as planned
     const fields = unionFields(planned);
     const asked = key(planned);
-    if (!fields.length) return;
+    if (!fields.length) {   // the form went away while the résumé went in
+      this.set(tabId, app, { status: "idle" });
+      return;
+    }
     let items: PlanItem[];
     try {
       const r = (await this.deps.ask("fill_plan", { job_id: job.job_id, fields, has_password: password })) as { items?: PlanItem[] };

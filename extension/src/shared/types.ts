@@ -47,12 +47,16 @@ export interface FormMessage {
 export interface FileRequest {
   kind: "file"; job_id: number; which: "resume" | "cover"; part: number; format: "pdf" | "docx"; original: boolean;
 }
-/** One part of a file from the helper: `b64` is a slice of the whole file's base64, `parts` slices in all. */
-export interface FilePart { name: string; mime: string; part: number; parts: number; b64: string; }
+/** One part of a file from the helper: `b64` is a slice of the whole file's base64, `parts` slices in all, cut
+ *  from the file version `version` ("<mtime_ns>-<size>"): parts of two versions never belong together. */
+export interface FilePart { name: string; mime: string; part: number; parts: number; version: string; b64: string; }
 export type FileReply = ({ ok: true } & FilePart) | { ok: false; error: string };
+/** Content to background: fields of document `doc` put back after the site's résumé parser wrote them again, after
+ *  the attach command had replied (a slow parser). */
+export interface RestoredMessage { kind: "restored"; doc: string; restored: AttachReply["restored"]; }
 /** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
 export type ContentMessage = PageMessage | FormMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
-  | ({ kind: "field_fix" } & FixRequest) | FileRequest;
+  | ({ kind: "field_fix" } & FixRequest) | FileRequest | RestoredMessage;
 /** Background to a frame: attach the job's résumé (the tailored one, or the master with `original`) to file field
  *  `id` of document `doc`. `restore`: then put back the fields the site's parser overwrote; `snapshot`: reply with
  *  the frame's fields as they are afterwards; `force`: even over a file the user chose (the panel asked). */
@@ -60,9 +64,11 @@ export interface AttachCommand {
   kind: "attach"; doc: string; id: string; job_id: number; original: boolean; restore: boolean; snapshot: boolean; force: boolean;
 }
 /** What attaching did: the file name the field shows, the fields set again after the parser (ok: they show our
- *  value again), and with `snapshot`, the frame's fields. */
+ *  value again), and with `snapshot`, the frame's fields. `removed`: the file went in and the site took it out of
+ *  the field again (the page was still settled and restored). */
 export interface AttachReply {
-  ok: boolean; name?: string; error?: string; restored: { id: string; ok: boolean; error?: string }[]; fields?: Field[];
+  ok: boolean; name?: string; error?: string; removed?: boolean; restored: { id: string; ok: boolean; error?: string }[];
+  fields?: Field[];
 }
 /** Background to one frame: fill these items, planned for document `doc` (the reply is ItemResult[]), scroll a
  *  field into view, attach the résumé (AttachReply), or outline a field of document `doc`. */
@@ -112,11 +118,13 @@ export interface ResumeView {
   /** The block of the revert in flight; the last revert's refusal. */
   reverting?: string;
   revertError?: { block_id: string; message: string };
-  /** The tab's résumé field: being attached, the file name it was given (`original`: the master résumé), or why not. */
+  /** The tab's résumé field: being attached, the file name it was given (`original`: the master résumé), or why not;
+   *  `removed`: the site took the file out of the field again. */
   attaching?: boolean;
   attached?: string;
   original?: boolean;
   attachError?: string;
+  removed?: boolean;
   /** Workday's "Autofill with Resume" step is showing. */
   autofillStep?: boolean;
 }

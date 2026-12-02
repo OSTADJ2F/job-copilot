@@ -176,6 +176,7 @@ const apps = new AppSessions({
   fill: fillFrame,
   changed: () => void pushToPanels(),
   autoFill: () => true,   // Task 21: per-site setting
+  linked: (tabId, job) => resumes.linked(tabId, job),
   beforePlan: (tabId, job, frames) => resumes.beforePlan(tabId, job, frames),   // the résumé first, when ready
 });
 
@@ -227,6 +228,9 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
     case "file":   // a part of the résumé for a frame's upload, for the tab's own job
       resumes.file(tabId, m).then(reply, (e) => reply({ ok: false, error: String(e) }));
       return true;
+    case "restored":   // fields a frame put back after a slow résumé parser
+      resumes.restored(tabId, frameId, m);
+      return undefined;
     default:
       return undefined;
   }

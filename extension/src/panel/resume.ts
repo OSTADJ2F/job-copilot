@@ -62,17 +62,19 @@ function editList(r: ResumeView, tabId: number, send: (c: PanelCommand) => void)
   return ul;
 }
 
-/** The section for the job's résumé; null before any tailoring. `send` goes to the background. */
+/** The section for the job's résumé; null before any tailoring. `send` goes to the background. Use original résumé
+ *  is always offered; Retry only once tailoring failed. */
 export function resumeSection(r: ResumeView, tabId: number, jobId: number, send: (c: PanelCommand) => void): HTMLElement | null {
   if (r.state === "none") return null;
   const box = el("section", "resume");
+  const failed = r.state === "failed" || r.state === "interrupted";
+  const original = button("Use original résumé", failed ? "save" : "link", () => send({ kind: "resume_original", tabId }));
   if (r.state === "running") {
     box.append(el("p", "status", r.autofillStep ? "Résumé: Wait for the tailored résumé before continuing"
       : "Résumé: Tailored résumé in progress…"));
-  } else if (r.state === "failed" || r.state === "interrupted") {
+  } else if (failed) {
     const actions = el("div", "actions");
-    actions.append(button("Retry", "save", () => send({ kind: "resume_retry", tabId })),
-      button("Use original résumé", "save", () => send({ kind: "resume_original", tabId })));
+    actions.append(button("Retry", "save", () => send({ kind: "resume_retry", tabId })), original);
     box.append(failure(r), actions);
   } else {
     const line = el("p", "");
@@ -95,6 +97,8 @@ export function resumeSection(r: ResumeView, tabId: number, jobId: number, send:
   }
   if (r.attaching) box.append(el("p", "status", "Attaching the résumé…"));
   else if (r.attached) box.append(el("p", "note", r.original ? "Attached your original résumé" : `Attached ${r.attached}`));
+  else if (r.removed) box.append(el("p", "error", "This site removed the file; attach it yourself"));
   if (r.attachError && !r.attaching) box.append(el("p", "error", `Couldn't attach it: ${r.attachError}`));
+  if (!failed) box.append(original);
   return box;
 }

@@ -1,29 +1,29 @@
 import type {
   AppJob, AppView, AttachCommand, AttachReply, Field, FilePart, FileReply, FileRequest, FormMessage, FrameCommand,
-  ResumeEdit, ResumeView,
+  RestoredMessage, ResumeEdit, ResumeView,
 } from "../shared/types";
+import { markRestored, resumeFieldOf } from "./resume-fields";
 import { toTabError, unionFields } from "./session";
+
+export { markRestored, RESTORED, resumeFieldOf } from "./resume-fields";
 
 /*
  * The tailored résumé in the background (spec §6.3 step 1). Per job: its state, asked once of the helper
- * (resume_diff) when a form with a résumé field is about to be planned and followed from then on through the
- * helper's resume_status events, and its edits once the panel asks to compare. Per tab: what its résumé field got.
+ * (resume_diff) as soon as a tab links to the job and followed from then on through the helper's resume_status
+ * events, and its edits once the panel asks to compare. Per tab: what its résumé field (resume-fields.ts) got.
  * On a form page:
  * - ready when a plan is about to be made: the résumé is attached first, the page settles (a site's parser fills
  *   fields from it), and the plan is made from the frame's fields as they are then (the parser's values included);
- * - not ready: the plan goes ahead at once and the résumé field is outlined red. When resume_status says ready, the
- *   frame showing the tab's résumé field (in the document it shows now) attaches it and puts back what the parser
- *   overwrote. Every later ready (a revert, a retry) attaches the new file again.
- * A field already holding a file is never given one by itself; a field the user picked a file for is refused by
- * the frame unless the user asked (Use original résumé).
- * The résumé field: a file field whose label or accept names a résumé or CV, else the only file field; never one
- * labelled cover letter. Everything outside comes in through ResumeDeps, so this runs in tests.
+ * - not ready: the plan goes ahead at once and an empty résumé field is outlined red. When resume_status says ready,
+ *   the frame showing the tab's résumé field (in the document it shows now) attaches it and puts back what the
+ *   parser overwrote, then and later (a slow parser: `restored`). Every later ready (a revert, a retry) attaches the
+ *   new file again.
+ * A field already holding a file is never given one by itself, unless it is the one attached here for the job the
+ * tab was linked to before; the frame refuses a field with the user's own file unless the user asked (Use original
+ * résumé). Everything outside comes in through ResumeDeps, so this runs in tests.
  */
 
-const RESUME = /r[eé]sum[eé]|\bcv\b|curriculum/i;
-const COVER = /cover\s*letter/i;
 const STATES = new Set<string>(["none", "running", "ready", "failed", "interrupted"]);
-export const RESTORED = "restored after the site read your résumé";
 
 /** The helper's resume_status event, or a resume_diff / prepare / resume_revert reply. */
 export interface ResumeStatus {
@@ -47,42 +47,15 @@ type JobPart = Pick<ResumeView, "state" | "changes" | "error" | "code" | "reset_
 interface TabPart {
   /** The job whose résumé this tab's form gets: set once a plan is about to be made. */
   armed?: number;
-  /** "<frame>:<doc>" the résumé was last attached in. */
-  attachedIn?: string;
+  /** The job and "<frame>:<doc>" a file was last attached for (one the site then removed included). */
+  attachedIn?: { job: number; at: string };
   attaching?: boolean;
   attached?: string;
   original?: boolean;
   attachError?: string;
+  removed?: boolean;
 }
 type AttachOptions = Pick<AttachCommand, "original" | "restore" | "snapshot" | "force">;
-
-export function resumeFieldOf(fields: Field[]): Field | undefined {
-  const files = fields.filter((f) => f.kind === "file");
-  const allowed = files.filter((f) => !COVER.test(f.label));
-  return allowed.find((f) => RESUME.test(f.label) || RESUME.test(f.accept ?? ""))
-    ?? (files.length === 1 ? allowed[0] : undefined);
-}
-
-/** The view once fields were put back after a résumé parser: back ones amber (RESTORED), ones that would not go
- *  back red; each moves out of the list and count it was in. */
-export function markRestored(view: AppView, frame: number, restored: AttachReply["restored"], fields: Field[]): AppView {
-  const labels = new Map(fields.map((f) => [f.id, f.label || f.id]));
-  let { amber, red } = view;
-  const counts = view.counts && { ...view.counts };
-  for (const r of restored) {
-    const was = amber.some((a) => a.id === r.id) ? "amber" : red.some((x) => x.id === r.id) ? "red" : "filled";
-    amber = amber.filter((a) => a.id !== r.id);
-    red = red.filter((x) => x.id !== r.id);
-    const at = { id: r.id, frame, label: labels.get(r.id) ?? r.id };
-    if (r.ok) amber = [...amber, { ...at, reason: RESTORED }];
-    else red = [...red, { ...at, why: r.error ?? "value did not stick" }];
-    if (counts) {
-      counts[was] = Math.max(0, counts[was] - 1);
-      counts[r.ok ? "amber" : "red"]++;
-    }
-  }
-  return { ...view, amber, red, ...(counts ? { counts } : {}) };
-}
 
 /** An error's message without its "code: " prefix (RequestTracker adds it). */
 function message(e: unknown): string {
@@ -98,6 +71,7 @@ export class Resumes {
   private tabs = new Map<number, TabPart>();
   /** Per job, the statuses heard so far: a reply asked for before the latest one never overwrites it. */
   private heard = new Map<number, number>();
+  private asking = new Map<number, Promise<JobPart | undefined>>();   // per job, its first resume_diff in flight
 
   constructor(private readonly deps: ResumeDeps) {}
 
@@ -108,11 +82,24 @@ export class Resumes {
     const tab = this.tabs.get(tabId) ?? {};
     const autofill = [...(this.deps.frames(tabId)?.values() ?? [])].some((m) => m.autofill);
     return { ...view, resume: defined<ResumeView>({ ...job, attaching: tab.attaching || undefined, attached: tab.attached,
-      original: tab.original || undefined, attachError: tab.attachError, autofillStep: autofill || undefined }) };
+      original: tab.original || undefined, attachError: tab.attachError, removed: tab.removed || undefined,
+      autofillStep: autofill || undefined }) };
   }
 
   remove(tabId: number): void {
     this.tabs.delete(tabId);
+  }
+
+  /** The tab was linked to a job: its résumé's state is learnt now, résumé field or not. */
+  linked(_tabId: number, job: AppJob): void {
+    void this.known(job.job_id);
+  }
+
+  /** Fields a frame put back after the attach command had replied (a slow parser), for the document it still shows. */
+  restored(tabId: number, frameId: number, m: RestoredMessage): void {
+    const frames = this.deps.frames(tabId);
+    if (frames?.get(frameId)?.doc !== m.doc || !Array.isArray(m.restored) || !m.restored.length) return;
+    this.deps.amend(tabId, (v) => markRestored(v, frameId, m.restored, unionFields(frames)));
   }
 
   /** The helper's resume_status event. Ready: each tab applying for the job gets the new file. */
@@ -127,25 +114,29 @@ export class Resumes {
     this.ready(jobId);
   }
 
-  /** Before the tab's plan: attaches the résumé when it is ready and the résumé field has no file yet, and gives
-   *  the plan that frame's fields as they are afterwards; else outlines the field red. Never throws. */
+  /** Before the tab's plan: attaches the résumé when it is ready and the résumé field has no file yet (or only the
+   *  one attached here for another job), and gives the plan that frame's fields as they are afterwards; an empty
+   *  field waiting for it is outlined red. Never throws. */
   async beforePlan(tabId: number, job: AppJob, frames: Map<number, FormMessage>): Promise<void> {
     try {
-      this.tab(tabId).armed = job.job_id;
+      const tab = this.tab(tabId);
+      tab.armed = job.job_id;
       const field = resumeFieldOf(unionFields(frames));
       if (!field) return;
       const state = (await this.known(job.job_id))?.state;
       const doc = frames.get(field.frame)?.doc;
       if (doc === undefined) return;
+      const here = tab.attachedIn?.at === `${field.frame}:${doc}`;   // a file went in here (perhaps for another job)
+      if (here && tab.attachedIn?.job === job.job_id) return;
+      if (field.value && !here) return;                               // the user's own file
       if (state !== "ready") {
-        void this.deps.send(tabId, field.frame, { kind: "outline", doc, id: field.id, color: "red" });
+        if (!field.value) void this.deps.send(tabId, field.frame, { kind: "outline", doc, id: field.id, color: "red" });
         return;
       }
-      if (field.value || this.tab(tabId).attachedIn === `${field.frame}:${doc}`) return;   // it holds a file
       const reply = await this.attach(tabId, job.job_id, field, doc,
         { original: false, restore: false, snapshot: true, force: false });
       const m = frames.get(field.frame);
-      if (reply?.ok && reply.fields && m?.doc === doc) frames.set(field.frame, { ...m, fields: reply.fields });
+      if ((reply.ok || reply.removed) && reply.fields && m?.doc === doc) frames.set(field.frame, { ...m, fields: reply.fields });
     } catch (e) {
       console.debug("Job Copilot: attaching the résumé failed", e);
     }
@@ -207,7 +198,7 @@ export class Resumes {
   /** The panel's Use original résumé: the master résumé goes in the résumé field, even over the user's own file. */
   async useOriginal(tabId: number): Promise<void> {
     if (!await this.attachTab(tabId, { original: true, restore: true, snapshot: false, force: true })) {
-      this.tab(tabId).attachError = "no résumé field on this page";
+      Object.assign(this.tab(tabId), { attachError: "no résumé field found on this page", removed: undefined });
       this.deps.changed();
     }
   }
@@ -228,15 +219,24 @@ export class Resumes {
     this.deps.changed();
   }
 
-  /** The job's state: asked of the helper the first time (an event heard meanwhile wins). Undefined: unknown. */
-  private async known(jobId: number): Promise<JobPart | undefined> {
-    if (this.jobs.has(jobId)) return this.jobs.get(jobId);
-    const heard = this.heard.get(jobId) ?? 0;
-    try {
-      const r = (await this.deps.ask("resume_diff", { job_id: jobId })) as ResumeStatus;
-      if ((this.heard.get(jobId) ?? 0) === heard) this.update(jobId, r);
-    } catch { /* unknown: the plan goes ahead */ }
-    return this.jobs.get(jobId);
+  /** The job's state: asked of the helper the first time, once however many ask (an event heard meanwhile wins).
+   *  Undefined: unknown. */
+  private known(jobId: number): Promise<JobPart | undefined> {
+    if (this.jobs.has(jobId)) return Promise.resolve(this.jobs.get(jobId));
+    let p = this.asking.get(jobId);
+    if (!p) {
+      const heard = this.heard.get(jobId) ?? 0;
+      p = (async () => {
+        try {
+          const r = (await this.deps.ask("resume_diff", { job_id: jobId })) as ResumeStatus;
+          if ((this.heard.get(jobId) ?? 0) === heard) this.update(jobId, r);
+        } catch { /* unknown: the plan goes ahead */ }
+        this.asking.delete(jobId);
+        return this.jobs.get(jobId);
+      })();
+      this.asking.set(jobId, p);
+    }
+    return p;
   }
 
   private async loadEdits(jobId: number): Promise<void> {
@@ -278,14 +278,17 @@ export class Resumes {
     const reply: AttachReply = raw && typeof raw === "object" && "ok" in raw ? raw as AttachReply
       : { ok: false, error: "the page changed", restored: [] };
     tab.attaching = false;
-    if (reply.ok) {
-      Object.assign(tab, { attached: reply.name, original: o.original, attachError: undefined, attachedIn: `${field.frame}:${doc}` });
+    if (reply.ok || reply.removed) {   // a file the site took out again is not attached again by itself either
+      tab.attachedIn = { job: jobId, at: `${field.frame}:${doc}` };
+      Object.assign(tab, reply.ok ? { attached: reply.name, original: o.original, attachError: undefined, removed: undefined }
+        : { attached: undefined, original: undefined, attachError: undefined, removed: true });
       const back = reply.restored ?? [];
       if (back.length) {
         this.deps.amend(tabId, (v) => markRestored(v, field.frame, back, unionFields(this.deps.frames(tabId) ?? new Map())));
       }
     } else {
-      Object.assign(tab, { attached: undefined, original: undefined, attachError: reply.error ?? "it did not stick" });
+      Object.assign(tab, { attached: undefined, original: undefined, removed: undefined,
+        attachError: reply.error ?? "it did not stick" });
     }
     this.deps.changed();
     return reply;

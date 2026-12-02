@@ -16,17 +16,18 @@ import { formSignals, hasPassword, snapshotFields } from "./snapshot";
 
 export const QUIET_MS = 1500;
 export const CAP_MS = 10000;
-/** `start`: count from now, as if the tree had just changed (so a page that never changes settles too). */
-export interface SettleOptions { quietMs?: number; capMs?: number; start?: boolean }
+/** `start`: count from now, as if the tree had just changed (so a page that never changes settles too). `all`:
+ *  attribute and text changes count too. */
+export interface SettleOptions { quietMs?: number; capMs?: number; start?: boolean; all?: boolean }
 
 /**
  * Calls `onSettle` once the element tree has stopped changing: no childList change for `quietMs`, or `capMs`
- * after the first change of a burst. Attribute changes never count (the snapshot writes data-jc-*), nor
- * changes made while `busy()` (a snapshot or a fill running), so the session can't feed itself; nor does a
+ * after the first change of a burst. Attribute changes never count (the snapshot writes data-jc-*) unless `all`,
+ * nor changes made while `busy()` (a snapshot or a fill running), so the session can't feed itself; nor does a
  * settle that falls while busy. Returns stop.
  */
 export function watchSettle(doc: Document, onSettle: () => void, busy: () => boolean,
-  { quietMs = QUIET_MS, capMs = CAP_MS, start = false }: SettleOptions = {}): () => void {
+  { quietMs = QUIET_MS, capMs = CAP_MS, start = false, all = false }: SettleOptions = {}): () => void {
   let first = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const fire = (): void => {
@@ -41,7 +42,7 @@ export function watchSettle(doc: Document, onSettle: () => void, busy: () => boo
     timer = setTimeout(fire, Math.max(0, Math.min(quietMs, first + capMs - now)));
   };
   const obs = new MutationObserver(() => { if (!busy()) changed(); });
-  obs.observe(doc, { childList: true, subtree: true });
+  obs.observe(doc, { childList: true, subtree: true, ...(all ? { attributes: true, characterData: true } : {}) });
   if (start) changed();
   return () => { obs.disconnect(); clearTimeout(timer); };
 }

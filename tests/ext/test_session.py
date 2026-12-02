@@ -386,7 +386,8 @@ def test_background_wiring(page_for, dom_bundle):
     p.evaluate(SAY, [form(3, [fld("3:0", "Full name"), fld("3:1", "Email")]) | {"url": url}, 3])
     p.wait_for_function("window.__toFrames.length === 1")
     types = [m["type"] for m in p.evaluate("window.__posted")]
-    assert types == ["ping", "digest", "start_application", "fill_plan"]          # linked through the tab's own digest
+    # linked through the tab's own digest; the job's résumé state is asked for at once (no reply here: it waits)
+    assert types == ["ping", "digest", "start_application", "resume_diff", "fill_plan"]
     tab, frame, cmd = p.evaluate("window.__toFrames[0]")
     assert (tab, frame, cmd["kind"], cmd["doc"], [i["id"] for i in cmd["items"]]) == (7, 3, "fill", "d0", ["3:0", "3:1"])
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'done'")

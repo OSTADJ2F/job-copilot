@@ -80,6 +80,20 @@ def test_fetch_file_assembles_its_parts_in_order(page_for):
         assert p.evaluate(f"__jc.upload.fetchFile({bad}).then(() => 'ok', (e) => 'threw: ' + e.message)").startswith("threw")
 
 
+def test_fetch_file_starts_again_once_when_the_file_changes_between_parts(page_for):
+    p = page_for("plain_article.html")
+    # versions handed out per request: a revert swapped the file after part 0, then it stays
+    p.evaluate("""() => { window.__asked = [];
+      window.__versioned = (versions) => async (part) => { window.__asked.push(part);
+        const v = versions.shift() ?? 'v2';
+        return { ok: true, name: 'R.pdf', mime: 'application/pdf', part, parts: 2, version: v, b64: v === 'v1' ? ['JVBE', 'Rg=='][part] : ['JVBE', 'Ri0y'][part] }; }; }""")
+    got = p.evaluate("__jc.upload.fetchFile(__versioned(['v1', 'v2', 'v2', 'v2']))")
+    assert got["b64"] == "JVBERi0y" and p.evaluate("__asked") == [0, 1, 0, 1]
+    p.evaluate("window.__asked = []")
+    out = p.evaluate("__jc.upload.fetchFile(__versioned(['v1', 'v2', 'v2', 'v3'])).then(() => 'ok', (e) => e.message)")
+    assert out == "the file changed while it was sent; try again" and p.evaluate("__asked") == [0, 1, 0, 1]
+
+
 # ---- putting back what the parser overwrote (content)
 
 def fill(p, *pairs):
@@ -117,6 +131,57 @@ def test_restore_waits_for_a_slow_parser_to_settle(page_for):
     fill(p, ("First Name", "Sam"))
     out = p.evaluate(ATTACH, [by["Resume/CV"]["id"], 500])
     assert out["restored"] == [{"id": by["First Name"]["id"], "ok": True}] and p.input_value("#first_name") == "Sam"
+
+
+SLOW_PARSER = """(mutates) => { const i = document.getElementById('resume'); i.replaceWith(i.cloneNode(true));
+  document.getElementById('resume').addEventListener('change', () => {
+    document.getElementById('first_name').value = 'PARSED';                  // at once, as the fixture's parser does
+    const s = document.createElement('p'); s.textContent = 'Uploading…'; document.body.append(s);
+    setTimeout(() => { document.getElementById('first_name').value = 'LATE';  // after a slow round trip
+      if (mutates) s.remove(); }, 2000); }); }"""
+WATCH = """([id, cap]) => { window.__later = [];
+  return __jc.upload.attachResumeAndRestore(id, 'R.pdf', 'application/pdf', btoa('%PDF'),
+    {quietMs: 200, capMs: cap, later: {run: (work) => work(), report: (r) => window.__later.push(r)}}); }"""
+
+
+def test_restore_watches_a_parser_that_writes_after_two_seconds(page_for):
+    p = page_for("resume_parser.html")
+    p.evaluate(SLOW_PARSER, True)
+    by = fields(p)
+    fill(p, ("First Name", "Sam"))
+    out = p.evaluate(WATCH, [by["Resume/CV"]["id"], 4000])
+    assert out["restored"] == [{"id": by["First Name"]["id"], "ok": True}] and p.input_value("#first_name") == "Sam"
+    p.wait_for_timeout(2600)                                                 # the late write, then its burst settles
+    assert p.input_value("#first_name") == "Sam"
+    assert p.evaluate("window.__later") == []                                # set back again, not reported twice
+    assert mark(p, by["First Name"]["id"]) == AMBER
+
+
+def test_restore_runs_once_more_at_the_cap(page_for):
+    p = page_for("resume_parser.html")
+    p.evaluate(SLOW_PARSER, False)                                           # the late write changes nothing in the tree
+    p.evaluate("""() => { const l = document.getElementById('last_name');
+      setTimeout(() => { l.value = 'LATE'; }, 2100); }""")
+    by = fields(p)
+    fill(p, ("First Name", "Sam"), ("Last Name", "Rivera"))
+    p.evaluate(WATCH, [by["Resume/CV"]["id"], 3000])
+    p.wait_for_timeout(2400)
+    assert p.input_value("#last_name") == "LATE"                             # no change in the tree: not seen yet
+    p.wait_for_function("window.__later.length > 0", timeout=2000)        # reported once its read-back is done
+    assert p.evaluate("window.__later") == [[{"id": by["Last Name"]["id"], "ok": True}]]
+    assert p.input_value("#last_name") == "Rivera"
+    assert p.input_value("#first_name") == "Sam"
+
+
+def test_a_site_that_clears_the_input_still_gets_its_fields_restored(page_for):
+    p = page_for("resume_parser.html")
+    by = fields(p)
+    p.evaluate("() => document.getElementById('resume').addEventListener('change', (e) => { e.target.value = ''; })")
+    fill(p, ("First Name", "Sam"))
+    out = p.evaluate(ATTACH, [by["Resume/CV"]["id"], 100])
+    assert out == {"ok": False, "removed": True, "error": "the site removed the file",
+                   "restored": [{"id": by["First Name"]["id"], "ok": True}]}
+    assert p.input_value("#first_name") == "Sam" and mark(p, by["Resume/CV"]["id"]) == RED
 
 
 def test_restore_skips_user_edited(page_for):
@@ -193,6 +258,36 @@ def test_attach_command_refusals(page_for):
     assert out["ok"] is False and out["error"] == "a cover letter field" and p.evaluate("__asked") == []
 
 
+@pytest.mark.parametrize("target", ["#resume", "label[for=resume]"])
+def test_a_click_without_a_pick_does_not_block_the_attach(page_for, target):
+    p = page_for("resume_parser.html")
+    rid = fields(p)["Resume/CV"]["id"]
+    p.evaluate("__jc.fill.trackUserEdits(); __jc.upload.trackFilePicks()")
+    with p.expect_file_chooser():
+        p.click(target)                                                      # the dialog opens and is cancelled
+    assert p.evaluate("document.getElementById('resume').files.length") == 0
+    assert run_cmd(p, cmd(rid))["ok"] is True
+    assert run_cmd(p, cmd(rid))["ok"] is True                                # our own file is no reason to stop
+
+
+def test_a_file_the_user_picks_during_the_fetch_is_never_overwritten(page_for):
+    p = page_for("resume_parser.html")
+    rid = fields(p)["Resume/CV"]["id"]
+    p.evaluate("__jc.fill.trackUserEdits(); __jc.upload.trackFilePicks()")
+    c = cmd(rid) | {"doc": p.evaluate("__jc.fill.DOC")}
+    p.evaluate("""(c) => { let open; window.__gate = new Promise((r) => { open = r; }); window.__open = open;
+      const get = async (req) => { await window.__gate;
+        return { ok: true, name: 'Sam Rivera - Resume.pdf', mime: 'application/pdf', part: req.part, parts: 1, version: 'v', b64: 'JVBERg==' }; };
+      window.__run = __jc.upload.attachCommand(c, get, 0, {quietMs: 50}); }""", c)
+    with p.expect_file_chooser() as chooser:                                 # meanwhile the user picks their own
+        p.click("#resume")
+    chooser.value.set_files(files=[{"name": "mine.pdf", "mimeType": "application/pdf", "buffer": b"%PDF mine"}])
+    p.evaluate("window.__open()")
+    out = p.evaluate("window.__run")
+    assert out["ok"] is False and "your own file" in out["error"]
+    assert p.evaluate("document.getElementById('resume').files[0].name") == "mine.pdf"
+
+
 def test_outline_command_marks_the_resume_field_red(page_for):
     p = page_for("resume_parser.html")
     rid = fields(p)["Resume/CV"]["id"]
@@ -240,9 +335,20 @@ def test_content_script_attaches_through_the_background(browser, dom_bundle):
         by = {f["label"]: f for f in sent["fields"]}
         out = p.evaluate(COMMAND, [{"kind": "outline", "doc": sent["doc"], "id": by["Resume/CV"]["id"], "color": "red"}])
         assert out is True and mark(p, by["Resume/CV"]["id"]) == RED
+        items = [{"id": by["First Name"]["id"], "action": "fill", "value": "Sam", "source": "profile"},
+                 {"id": by["Last Name"]["id"], "action": "fill", "value": "Rivera", "source": "profile"}]
+        p.evaluate(COMMAND, [{"kind": "fill", "doc": sent["doc"], "items": items}])
+        p.evaluate("""() => document.getElementById('resume').addEventListener('change', () => {   // a late second write
+          const s = document.createElement('p'); s.textContent = 'Uploading…'; document.body.append(s);
+          setTimeout(() => { document.getElementById('last_name').value = 'LATE'; s.remove(); }, 1800); })""")
         out = p.evaluate(COMMAND, [{"kind": "attach", "doc": sent["doc"], "id": by["Resume/CV"]["id"], "job_id": 42,
                                     "original": False, "restore": True, "snapshot": False, "force": False}])
-        assert out == {"ok": True, "name": "Sam Rivera - Resume.pdf", "restored": []}
+        assert out == {"ok": True, "name": "Sam Rivera - Resume.pdf",
+                       "restored": [{"id": by["First Name"]["id"], "ok": True}]}
+        p.wait_for_function("window.__msgs.some((m) => m.kind === 'restored')", timeout=4000)
+        later = next(m for m in p.evaluate("window.__msgs") if m["kind"] == "restored")
+        assert later == {"kind": "restored", "doc": sent["doc"], "restored": [{"id": by["Last Name"]["id"], "ok": True}]}
+        assert p.input_value("#last_name") == "Rivera"
         files = [m for m in p.evaluate("window.__msgs") if m["kind"] == "file"]
         assert [(m["part"], m["job_id"], m["format"]) for m in files] == [(0, 42, "pdf"), (1, 42, "pdf")]
         assert p.evaluate("document.getElementById('resume').files[0].name") == "Sam Rivera - Resume.pdf"
@@ -278,8 +384,11 @@ HARNESS = """(cfg) => {
   apps = new __jc.bg.AppSessions({
     ask,
     fill: async (tab, frame, doc, items) => { log.order.push('fill'); log.fills.push([frame, doc, items.map((i) => i.id)]);
-      return items.map((i) => i.action === 'fill' ? {id: i.id, state: 'filled'} : {id: i.id, state: 'left'}); },
-    openerPosting: async () => null, ownPosting: async () => ({key: 'url:a'}), changed: () => {}, autoFill: () => true,
+      return items.map((i) => i.action === 'fill' ? {id: i.id, state: (window.__cfg.states || {})[i.id] || 'filled'}
+        : {id: i.id, state: 'left'}); },
+    openerPosting: async () => null, ownPosting: async () => window.__cfg.own || {key: 'url:a'}, changed: () => {},
+    autoFill: () => true,
+    linked: (tab, job) => resumes.linked(tab, job),
     beforePlan: (tab, job, frames) => resumes.beforePlan(tab, job, frames),
   });
   window.__apps = apps; window.__resumes = resumes;
@@ -467,6 +576,70 @@ def test_file_parts_go_to_the_helper_for_the_tabs_job(page_for):
     assert len(p.evaluate("window.__log.asks")) == n
 
 
+def test_a_relinked_tab_gets_the_new_jobs_file_in_the_same_document(page_for):
+    with_file = [fld("0:0", "Resume/CV", "file", "Sam Rivera - Resume.pdf", ".pdf,.doc,.docx"), NAME]
+    ready = {"state": "ready", "changes": 1, "edits": [], "reorders": []}
+    p = harness(page_for, {"resume_diff": [ready, ready]}, {"attach": {"ok": True, "name": "Sam Rivera - Resume.pdf",
+                                                                     "restored": [], "fields": with_file}})
+    on_form(p, form([RESUME, NAME]))
+    assert [c["job_id"] for c in sent(p, "attach")] == [42]
+    p.evaluate("""() => { window.__cfg.own = {key: 'url:b'};
+      window.__cfg.replies.start_application = {job_id: 43, title: 'Platform Engineer', company: 'Acme'}; }""")
+    p.evaluate("window.__apps.relink(7)")                                   # another posting in the tab, same form
+    p.evaluate("window.__until(() => window.__log.order.filter((t) => t === 'fill').length === 2)")
+    assert [c["job_id"] for c in sent(p, "attach")] == [42, 43]             # its file replaces the last job's
+    on_form(p, form([*with_file, fld("0:2", "Phone")]))                     # and only once
+    assert len(sent(p, "attach")) == 2
+
+
+def test_without_a_resume_field_the_resume_line_still_shows(page_for):
+    p = harness(page_for, {"resume_diff": {"state": "ready", "changes": 2, "edits": EDITS, "reorders": []}})
+    on_form(p, form([NAME]))
+    assert p.evaluate("window.__log.order") == ["start_application", "resume_diff", "fill_plan", "fill"]
+    assert p.evaluate("window.__view(7).resume") == {"state": "ready", "changes": 2}
+    p.evaluate("window.__resumes.useOriginal(7)")
+    assert sent(p, "attach") == []
+    assert p.evaluate("window.__view(7).resume.attachError") == "no résumé field found on this page"
+
+
+def test_a_field_holding_a_file_is_not_outlined_while_waiting(page_for):
+    p = harness(page_for, {"resume_diff": {"state": "running", "changes": 0, "edits": [], "reorders": []}})
+    on_form(p, form([fld("0:0", "Resume/CV", "file", "mine.pdf"), NAME]))
+    assert p.evaluate("window.__log.order") == ["start_application", "resume_diff", "fill_plan", "fill"]
+
+
+def test_later_restores_turn_amber_and_keep_the_reason(page_for):
+    p = harness(page_for, {"resume_diff": {"state": "running", "changes": 0, "edits": [], "reorders": []},
+                           "fill_plan": {"items": [{"id": "0:1", "action": "fill", "value": "Sam", "source": "inferred",
+                                                    "reason": "from your email"},
+                                                   {"id": "0:2", "action": "fill", "value": "Rivera", "source": "profile"}]}})
+    on_form(p, form([RESUME, NAME, fld("0:2", "Last Name")]))
+    later = {"kind": "restored", "doc": "d0", "restored": [{"id": "0:1", "ok": True}, {"id": "0:2", "ok": True}]}
+    p.evaluate("(m) => window.__resumes.restored(7, 0, m)", later | {"doc": "an earlier page"})   # another document
+    assert p.evaluate("window.__view(7).amber") == [{"id": "0:1", "frame": 0, "label": "First Name", "reason": "from your email"}]
+    p.evaluate("(m) => window.__resumes.restored(7, 0, m)", later)
+    view = p.evaluate("window.__view(7)")
+    assert view["amber"] == [{"id": "0:1", "frame": 0, "label": "First Name", "reason": f"from your email; {RESTORED}"},
+                             {"id": "0:2", "frame": 0, "label": "Last Name", "reason": RESTORED}]
+    assert view["counts"] == {"filled": 0, "amber": 2, "red": 0}
+    p.evaluate("(m) => window.__resumes.restored(7, 0, m)", later)                               # the same again
+    assert p.evaluate("window.__view(7).amber") == view["amber"]
+
+
+def test_a_site_that_removed_the_file_is_not_attached_again(page_for):
+    p = harness(page_for, {"resume_diff": {"state": "ready", "changes": 1, "edits": [], "reorders": []}},
+                {"attach": {"ok": False, "removed": True, "error": "the site removed the file", "restored": [],
+                            "fields": [RESUME, NAME]}})
+    on_form(p, form([RESUME, NAME]))
+    assert len(sent(p, "attach")) == 1
+    assert p.evaluate("window.__view(7).resume") == {"state": "ready", "changes": 1, "removed": True}
+    on_form(p, form([RESUME, NAME, fld("0:2", "Phone")]))                  # the next plan in this document
+    assert len(sent(p, "attach")) == 1
+    p.evaluate("window.__cfg.frames.attach = {ok: true, name: 'Sam Rivera - Resume.pdf', restored: []}")
+    p.evaluate("window.__resumes.useOriginal(7)")                           # the user can still ask for one
+    assert "removed" not in p.evaluate("window.__view(7).resume")
+
+
 def test_workday_autofill_step_says_to_wait(page_for):
     p = harness(page_for, {"resume_diff": {"state": "running", "changes": 0, "edits": [], "reorders": []}})
     on_form(p, form([fld("0:0", "Select files", "file")], autofill=True))
@@ -530,6 +703,11 @@ def test_background_wiring_for_the_resume(page_for, dom_bundle):
     assert (tab, frame, c["doc"], c["id"], c["job_id"], c["restore"]) == (7, 3, "dX", "3:0", 42, True)
     assert any(m.get("event") == "resume_status" for m in p.evaluate("window.__pushes"))   # the panel hears it too
     p.wait_for_function("window.__pushes.at(-1).app.resume.attached === 'Sam Rivera - Resume.pdf'")
+    # a field put back later, after a slow parser, turns amber in the panel
+    p.evaluate(SAY, [{"kind": "restored", "doc": "dX", "restored": [{"id": "3:1", "ok": True}]}, 3])
+    p.wait_for_function("window.__pushes.at(-1).app.amber.length === 1")
+    assert p.evaluate("window.__pushes.at(-1).app.amber[0]") == {"id": "3:1", "frame": 3, "label": "First Name",
+                                                                  "reason": RESTORED}
     # the frame fetches the file's parts through the background
     req = {"kind": "file", "job_id": 42, "which": "resume", "part": 0, "format": "pdf", "original": False}
     assert p.evaluate(SAY, [req, 3]) == {"ok": True, **replies["file"]}
@@ -601,13 +779,19 @@ def test_panel_resume_line_and_compare(page_for):
     ({"state": "failed", "changes": 0, "code": "stale_map", "error": "run `jf resume-map` to confirm"},
      "run jf resume-map", ["Retry", "Use original résumé"]),
     ({"state": "interrupted", "changes": 0}, "Tailoring stopped before it finished", ["Retry", "Use original résumé"]),
-    ({"state": "ready", "changes": 0, "attachError": "not found"}, "Couldn't attach it: not found", []),
+    ({"state": "ready", "changes": 0, "attachError": "not found"}, "Couldn't attach it: not found", ["Use original résumé"]),
     ({"state": "ready", "changes": 1, "attached": "Sam Rivera - Resume.pdf", "original": True},
      "Attached your original résumé", []),
+    ({"state": "ready", "changes": 1, "removed": True}, "This site removed the file; attach it yourself",
+     ["Use original résumé"]),
+    ({"state": "running", "changes": 0}, "Tailored résumé in progress…", ["Use original résumé"]),
 ])
 def test_panel_resume_states(page_for, r, shows, buttons):
     p = page_for("plain_article.html")
     assert shows in section(p, r)
+    failed = r["state"] in ("failed", "interrupted")
+    assert p.get_by_role("button", name="Retry").count() == (1 if failed else 0)   # Retry only after a failure
+    assert p.get_by_role("button", name="Use original résumé").count() == 1        # always there to choose
     for name in buttons:
         p.get_by_role("button", name=name).click()
     kinds = {"Retry": "resume_retry", "Use original résumé": "resume_original"}

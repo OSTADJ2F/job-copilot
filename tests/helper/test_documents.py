@@ -156,6 +156,40 @@ async def test_a_file_is_read_once_for_all_its_parts(ctx_job, monkeypatch):
     assert len(reads) == 3
 
 
+def version_of(path) -> str:
+    st = path.stat()
+    return f"{st.st_mtime_ns}-{st.st_size}"
+
+
+async def test_every_part_names_the_file_version_it_was_cut_from(ctx_job, fake_render):
+    folder = ready(ctx_job, pdf=os.urandom(1_200_000))
+    first = version_of(folder / "resume.pdf")
+    assert [(await get(ctx_job, part=i))["result"]["version"] for i in range(2)] == [first, first]
+    (folder / "resume.pdf").write_bytes(b"%PDF after a revert")              # a revert swapped the file mid-way
+    r = (await get(ctx_job, part=0))["result"]
+    assert r["version"] == version_of(folder / "resume.pdf") != first
+    assert base64.b64decode(r["b64"]) == b"%PDF after a revert"
+    r = (await get(ctx_job, original=True))["result"]                        # the original's render: the same
+    assert r["version"] == version_of(ctx_job.home / "data" / "resume-original.pdf")
+
+
+async def test_a_file_replaced_while_it_is_read_is_read_again(ctx_job, monkeypatch):
+    folder = ready(ctx_job, pdf=b"%PDF old")
+    real, reads = documents._read_b64, []
+
+    def swapped_once(path):
+        reads.append(path)
+        out = real(path)
+        if len(reads) == 1:                                                 # replaced just after this read
+            (folder / ".new.pdf").write_bytes(b"%PDF new, longer")
+            os.replace(folder / ".new.pdf", folder / "resume.pdf")
+        return out
+    monkeypatch.setattr(documents, "_read_b64", swapped_once)
+    r = (await get(ctx_job))["result"]
+    assert base64.b64decode(r["b64"]) == b"%PDF new, longer" and len(reads) == 2
+    assert r["version"] == version_of(folder / "resume.pdf")
+
+
 async def test_the_cache_keeps_four_files(ctx_job, fake_render):
     ready(ctx_job)
     folder = store.job_folder(ctx_job.conn, ctx_job.job_id)
