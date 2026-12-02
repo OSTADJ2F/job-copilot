@@ -198,6 +198,123 @@ def test_find_soffice_prefers_path_then_standard_locations(monkeypatch, tmp_path
     assert render._find_soffice() is None
 
 
+def test_word_script_never_quits_a_word_it_did_not_start():
+    s = render._WORD_SCRIPT
+    guard = s.index("if ($new.Count -eq 1) {\n            $quitFailed")
+    assert s.index("$word.Quit([ref]0)") > guard
+    assert s.count("$word.Quit") == 1 and "$doc.Close([ref]0)" in s
+    assert s.count("Stop-Process") == 1 and s.index("Stop-Process") > guard
+
+
+def test_word_page_marker_accepts_ascii_digits_only(tmp_path, monkeypatch, docx):
+    out = tmp_path / "o.pdf"
+    patch_popen(monkeypatch, FakeProc("PAGES=²\n", on_run=lambda: out.write_bytes(b"%PDF")))
+    with pytest.raises(RenderError):
+        render._word(docx, out, 5)
+
+
+def test_replace_failure_becomes_render_error(tmp_path, monkeypatch, docx):
+    def word(d, p, t):
+        p.write_bytes(b"%PDF")
+        return 1
+
+    def locked(src, dst):
+        raise PermissionError("in use by a viewer")
+    monkeypatch.setattr(render.os, "replace", locked)
+    with pytest.raises(RenderError, match=r"could not write o\.pdf"):
+        render.render_pdf(docx, tmp_path / "o.pdf", word=word)
+
+
+def test_unlink_failure_does_not_block_the_fallback(tmp_path, monkeypatch, docx):
+    monkeypatch.setattr(render.time, "sleep", lambda s: None)
+    real_unlink = Path.unlink
+
+    def stubborn(self, *a, **k):
+        if self.name.endswith(".tmp.pdf"):
+            raise PermissionError("held by a timed-out Word")
+        return real_unlink(self, *a, **k)
+    monkeypatch.setattr(Path, "unlink", stubborn)
+
+    def word(d, p, t):
+        raise RenderError("Word timed out")
+
+    def office(d, p, t):
+        p.write_bytes(b"%PDF")
+        return 1
+    assert render.render_pdf(docx, tmp_path / "o.pdf", word=word, office=office) == 1
+
+
+class OfficeProc:
+    def __init__(self, cmd, outcome="ok", returncode=0):
+        self.cmd, self.outcome, self.returncode, self.pid, self.killed = cmd, outcome, returncode, 777, False
+
+    def communicate(self, timeout=None):
+        if self.outcome == "hang" and not self.killed:
+            raise subprocess.TimeoutExpired("soffice", timeout)
+        if self.outcome == "ok" and not self.killed:
+            outdir = Path(self.cmd[self.cmd.index("--outdir") + 1])
+            (outdir / (Path(self.cmd[-1]).stem + ".pdf")).write_bytes(PDF_ONE_PAGE)
+        return "", "boom"
+
+    def kill(self):
+        self.killed = True
+
+
+def _one_page_pdf() -> bytes:
+    import io
+    from pypdf import PdfWriter
+    w = PdfWriter()
+    w.add_blank_page(100, 100)
+    buf = io.BytesIO()
+    w.write(buf)
+    return buf.getvalue()
+
+
+PDF_ONE_PAGE = _one_page_pdf()
+
+
+def patch_office(monkeypatch, outcome="ok", returncode=0):
+    seen = {"run": []}
+    monkeypatch.setattr(render, "_find_soffice", lambda: "soffice")
+
+    def popen(cmd, **kw):
+        seen["proc"] = OfficeProc(cmd, outcome, returncode)
+        return seen["proc"]
+    monkeypatch.setattr(render.subprocess, "Popen", popen)
+    monkeypatch.setattr(render.subprocess, "run", lambda cmd, **kw: seen["run"].append(cmd))
+    return seen
+
+
+def test_libreoffice_command_line_and_temp_cleanup(tmp_path, monkeypatch, docx):
+    seen = patch_office(monkeypatch)
+    out_dir = tmp_path / "pdfs"
+    out_dir.mkdir()
+    assert render._libreoffice(docx, out_dir / "o.pdf", 5) == 1
+    cmd = seen["proc"].cmd
+    assert cmd[:3] == ["soffice", "--headless", "--norestore"]
+    assert any(a.startswith("-env:UserInstallation=file:///") for a in cmd)
+    outdir = Path(cmd[cmd.index("--outdir") + 1])
+    assert outdir.parent.parent == out_dir          # on the PDF's own volume
+    assert cmd[-1] == str(docx)
+    assert [p.name for p in out_dir.iterdir()] == ["o.pdf"]    # work folder removed
+
+
+def test_libreoffice_timeout_tree_kills_and_cleans_up(tmp_path, monkeypatch, docx):
+    seen = patch_office(monkeypatch, "hang")
+    with pytest.raises(RenderError, match="timed out"):
+        render._libreoffice(docx, tmp_path / "o.pdf", 1)
+    assert seen["run"] == [["taskkill", "/T", "/F", "/PID", "777"]]
+    assert not any(p.name.startswith(".jc-office-") for p in tmp_path.iterdir())
+
+
+def test_libreoffice_missing_output_is_an_error(tmp_path, monkeypatch, docx):
+    patch_office(monkeypatch, "nothing")
+    with pytest.raises(RenderError):
+        render._libreoffice(docx, tmp_path / "o.pdf", 5)
+    assert not (tmp_path / "o.pdf").exists()
+    assert not any(p.name.startswith(".jc-office-") for p in tmp_path.iterdir())
+
+
 @pytest.mark.skipif(not shutil.which("powershell") or not word_installed(), reason="needs Word")
 def test_word_renders_fixture_one_page(tmp_path, docx):
     def word_pids():

@@ -4,10 +4,12 @@ Word (driven through PowerShell COM) is the primary renderer: it lays the docume
 user sees it. LibreOffice headless is the fallback. Renders run one at a time (module lock). This code is
 synchronous and never touches SQLite, so callers can run it in a worker thread."""
 import os
+import re
 import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -18,6 +20,7 @@ SOFFICE_PATHS = (
     r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
 )
 _LOCK = threading.Lock()
+_PAGES_LINE = re.compile(r"PAGES=([0-9]+)")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
 # Paths arrive through the environment (JC_IN, JC_OUT, JC_PIDFILE), never spliced into this text.
@@ -43,10 +46,16 @@ finally {
     # Windows PowerShell 5.1 needs [ref] for these optional COM parameters (0 = wdDoNotSaveChanges)
     if ($doc -ne $null) { try { $doc.Close([ref]0) } catch { [Console]::Error.WriteLine("close: $_") } ; [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($doc) }
     if ($word -ne $null) {
-        $quitFailed = $false
-        try { $word.Quit([ref]0) } catch { $quitFailed = $true; [Console]::Error.WriteLine("quit: $_") }
-        [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word)
-        if ($quitFailed -and $new.Count -eq 1) { Stop-Process -Id $new[0] -Force -ErrorAction SilentlyContinue }
+        # Quit only a Word that this script started (exactly one new process). If we may have attached to
+        # the user's own Word, leave it running: they may have unsaved work. Only our document is closed.
+        if ($new.Count -eq 1) {
+            $quitFailed = $false
+            try { $word.Quit([ref]0) } catch { $quitFailed = $true; [Console]::Error.WriteLine("quit: $_") }
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word)
+            if ($quitFailed) { Stop-Process -Id $new[0] -Force -ErrorAction SilentlyContinue }
+        } else {
+            [void][System.Runtime.InteropServices.Marshal]::ReleaseComObject($word)
+        }
     }
 }
 """
@@ -108,8 +117,9 @@ def _word(docx: Path, pdf: Path, timeout_s: int) -> int:
         pages = None
         for line in (out or "").splitlines():
             line = line.strip()
-            if line.startswith("PAGES=") and line[6:].isdigit():
-                pages = int(line[6:])
+            m = _PAGES_LINE.fullmatch(line)
+            if m:
+                pages = int(m.group(1))
                 break
         if pages is None:
             raise RenderError("Word gave no page count")
@@ -117,7 +127,7 @@ def _word(docx: Path, pdf: Path, timeout_s: int) -> int:
             raise RenderError("Word produced no PDF")
         return pages
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        _rmtree_quiet(work)
 
 
 def _find_soffice() -> str | None:
@@ -134,7 +144,11 @@ def _libreoffice(docx: Path, pdf: Path, timeout_s: int) -> int:
     soffice = _find_soffice()
     if soffice is None:
         raise RenderError("LibreOffice is not installed")
-    work = Path(tempfile.mkdtemp(prefix="jc-office-"))
+    try:
+        # The work directory sits beside the PDF so the final move stays on one volume.
+        work = Path(tempfile.mkdtemp(prefix=".jc-office-", dir=Path(pdf).parent))
+    except OSError as e:
+        raise RenderError(f"could not create a work folder for {Path(pdf).name}: {e}") from e
     try:
         outdir = work / "out"
         outdir.mkdir()
@@ -142,23 +156,66 @@ def _libreoffice(docx: Path, pdf: Path, timeout_s: int) -> int:
         cmd = [soffice, "--headless", "--norestore", f"-env:UserInstallation={profile}",
                "--convert-to", "pdf", "--outdir", str(outdir), str(docx)]
         try:
-            done = subprocess.run(cmd, capture_output=True, text=True, errors="replace",
-                                  timeout=timeout_s, stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW)
-        except subprocess.TimeoutExpired:
-            raise RenderError("LibreOffice timed out") from None
+            proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, text=True, errors="replace",
+                                    creationflags=_NO_WINDOW)
         except OSError as e:
             raise RenderError(f"cannot start LibreOffice: {e}") from e
+        try:
+            _, err = proc.communicate(timeout=timeout_s)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc)
+            raise RenderError("LibreOffice timed out") from None
         made = outdir / (Path(docx).stem + ".pdf")
-        if done.returncode != 0 or not _nonempty(made):
-            raise RenderError(f"LibreOffice failed (exit {done.returncode}): {(done.stderr or '').strip()[:300]}")
+        if proc.returncode != 0 or not _nonempty(made):
+            raise RenderError(f"LibreOffice failed (exit {proc.returncode}): {(err or '').strip()[:300]}")
         try:
             pages = len(PdfReader(str(made)).pages)
         except Exception as e:
             raise RenderError(f"LibreOffice produced an unreadable PDF: {e}") from e
-        os.replace(made, pdf)
+        try:
+            os.replace(made, pdf)
+        except OSError as e:
+            raise RenderError(f"could not write {Path(pdf).name}: {e}") from e
         return pages
     finally:
-        shutil.rmtree(work, ignore_errors=True)
+        _rmtree_quiet(work)
+
+
+def _kill_tree(proc) -> None:
+    """Kill our launcher and everything it started (soffice.exe starts soffice.bin)."""
+    try:
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
+                       capture_output=True, timeout=15, creationflags=_NO_WINDOW)
+    except Exception:
+        pass
+    try:
+        proc.kill()
+    except Exception:
+        pass
+    try:
+        proc.communicate(timeout=10)
+    except Exception:
+        pass
+
+
+def _retry(action, tries: int = 5, delay: float = 0.2) -> None:
+    """Run `action`, retrying on OSError (a just-killed process may still hold the file). Never raises."""
+    for i in range(tries):
+        try:
+            action()
+            return
+        except OSError:
+            if i < tries - 1:
+                time.sleep(delay)
+
+
+def _rmtree_quiet(path: Path) -> None:
+    _retry(lambda: shutil.rmtree(path) if path.exists() else None)
+
+
+def _unlink_quiet(path: Path) -> None:
+    _retry(lambda: path.unlink(missing_ok=True))
 
 
 def render_pdf(docx: Path, pdf: Path, timeout_s: int = 60, word=_word, office=_libreoffice) -> int:
@@ -177,10 +234,13 @@ def render_pdf(docx: Path, pdf: Path, timeout_s: int = 60, word=_word, office=_l
                         raise RenderError(f"{name} produced no PDF")
                 except RenderError as e:
                     errors.append(f"{name}: {e}")
-                    tmp.unlink(missing_ok=True)
+                    _unlink_quiet(tmp)
                     continue
-                os.replace(tmp, pdf)
+                try:
+                    os.replace(tmp, pdf)
+                except OSError as e:
+                    raise RenderError(f"could not write {pdf.name}: {e}") from e
                 return pages
             raise RenderError("could not render the PDF. " + "; ".join(errors))
         finally:
-            tmp.unlink(missing_ok=True)
+            _unlink_quiet(tmp)
