@@ -40,13 +40,34 @@ export interface ItemResult { id: string; state: "filled" | "same" | "user" | "f
 export interface FormMessage {
   kind: "form"; doc: string; frame: number; url: string; fields: Field[]; has_password: boolean;
   title: string; headings: string[]; text: string; jsonld: object[];
+  /** The frame shows Workday's "Autofill with Resume" step (sites.ts WORKDAY_AUTOFILL). */
+  autofill?: boolean;
 }
+/** Content to background: one part of a file to upload, for the tab's job (the reply is FileReply). */
+export interface FileRequest {
+  kind: "file"; job_id: number; which: "resume" | "cover"; part: number; format: "pdf" | "docx"; original: boolean;
+}
+/** One part of a file from the helper: `b64` is a slice of the whole file's base64, `parts` slices in all. */
+export interface FilePart { name: string; mime: string; part: number; parts: number; b64: string; }
+export type FileReply = ({ ok: true } & FilePart) | { ok: false; error: string };
 /** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
 export type ContentMessage = PageMessage | FormMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
-  | ({ kind: "field_fix" } & FixRequest);
-/** Background to one frame: fill these items, planned for document `doc` (the reply is ItemResult[]), or
- *  scroll a field into view. */
-export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[] } | { kind: "scroll_to"; id: string };
+  | ({ kind: "field_fix" } & FixRequest) | FileRequest;
+/** Background to a frame: attach the job's résumé (the tailored one, or the master with `original`) to file field
+ *  `id` of document `doc`. `restore`: then put back the fields the site's parser overwrote; `snapshot`: reply with
+ *  the frame's fields as they are afterwards; `force`: even over a file the user chose (the panel asked). */
+export interface AttachCommand {
+  kind: "attach"; doc: string; id: string; job_id: number; original: boolean; restore: boolean; snapshot: boolean; force: boolean;
+}
+/** What attaching did: the file name the field shows, the fields set again after the parser (ok: they show our
+ *  value again), and with `snapshot`, the frame's fields. */
+export interface AttachReply {
+  ok: boolean; name?: string; error?: string; restored: { id: string; ok: boolean; error?: string }[]; fields?: Field[];
+}
+/** Background to one frame: fill these items, planned for document `doc` (the reply is ItemResult[]), scroll a
+ *  field into view, attach the résumé (AttachReply), or outline a field of document `doc`. */
+export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[] } | { kind: "scroll_to"; id: string }
+  | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" };
 /** A digested posting a form can be linked to. */
 export interface PostingRef { key: string; title?: string; company?: string; }
 /** The job a tab is applying for. */
@@ -73,6 +94,31 @@ export interface AppView {
   answering?: string[];
   error?: TabError;
   autoFill: boolean;
+  /** The job's tailored résumé, once known (background/resume.ts). */
+  resume?: ResumeView;
+}
+
+/** One edit of the tailored résumé (tailor.json). */
+export interface ResumeEdit { block_id: string; old: string; new: string; reason: string; reverted: boolean; }
+/** The tailored résumé of a tab's job, and what happened to the tab's résumé field. */
+export interface ResumeView {
+  state: "none" | "running" | "ready" | "failed" | "interrupted";
+  changes: number;
+  error?: string;
+  code?: string;
+  reset_at?: string;
+  /** The edits, once the panel asked to compare. */
+  edits?: ResumeEdit[];
+  /** The block of the revert in flight; the last revert's refusal. */
+  reverting?: string;
+  revertError?: { block_id: string; message: string };
+  /** The tab's résumé field: being attached, the file name it was given (`original`: the master résumé), or why not. */
+  attaching?: boolean;
+  attached?: string;
+  original?: boolean;
+  attachError?: string;
+  /** Workday's "Autofill with Resume" step is showing. */
+  autofillStep?: boolean;
 }
 
 /** Background to panel, over the port named "panel": the active tab of the panel's window. */
@@ -80,4 +126,6 @@ export interface PanelPush { state: TabState | null; connected: boolean; tabId?:
 /** Panel to background. */
 export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save"; key: string }
   | { kind: "scroll_to"; tabId: number; frame: number; id: string } | { kind: "fill"; tabId: number }
-  | ({ kind: "answer"; tabId?: number } & AnswerRequest);
+  | ({ kind: "answer"; tabId?: number } & AnswerRequest)
+  | { kind: "resume_compare" | "resume_retry" | "resume_original"; tabId: number }
+  | { kind: "resume_revert"; tabId: number; block_id: string };

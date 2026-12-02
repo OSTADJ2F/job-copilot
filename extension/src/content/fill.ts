@@ -199,6 +199,11 @@ const NO_FIX = new Set(["refused", "not found", "no value"]);
 /** This document's name. Field IDs restart in every document, so a plan names the document it was made for. */
 export const DOC = [...crypto.getRandomValues(new Uint32Array(2))].map((n) => n.toString(36).padStart(7, "0")).join("");
 
+/** Each value a plan put in a field (or found there already), with its document: what the résumé upload puts back
+ *  when a site's résumé parser overwrites it (upload.ts). */
+const setByUs = new Map<string, { value: Value; doc: string }>();
+export const valuesSet = (): ReadonlyMap<string, { value: Value; doc: string }> => setByUs;
+
 /**
  * Carries out a fill plan's items in this frame (`fields`: the snapshot's descriptions; default: the latest
  * snapshot's). A plan made for another document (`doc` given and not DOC) is dropped whole. A field the user
@@ -226,19 +231,23 @@ async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | und
   }
   const value = item.value, color: OutlineColor = STATED.has(item.source) ? "green" : "amber";
   const el = fieldElement(id)!;
+  const remember = (): void => { setByUs.set(id, { value, doc: DOC }); };
   if (!refusal(field, el, value) && checkValue(field, el, value).ok) {
     outline(field, color);
+    remember();
     return { id, state: "same" };
   }
   const r = await fillField(field, value);
   if (r.ok) {
     outline(field, color);
+    remember();
     return { id, state: "filled" };
   }
   if (r.error === "no value") return { id, state: "left" };
   if (ask && !NO_FIX.has(r.error ?? "") && !userOwns(field)) {
     const shown = r.got === undefined ? "" : `; the field shows ${JSON.stringify(r.got)}`;
     const fixed = await fixField(field, value!, ask, { onOk: color, attempts: [`fill: ${r.error}${shown}`] });
+    if (fixed.ok) remember();
     return fixed.ok ? { id, state: "filled" } : { id, state: "failed", error: fixed.error ?? "value did not stick" };
   }
   if (r.error !== "not found") outline(field, "red");

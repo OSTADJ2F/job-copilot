@@ -3,8 +3,11 @@ import { trackUserEdits } from "./edits";
 import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
 import { FormSession, watchApplyClicks } from "./session";
+import { attachCommand, outlineCommand } from "./upload";
 import { waitForNewText } from "./wait";
-import type { ContentMessage, FixAction, FixRequest, FrameCommand, PageMessage } from "../shared/types";
+import type {
+  AttachReply, ContentMessage, FileReply, FileRequest, FixAction, FixRequest, FrameCommand, PageMessage,
+} from "../shared/types";
 
 const SETTLE_MS = 800;       // first read after page load
 const POLL_MS = 300;         // after a URL change, wait for the detail pane to show new text
@@ -51,6 +54,10 @@ async function ask(req: FixRequest): Promise<FixAction[]> {
   return Array.isArray(r) ? (r as FixAction[]) : [];
 }
 
+/** One part of a file to upload, through the background (the helper, for the tab's job). */
+const filePart = (req: FileRequest): Promise<FileReply | null> =>
+  chrome.runtime.sendMessage(req satisfies ContentMessage).catch(() => null);
+
 trackUserEdits();
 const session = new FormSession(document, { frame, send });
 chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
@@ -58,6 +65,12 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
     session.fill(m.items, ask, m.doc).then(reply, () => reply([]));   // a plan for another document does nothing
     return true;   // replies once the fills are done
   }
+  if (m?.kind === "attach") {   // in the session's turn: reads and fills wait until the page has settled after it
+    frame().then((n) => session.run(() => attachCommand(m, filePart, n)))
+      .then(reply, (e) => reply({ ok: false, error: String(e), restored: [] } satisfies AttachReply));
+    return true;
+  }
+  if (m?.kind === "outline") reply(outlineCommand(m));
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));
   return undefined;
 });

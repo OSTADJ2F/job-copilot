@@ -33,6 +33,9 @@ export interface AppDeps {
   changed(tabId: number): void;
   /** Auto-fill is on for this tab's site (Task 21; on by default). */
   autoFill(tabId: number): boolean;
+  /** Just before a plan (resume.ts: the résumé goes first when it is ready). May replace a frame's form with what
+   *  the frame shows afterwards; never throws. */
+  beforePlan?(tabId: number, job: AppJob, frames: Map<number, FormMessage>): Promise<void>;
 }
 
 interface Started { job_id: number; title?: string; company?: string }
@@ -187,6 +190,21 @@ export class AppSessions {
     this.apps.delete(tabId);
   }
 
+  /** The tab's job and its frames' forms, for the résumé (resume.ts). */
+  job(tabId: number): AppJob | undefined {
+    return this.apps.get(tabId)?.job ?? undefined;
+  }
+
+  frames(tabId: number): Map<number, FormMessage> | undefined {
+    return this.apps.get(tabId)?.frames;
+  }
+
+  /** Changes the tab's view outside a plan (fields put back after a résumé parser). */
+  amend(tabId: number, fn: (view: AppView) => AppView): void {
+    const app = this.apps.get(tabId);
+    if (app) this.set(tabId, app, fn(app.view));
+  }
+
   /** start_application once per key (an Apply click on the posting starts it before the form loads). */
   start(key: string): Promise<Started> {
     let p = this.starts.get(key);
@@ -319,13 +337,16 @@ export class AppSessions {
     if (app.stopped && password) return;
     app.stopped = false;
     app.seen = app.version;   // the fields planned now are the latest
+    // the same questions for another job, or in another document (a reload), are planned again
+    const key = (frames: Map<number, FormMessage>): string => [job.key,
+      [...frames].map(([frame, m]) => `${frame}:${m.doc}`).sort().join(" "), questions(unionFields(frames))].join("\n");
+    if (!unionFields(app.frames).length || (key(app.frames) === app.planned && !force)) return;
+    this.set(tabId, app, { status: "reading", error: undefined });
+    await this.deps.beforePlan?.(tabId, job, app.frames);
     const planned = new Map(app.frames);   // each frame's document as planned
     const fields = unionFields(planned);
-    // the same questions for another job, or in another document (a reload), are planned again
-    const docs = [...planned].map(([frame, m]) => `${frame}:${m.doc}`).sort().join(" ");
-    const asked = `${job.key}\n${docs}\n${questions(fields)}`;
-    if (!fields.length || (asked === app.planned && !force)) return;
-    this.set(tabId, app, { status: "reading", error: undefined });
+    const asked = key(planned);
+    if (!fields.length) return;
     let items: PlanItem[];
     try {
       const r = (await this.deps.ask("fill_plan", { job_id: job.job_id, fields, has_password: password })) as { items?: PlanItem[] };

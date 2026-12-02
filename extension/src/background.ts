@@ -1,4 +1,5 @@
 import { RequestTracker } from "./background/requests";
+import { Resumes, type ResumeStatus } from "./background/resume";
 import { AppSessions, toTabError } from "./background/session";
 import {
   clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteOpener, openerPostingOf, patchState, postingOf,
@@ -39,7 +40,7 @@ async function pushToPanels(): Promise<void> {
     const [tab] = await chrome.tabs.query({ active: true, windowId });
     const id = tab?.id;
     const msg: PanelPush = id === undefined ? { state: null, connected }
-      : { state: getState(id), connected, tabId: id, app: apps.view(id) };
+      : { state: getState(id), connected, tabId: id, app: resumes.decorate(id, apps.view(id)) };
     try { p.postMessage(msg); } catch { /* panel closed */ }
   }
   await updateBadges();
@@ -67,6 +68,7 @@ function connect(): void {
   port = p;
   p.onMessage.addListener((m: HelperResponse & { event?: string }) => {
     if (m.event) {
+      if (m.event === "resume_status") resumes.onStatus(m as ResumeStatus);
       for (const panel of panels.keys()) panel.postMessage(m);
     } else {
       tracker.receive(m);
@@ -151,11 +153,22 @@ async function ownPosting(tabId: number): Promise<PostingRef | null> {
   return postingOf(tabId);
 }
 
+/** A command to one frame of a tab: its reply, or null when the frame is gone. */
+const toFrame = (tabId: number, frameId: number, cmd: FrameCommand): Promise<unknown> =>
+  chrome.tabs.sendMessage(tabId, cmd, { frameId }).catch(() => null);
+
 async function fillFrame(tabId: number, frameId: number, doc: string, items: PlanItem[]): Promise<ItemResult[] | null> {
-  const cmd: FrameCommand = { kind: "fill", doc, items };
-  const r: unknown = await chrome.tabs.sendMessage(tabId, cmd, { frameId }).catch(() => null);
+  const r = await toFrame(tabId, frameId, { kind: "fill", doc, items });
   return Array.isArray(r) ? (r as ItemResult[]) : null;
 }
+
+const resumes = new Resumes({
+  ask, send: toFrame,
+  job: (tabId) => apps.job(tabId),
+  frames: (tabId) => apps.frames(tabId),
+  amend: (tabId, fn) => apps.amend(tabId, fn),
+  changed: () => void pushToPanels(),
+});
 
 const apps = new AppSessions({
   ask, ownPosting,
@@ -163,6 +176,7 @@ const apps = new AppSessions({
   fill: fillFrame,
   changed: () => void pushToPanels(),
   autoFill: () => true,   // Task 21: per-site setting
+  beforePlan: (tabId, job, frames) => resumes.beforePlan(tabId, job, frames),   // the résumé first, when ready
 });
 
 /** An Apply click on a digested posting starts the application (and tailoring) before the form loads. */
@@ -210,6 +224,9 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
       apps.fieldFix(tabId, req).then(reply, () => reply([]));
       return true;   // replies later
     }
+    case "file":   // a part of the résumé for a frame's upload, for the tab's own job
+      resumes.file(tabId, m).then(reply, (e) => reply({ ok: false, error: String(e) }));
+      return true;
     default:
       return undefined;
   }
@@ -223,10 +240,11 @@ chrome.runtime.onConnect.addListener((p) => {
     else if (c?.kind === "save") void onSave(c.key);
     else if (c?.kind === "fill") void apps.fillNow(c.tabId);
     else if (c?.kind === "answer") void onAnswer(p, c);
-    else if (c?.kind === "scroll_to") {
-      const cmd: FrameCommand = { kind: "scroll_to", id: c.id };
-      chrome.tabs.sendMessage(c.tabId, cmd, { frameId: c.frame }).catch(() => { /* the frame is gone */ });
-    }
+    else if (c?.kind === "scroll_to") void toFrame(c.tabId, c.frame, { kind: "scroll_to", id: c.id });
+    else if (c?.kind === "resume_compare") void resumes.compare(c.tabId);
+    else if (c?.kind === "resume_revert") void resumes.revert(c.tabId, c.block_id);
+    else if (c?.kind === "resume_retry") void resumes.retry(c.tabId);
+    else if (c?.kind === "resume_original") void resumes.useOriginal(c.tabId);
   });
   p.onDisconnect.addListener(() => { panels.delete(p); void pushToPanels(); });
 });
@@ -242,6 +260,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   clearState(tabId);
   forgetTab(tabId);
   apps.remove(tabId);
+  resumes.remove(tabId);
   digesting.delete(tabId);
 });
 chrome.tabs.onUpdated.addListener((tabId, info) => {

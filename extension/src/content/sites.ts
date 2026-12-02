@@ -28,3 +28,10 @@ export const BOARD_HOSTS = /(^|\.)(linkedin|indeed|glassdoor)\.[a-z.]+$/i;
 export const BOARD_APPLY_PATTERNS: RegExp[] = [
   /^https?:\/\/smartapply\.indeed\.com\//i,
 ];
+
+// Workday's "Autofill with Resume" first step: Workday reads the résumé picked there and fills the later steps
+// from it, so the tailored one should be attached before the user continues. Workday marks its parts with
+// data-automation-id: the step's container is "autofillWithResume", and the drop zone's "Select files" button
+// inside it is "select-files". Taken from Workday's markup as commonly seen, not from documentation; the live
+// check against a real Workday tenant confirms it.
+export const WORKDAY_AUTOFILL = '[data-automation-id="autofillWithResume"] [data-automation-id="select-files"]';

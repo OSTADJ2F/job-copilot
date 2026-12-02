@@ -31,5 +31,9 @@ section h2 { font-size: 13px; margin: 0 0 4px; }
 section ul { margin: 0; padding-left: 16px; }
 section li { margin-bottom: 4px; }
 .note { color: var(--muted); }
+section.resume { border-color: var(--accent); }
+.edits .old { text-decoration: line-through; color: var(--muted); }
+li.reverted { opacity: .55; }
+.actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .link { padding: 0; border: 0; background: none; font: inherit; font-size: 12px; color: var(--accent); cursor: pointer; text-decoration: underline; }
 hr { border: 0; border-top: 1px solid var(--muted); opacity: .4; margin: 10px 0; }

@@ -1,5 +1,6 @@
 import type { AppView, Digest, PanelCommand, PanelPush, TabError, TabState } from "../shared/types";
 import { answerMessage, focusOf, questionList, refocus } from "./questions";
+import { resumeSection } from "./resume";
 
 const app = document.getElementById("app")!;
 let port: chrome.runtime.Port;
@@ -109,6 +110,7 @@ function appView(a: AppView, tabId: number): HTMLElement[] {
     out.push(el("p", "counts", `${filled} filled · ${amber} drafted or inferred · ${red} for you`));
   }
   if (a.notice) out.push(el("p", "notice", a.notice));
+  if (a.resume && a.job) out.push(resumeSection(a.resume, tabId, a.job.job_id, (c) => port.postMessage(c)));
   out.push(questions(a, tabId));
   out.push(list("amber", "Check these (inferred or drafted)", a.amber.map((x) => fieldLine(tabId, x, x.label, x.reason))));
   out.push(list("red", "Left for you", a.red.map((x) => fieldLine(tabId, x, x.label, x.why))));

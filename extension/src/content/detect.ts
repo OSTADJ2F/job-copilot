@@ -1,4 +1,4 @@
-import { APPLY_PATTERNS, BOARD_APPLY_PATTERNS, BOARD_HOSTS, POSTING_PATTERNS } from "./sites";
+import { APPLY_PATTERNS, BOARD_APPLY_PATTERNS, BOARD_HOSTS, POSTING_PATTERNS, WORKDAY_AUTOFILL } from "./sites";
 import { jsonLd } from "./pagetext";
 import { formSignals, hasPassword, shown } from "./snapshot";
 
@@ -45,6 +45,9 @@ export function isApplicationForm(doc: Document, url: string = doc.location?.hre
   const s = formSignals(doc);
   return s.fields >= 3 && (s.file || s.submit);
 }
+
+/** The frame shows Workday's "Autofill with Resume" step (WORKDAY_AUTOFILL). */
+export const autofillStep = (doc: Document): boolean => !!doc.querySelector(WORKDAY_AUTOFILL);
 
 /** The job the user has selected on a results page (LinkedIn currentJobId, Indeed vjk). */
 export function selectedHint(url: string): string | null {

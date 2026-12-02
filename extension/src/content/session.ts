@@ -1,5 +1,5 @@
 import type { FormMessage, ItemResult, PlanItem } from "../shared/types";
-import { isApplicationForm, isPosting, onBoard } from "./detect";
+import { autofillStep, isApplicationForm, isPosting, onBoard } from "./detect";
 import { applyItems, DOC, type Ask } from "./fill";
 import { norm } from "./labels";
 import { formFreeText, headingsOf, jsonLd } from "./pagetext";
@@ -16,7 +16,8 @@ import { formSignals, hasPassword, snapshotFields } from "./snapshot";
 
 export const QUIET_MS = 1500;
 export const CAP_MS = 10000;
-export interface SettleOptions { quietMs?: number; capMs?: number }
+/** `start`: count from now, as if the tree had just changed (so a page that never changes settles too). */
+export interface SettleOptions { quietMs?: number; capMs?: number; start?: boolean }
 
 /**
  * Calls `onSettle` once the element tree has stopped changing: no childList change for `quietMs`, or `capMs`
@@ -25,7 +26,7 @@ export interface SettleOptions { quietMs?: number; capMs?: number }
  * settle that falls while busy. Returns stop.
  */
 export function watchSettle(doc: Document, onSettle: () => void, busy: () => boolean,
-  { quietMs = QUIET_MS, capMs = CAP_MS }: SettleOptions = {}): () => void {
+  { quietMs = QUIET_MS, capMs = CAP_MS, start = false }: SettleOptions = {}): () => void {
   let first = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const fire = (): void => {
@@ -33,15 +34,23 @@ export function watchSettle(doc: Document, onSettle: () => void, busy: () => boo
     first = 0;
     if (!busy()) onSettle();   // a settle that falls in a snapshot or a fill is theirs (a fill looks again after)
   };
-  const obs = new MutationObserver(() => {
-    if (busy()) return;
+  const changed = (): void => {
     const now = Date.now();
     first ||= now;
     clearTimeout(timer);
     timer = setTimeout(fire, Math.max(0, Math.min(quietMs, first + capMs - now)));
-  });
+  };
+  const obs = new MutationObserver(() => { if (!busy()) changed(); });
   obs.observe(doc, { childList: true, subtree: true });
+  if (start) changed();
   return () => { obs.disconnect(); clearTimeout(timer); };
+}
+
+/** Resolves once the page has settled (watchSettle), counting from now. */
+export function settled(doc: Document, opts: SettleOptions = {}): Promise<void> {
+  return new Promise((resolve) => {
+    const stop = watchSettle(doc, () => { stop(); resolve(); }, () => false, { ...opts, start: true });
+  });
 }
 
 export interface SessionPort {
@@ -90,9 +99,14 @@ export class FormSession {
 
   /** Applies plan items made for document `doc` (in its turn), then looks again once the page settles, for
    *  fields the fill revealed. */
-  async fill(items: PlanItem[], ask?: Ask, doc?: string): Promise<ItemResult[]> {
+  fill(items: PlanItem[], ask?: Ask, doc?: string): Promise<ItemResult[]> {
+    return this.run(() => applyItems(items, { ask, doc }));
+  }
+
+  /** Other work on the form (a fill, attaching the résumé) in its turn, then looks again once the page settles. */
+  async run<T>(work: () => Promise<T>): Promise<T> {
     try {
-      return await this.turn(() => this.during(() => applyItems(items, { ask, doc })));
+      return await this.turn(() => this.during(work));
     } finally {
       setTimeout(() => void this.check(), this.opts.quietMs ?? QUIET_MS);
     }
@@ -117,7 +131,8 @@ export class FormSession {
     if (ids === this.sent) return;
     this.sent = ids;
     this.port.send({ kind: "form", doc: DOC, frame, url, fields, has_password: hasPassword(this.doc),
-      title: this.doc.title, headings: headingsOf(this.doc), text: formFreeText(this.doc), jsonld: jsonLd(this.doc) });
+      title: this.doc.title, headings: headingsOf(this.doc), text: formFreeText(this.doc), jsonld: jsonLd(this.doc),
+      autofill: autofillStep(this.doc) });
   }
 
   private async during<T>(work: () => Promise<T>): Promise<T> {
