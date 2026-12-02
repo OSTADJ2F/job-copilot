@@ -16,7 +16,7 @@ from jobflow.resume.blocks import Block, _scan, file_sha256, is_bold
 
 ROLES = ("summary", "bullet", "skills_value", "locked")
 EDITABLE_ROLES = {"summary", "bullet", "skills_value"}
-HEADER_PARAS = 2       # paragraphs 0..2 are the name and contact lines: always locked
+HEADER_PARAS = 2       # paragraphs 0 and 1 are the name and contact lines: always locked; 2 when it looks like one
 YEAR = re.compile(r"\b(?:19|20)\d{2}\b")
 MAP_FILE = "resume-map.yaml"
 
@@ -37,17 +37,39 @@ Classify each block of the user's résumé by its role:
 - locked: everything else, including names, contact details, headings, employers, titles, dates, \
 schools, degrees, labels and links.
 Set editable to true only for summary, bullet and skills_value blocks; locked blocks are never editable.
+Skills lines arrive as separate blocks: a label block ("Skills: ") and a value block.
+Each block says whether it is a list item ("bullet"). Bold blocks, list membership and header position are enforced afterwards in code, so classify by meaning only.
 Return every block id exactly once."""
 
 
-def forced_lock(block: Block, doc) -> str | None:
-    """Why this block can never be editable, or None."""
+URL = re.compile(r"https?://|www\.|\b[\w-]+\.(?:com|io|dev|net|org|ca|co)\b", re.IGNORECASE)
+PHONE = re.compile(r"\+?\d[\d\s().-]{7,}\d")
+SEPARATED = re.compile(r"\s*[|•·]\s*")
+SHORT = 40
+
+
+def _header_like(text: str) -> bool:
+    """Whether paragraph-2 text looks like a heading or contact line rather than prose."""
+    s = text.strip()
+    if len(s) < SHORT or "@" in s or URL.search(s) or PHONE.search(s):
+        return True
+    parts = [x for x in SEPARATED.split(s) if x]
+    return len(parts) >= 2 and all(len(x) < SHORT for x in parts)
+
+
+def forced_lock(block: Block, doc) -> tuple[str, bool] | None:
+    """(why, whether --force-header may override it) for a block that can't be editable, or None. Bold and
+    year locks, and paragraphs 0 and 1 (name and contact), are never overridable; a header-like paragraph 2
+    is."""
     if is_bold(block, doc):
-        return "it is bold"
-    if block.para <= HEADER_PARAS:
-        return "it is in the name and contact lines"
+        return "it is bold", False
     if YEAR.search(block.text):
-        return "it contains a year"
+        return "it contains a year", False
+    if block.para < HEADER_PARAS:
+        return f"it is in paragraph {block.para}, the name or contact lines", False
+    if block.para == HEADER_PARAS and _header_like(block.text):
+        return ("it is in paragraph 2 and looks like a header or contact line (short, or holds an "
+                "email, phone, link or separators)"), True
     return None
 
 
@@ -57,8 +79,8 @@ async def build_map(runner: Runner, resume: Path) -> dict:
     resume = Path(resume)
     doc = Document(str(resume))
     blocks = _scan(doc)[0]
-    listing = "\n".join(json.dumps({"id": b.id, "text": b.text, "style": b.style, "in_table": b.in_table},
-                                   ensure_ascii=False) for b in blocks)
+    listing = "\n".join(json.dumps({"id": b.id, "text": b.text, "style": b.style, "in_table": b.in_table,
+                                    "bullet": b.list_id is not None}, ensure_ascii=False) for b in blocks)
     reply = await runner.run("resume_map", f"{INSTRUCTIONS}\n\n{data_block('resume_blocks', listing)}",
                              MAP_SCHEMA)
     claimed = {}
@@ -79,13 +101,30 @@ def map_path(home: Path) -> Path:
     return Path(home) / "data" / MAP_FILE
 
 
+class MapError(ValueError):
+    """The saved map is unreadable or malformed."""
+
+
+REBUILD = "re-run `jf resume-map --rebuild`"
+
+
 def load_map(home: Path) -> dict | None:
+    """The saved map, or None when there is none. Raises MapError when the file is corrupt."""
+    path = map_path(home)
     try:
-        text = map_path(home).read_text(encoding="utf-8")
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return None
-    data = yaml.safe_load(text)
-    return data if isinstance(data, dict) else None
+    except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
+        raise MapError(f"{path.name} cannot be read ({e}); {REBUILD}") from None
+    blocks = data.get("blocks") if isinstance(data, dict) else None
+    if (not isinstance(data.get("sha256") if isinstance(data, dict) else None, str)
+            or not isinstance(blocks, dict)
+            or not all(isinstance(b, dict) and isinstance(b.get("editable"), bool)
+                       and isinstance(b.get("role"), str) and isinstance(b.get("text"), str)
+                       for b in blocks.values())):
+        raise MapError(f"{path.name} is not a valid résumé map; {REBUILD}")
+    return data
 
 
 def save_map(home: Path, resume_map: dict) -> None:
@@ -106,18 +145,24 @@ def is_current(resume_map: dict | None, resume: Path) -> bool:
     return bool(resume_map) and resume_map.get("sha256") == file_sha256(resume)
 
 
-def set_editable(resume_map: dict, resume: Path, block_id: str, editable: bool) -> None:
-    """Change one entry by hand. Raises KeyError for an unknown id and ValueError when a forced lock
-    refuses. A block Claude had locked gets the role its place suggests: bullet in a list, else summary."""
+def set_editable(resume_map: dict, resume: Path, block_id: str, editable: bool,
+                 force_header: bool = False) -> None:
+    """Change one entry by hand. Raises KeyError for an unknown id and ValueError when a lock refuses.
+    Bold, year and paragraph 0-1 locks never give way; a header-like paragraph 2 does with `force_header`.
+    A block unlocked by hand that has no editable role gets the role "manual"."""
     entry = resume_map["blocks"][block_id]
     if editable:
         doc = Document(str(resume))
-        block = next(b for b in _scan(doc)[0] if b.id == block_id)
-        why = forced_lock(block, doc)
-        if why:
-            raise ValueError(f"{block_id} stays locked: {why}")
+        block = next((b for b in _scan(doc)[0] if b.id == block_id), None)
+        if block is None:
+            raise KeyError(block_id)
+        lock = forced_lock(block, doc)
+        if lock and not (lock[1] and force_header):
+            why, overridable = lock
+            hint = "; pass --force-header to unlock it" if overridable else " and that cannot be overridden"
+            raise ValueError(f"{block_id} stays locked: {why}{hint}")
         if entry["role"] not in EDITABLE_ROLES:
-            entry["role"] = "bullet" if block.list_id else "summary"
+            entry["role"] = "manual"
     else:
         entry["role"] = "locked"
     entry["editable"] = editable

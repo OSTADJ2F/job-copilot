@@ -76,6 +76,10 @@ def _resume_map_args(p) -> None:
     p.add_argument("--set", dest="set_entry", metavar="ID=editable|locked",
                    help="change one entry by hand, without calling Claude")
     p.add_argument("--show", action="store_true", help="print the current map without calling Claude")
+    p.add_argument("--rebuild", action="store_true",
+                   help="ask Claude again even when the saved map is current (drops hand edits)")
+    p.add_argument("--force-header", action="store_true",
+                   help="with --set: unlock a header-like paragraph 2 (bold, year and paragraph 0-1 locks stay)")
 
 
 def _listing(resume_map: dict) -> dict:
@@ -107,8 +111,17 @@ def cmd_resume_map(a) -> dict:
     if not resume.exists():
         raise CommandError(f"résumé not found at {resume}")
     home = config.home()
+    if a.set_entry and a.show:
+        raise CommandError("--set and --show cannot be used together")
+    if a.rebuild and (a.set_entry or a.show):
+        raise CommandError("--rebuild cannot be used with --set or --show")
+    if a.force_header and not a.set_entry:
+        raise CommandError("--force-header only goes with --set")
+    try:
+        current = None if a.rebuild else resume_map.load_map(home)
+    except resume_map.MapError as e:
+        raise CommandError(str(e))
     if a.set_entry or a.show:
-        current = resume_map.load_map(home)
         if not resume_map.is_current(current, resume):
             raise CommandError("no current résumé map for this résumé; run jf resume-map first")
         if a.set_entry:
@@ -116,13 +129,16 @@ def cmd_resume_map(a) -> dict:
             if value not in ("editable", "locked"):
                 raise CommandError("--set takes <id>=editable or <id>=locked")
             try:
-                resume_map.set_editable(current, resume, block_id, value == "editable")
+                resume_map.set_editable(current, resume, block_id, value == "editable",
+                                         force_header=a.force_header)
             except KeyError:
                 raise CommandError(f"unknown block id: {block_id}")
             except ValueError as e:
                 raise CommandError(str(e))
             resume_map.save_map(home, current)
         return _listing(current)
+    if resume_map.is_current(current, resume):   # keep the user's hand edits; no Claude call
+        return {**_listing(current), "reused": True}
     try:
         built = asyncio.run(_build_map(resume))
     except claude.UsageLimitError as e:
@@ -132,4 +148,4 @@ def cmd_resume_map(a) -> dict:
     except (OSError, KeyError, ValueError, zipfile.BadZipFile, PackageNotFoundError) as e:
         raise CommandError(f"cannot read {resume}: {e}")
     resume_map.save_map(home, built)
-    return _listing(built)
+    return {**_listing(built), "reused": False}
