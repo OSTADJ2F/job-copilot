@@ -22,10 +22,11 @@ import * as bgCover from "../background/cover";
 import * as bgRecord from "../background/record";
 import * as bgResume from "../background/resume";
 import * as bg from "../background/session";
+import * as siteId from "../background/site-identity";
 import * as tabs from "../background/tabs";
 
 const { isInFlight, requestKey } = tabs;
 (window as any).__jc = {
-  actions, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, session, snapshot, submit, tabs, upload, RequestTracker,
+  actions, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, session, snapshot, submit, tabs, upload, RequestTracker,
   waitForNewText, isInFlight, requestKey,
 };

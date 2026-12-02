@@ -1,5 +1,6 @@
 import { isCoverField } from "./cover-fields";
 import type { HelperError } from "./requests";
+import { siteOf } from "./site-identity";
 import type {
   AnswerOutcome, AnswerRequest, AppJob, AppView, DigestResult, Field, FixAction, FixRequest, FormMessage, ItemResult, PlanItem, PostingRef, Source, TabError,
 } from "../shared/types";
@@ -68,11 +69,6 @@ interface App {
 /** What a set of fields asks, whatever their IDs: each field's kind, label, section and options. */
 export const questions = (fields: Field[]): string =>
   JSON.stringify(fields.map((f) => [f.kind, f.label, f.section ?? "", f.options ?? []]).map((q) => JSON.stringify(q)).sort());
-
-/** A URL's site: its last two host labels (enough to tell one company's pages from another's). */
-export function siteOf(url: string): string {
-  try { return new URL(url).hostname.split(".").slice(-2).join("."); } catch { return ""; }
-}
 
 export function toTabError(e: unknown): TabError {
   const err = e as HelperError;
