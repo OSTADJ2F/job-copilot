@@ -82,6 +82,35 @@ def test_empty_output_is_an_error_and_falls_back(tmp_path, docx):
     assert out.read_bytes() == b"%PDF-office"
 
 
+def fake_engine(body: bytes, pages: int):
+    def run(d, p, t):
+        p.write_bytes(body)
+        return pages
+    return run
+
+
+def bad_engine(*a):
+    raise RenderError("nope")
+
+
+def test_render_with_engine_names_the_renderer(tmp_path, docx):
+    out = tmp_path / "o.pdf"
+    word, office = fake_engine(b"%PDF-word", 2), fake_engine(b"%PDF-office", 3)
+    assert render.render_with_engine(docx, out, word=word, office=office) == (2, "word")
+    assert render.render_with_engine(docx, out, word=bad_engine, office=office) == (3, "libreoffice")
+    assert out.read_bytes() == b"%PDF-office"
+
+
+def test_render_with_engine_can_use_one_renderer_only(tmp_path, docx):
+    out = tmp_path / "o.pdf"
+    word, office = fake_engine(b"%PDF-word", 2), fake_engine(b"%PDF-office", 3)
+    assert render.render_with_engine(docx, out, word=None, office=office) == (3, "libreoffice")
+    assert render.render_with_engine(docx, out, word=word, office=None) == (2, "word")
+    with pytest.raises(RenderError):
+        render.render_with_engine(docx, out, word=bad_engine, office=None)   # no fallback when Word alone fails
+    assert out.read_bytes() == b"%PDF-word"
+
+
 def test_renders_are_serialized(tmp_path, docx):
     active, peak, lock = 0, 0, threading.Lock()
 

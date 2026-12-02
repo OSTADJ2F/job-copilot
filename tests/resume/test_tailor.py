@@ -13,7 +13,8 @@ from jobflow.helper.tasks import documents
 from jobflow.resume import resume_map, tailor
 from jobflow.resume.blocks import extract_blocks, file_sha256, plain_text
 from jobflow.resume.tailor import StaleMapError, check_edits, check_reorders
-from jobflow.resume.tailor_checks import numbers
+from jobflow.resume.tailor_checks import new_terms, numbers, terms
+from jobflow.resume.tailor_state import NoResumeError, PageCountError
 from tests.helper.conftest import ctx, ctx_job, events  # noqa: F401  (fixtures for the handler tests)
 from tests.resume.conftest import fixture_map, save_current_map
 
@@ -88,8 +89,9 @@ def test_check_drops_new_number():
 
 
 def test_numbers_normalize_thousands_separators_and_percent():
-    assert numbers("1,000 users, 40 percent, 3.5x, 12 %, 2,5 and 7 per cent") == {
-        "1000", "40%", "3.5", "12%", "2,5", "7%"}
+    assert numbers("1,000 users, 1,000,000 rows, 40 percent, 3.5x, 12 %, 2,5 and 7 per cent") == {
+        "1000", "1000000", "40%", "3.5", "12%", "2,5", "7%"}
+    assert numbers("1,000,000") == {"1000000"} and numbers("2019,2020") == {"2019,2020"}   # not a thousands comma
 
 
 def test_check_drops_over_15_percent_length_change():
@@ -97,16 +99,16 @@ def test_check_drops_over_15_percent_length_change():
     longer, much_longer = MIGRATION[:-1] + " fully.", MIGRATION[:-1] + " quickly."                  # +6, +8
     for text, why in ((shorter, None), (much_shorter, "length changed by 40% (limit 15%)"),
                       (longer, None), (much_longer, "length changed by 19% (limit 15%)")):
-        # On its own, a change over 10% would also break the total; a summary edit the other way offsets it.
-        offset = edit("p2.r0-0", grow(SUMMARY, 4 if len(text) < len(MIGRATION) else -4))
-        kept, dropped = check_edits(MAP, [edit("p6.r0-0", text), offset], PROFILE, ORIGINAL)
-        assert ids(kept) == (["p2.r0-0"] if why else ["p6.r0-0", "p2.r0-0"]), text
+        kept, dropped = check_edits(MAP, [edit("p6.r0-0", text)], PROFILE, ORIGINAL)
+        assert ids(kept) == ([] if why else ["p6.r0-0"]), text
         assert dropped == ([{"block_id": "p6.r0-0", "why": why}] if why else []), text
 
 
-def test_check_one_edit_is_held_to_the_10_percent_total():
-    kept, dropped = check_edits(MAP, [edit("p6.r0-0", "Led the move from MySQL to PostgreSQL.")], PROFILE, ORIGINAL)
-    assert kept == [] and dropped == [{"block_id": "p6.r0-0", "why": "the total length change was over 10%"}]
+def test_check_keeps_a_single_14_percent_edit():
+    """The 10% total is of the whole résumé (184 characters here), so one block may grow by its full 15%."""
+    longer = MIGRATION[:-1] + " fully."                                                              # +6 of 43
+    kept, dropped = check_edits(MAP, [edit("p6.r0-0", longer)], PROFILE, ORIGINAL)
+    assert kept == [edit("p6.r0-0", longer)] and dropped == []
 
 
 def test_check_drops_edit_whose_separators_differ():
@@ -125,13 +127,16 @@ def hundred(n: int) -> str:
     return ("word " * n)[:-1] + "."
 
 
-def test_check_trims_total_to_10_percent():
-    m = {"sha256": "", "blocks": {i: {"editable": True, "role": "bullet", "text": hundred(20)} for i in "abc"}}
+def test_check_trims_total_when_many_edits_grow():
+    """Ten blocks of 100 characters, two of them locked: edits of +13 and seven of +14 make +111 of 1000."""
     assert len(hundred(20)) == 100
-    edits = [edit("a", grow(hundred(20), 14)), edit("b", grow(hundred(20), 13)), edit("c", grow(hundred(20), 4))]
-    kept, dropped = check_edits(m, edits, "", "")                  # +31 of 300 chars: over 10%
-    assert ids(kept) == ["b", "c"]                                 # +17 of 200: within
-    assert dropped == [{"block_id": "a", "why": "the total length change was over 10%"}]
+    m = {"sha256": "", "blocks": {f"b{i}": {"editable": i < 8, "role": "bullet", "text": hundred(20)}
+                                  for i in range(10)}}
+    edits = [edit(f"b{i}", grow(hundred(20), 13 if i == 0 else 14)) for i in range(8)]
+    kept, dropped = check_edits(m, edits, "", "")
+    assert dropped == [{"block_id": "b1", "why": "the total length change was over 10%"}]   # the first largest
+    assert len(kept) == 7                                          # +97 of 1000: within
+    assert check_edits({**m, "total_chars": 2000}, edits, "", "")[1] == []   # a résumé twice the size: within
 
 
 def test_check_total_trim_keeps_edits_that_offset_growth():
@@ -142,7 +147,14 @@ def test_check_total_trim_keeps_edits_that_offset_growth():
     edits = [edit(f"g{i}", grow(hundred(20), 15)) for i in range(7)] + [edit("s", grow(hundred(24), -18))]
     kept, dropped = check_edits(m, edits, "", "")                  # +105 - 18 = +87 of 820: over 10%
     assert dropped == [{"block_id": "g0", "why": "the total length change was over 10%"}]
-    assert "s" in ids(kept) and len(kept) == 7                     # +72 of 720: exactly 10%
+    assert "s" in ids(kept) and len(kept) == 7                     # +72 of 820: within
+
+
+def test_new_terms_lists_words_and_tech_tokens_the_sources_lack():
+    known = terms("Python and PostgreSQL on Linux") | terms("skills: [Go]")
+    found = new_terms("Built C++ and C# services on Node.js with k8s, Python and Kubernetes.", "Built services", known)
+    assert found == ["C++", "C#", "Node.js", "with", "k8s", "Kubernetes"]      # "on" and "Go" are too short
+    assert new_terms("Python, POSTGRESQL and kubernetes, Kubernetes", "", known | {"kubernetes"}) == []
 
 
 # ---- reorders and the effective map ---------------------------------------------------------------------
@@ -217,8 +229,7 @@ async def test_tailor_drops_factcheck_flags_and_writes_ready(home_with_resume, f
         "tailor": [{"edits": [edit("p6.r0-0", new6, "the posting asks for data migrations"),
                               edit("p9.r0-0", "Wrote the ledger API in Go."), edit("p4.r0-0", "2019 – now")],
                     "reorders": [["p7.r0-0", "p5.r0-0", "p6.r0-0"], ["p10.r0-0", "p5.r0-0"]]}],
-        "factcheck": [{"unsupported": [{"block_id": "p9.r0-0", "claim": "ledger API"},
-                                       {"block_id": "p0.r0-0", "claim": "ignored: not an edit"}]}],
+        "factcheck": [{"unsupported": [{"block_id": "p9.r0-0", "claim": "ledger API"}]}],
     }, validate=True)
     record = await tailor.tailor(runner, home, job_id)
     folder = job_folder(home, job_id)
@@ -238,9 +249,33 @@ async def test_tailor_drops_factcheck_flags_and_writes_ready(home_with_resume, f
     assert lines.index(DEPLOY) < lines.index(PAYMENTS) < lines.index(new6) and LEDGER in lines
     assert MIGRATION not in lines
     assert (folder / "resume.pdf").exists() and file_sha256(master) == before
-    assert len(fake_render.calls) == 1 and fake_render.calls[0][1] == folder / "resume.pdf"   # pages cached
+    assert len(fake_render.calls) == 1 and fake_render.calls[0][1] == folder / ".draft.resume.pdf"   # pages cached
     assert fake_render.on_main_thread == [False]
-    assert not list(folder.glob(".*"))                             # no temporary files left
+    assert not list(folder.glob(".*"))                             # no draft or temporary files left
+
+
+@pytest.mark.parametrize("reply", [{"unsupported": [{"block_id": "p9.r0-0", "claim": "ledger API"},
+                                                    {"block_id": "p0.r0-0", "claim": "a new skill"}]},
+                                   {"unsupported": ["p6.r0-0"]}, {"unsupported": [{"claim": "no id"}]}, {}])
+async def test_factcheck_that_names_no_checked_edit_drops_them_all(reply):
+    """A flag on a block that isn't one of the edits checked (or a malformed reply) fails closed."""
+    edits = [edit("p6.r0-0", POSTGRES), edit("p9.r0-0", "Wrote the ledger API in Go.")]
+    flagged = await tailor.fact_check(FakeRunner({"factcheck": [reply]}), edits, MAP, PROFILE, ORIGINAL)
+    assert flagged == {"p6.r0-0": "fact-check unclear", "p9.r0-0": "fact-check unclear"}
+
+
+async def test_factcheck_drops_only_what_it_flags(home_with_resume, fake_render):
+    home, job_id = home_with_resume
+    edits = [edit("p6.r0-0", POSTGRES), edit("p9.r0-0", "Wrote the ledger API in Go.")]
+    runner = FakeRunner({"tailor": [{"edits": edits, "reorders": []}],
+                         "factcheck": [{"unsupported": [{"block_id": "p9.r0-0", "claim": "ledger API"}]}]})
+    record = await tailor.tailor(runner, home, job_id)
+    assert ids(record["edits"]) == ["p6.r0-0"]
+    assert record["dropped"] == [{"block_id": "p9.r0-0", "why": "fact-check: ledger API"}]
+    unclear = FakeRunner({"tailor": [{"edits": [edit("p6.r0-0", POSTGRES)], "reorders": []}],
+                          "factcheck": [{"unsupported": [{"block_id": "p7.r0-0", "claim": "deploys"}]}]})
+    record = await tailor.tailor(unclear, home, job_id)
+    assert record["edits"] == [] and record["dropped"] == [{"block_id": "p6.r0-0", "why": "fact-check unclear"}]
 
 
 async def test_tailor_prompts_wrap_their_inputs_as_data(home_with_resume, fake_render):
@@ -258,6 +293,21 @@ async def test_tailor_prompts_wrap_their_inputs_as_data(home_with_resume, fake_r
     assert fact_task == "factcheck" and fact_schema is tailor.FACTCHECK_SCHEMA
     assert '<data name="posting">' not in fact_prompt and "Kubernetes required" not in fact_prompt
     assert MIGRATION in fact_prompt and new6 in fact_prompt and '<data name="profile">' in fact_prompt
+    assert '"new_terms": ["Postgres"]' in fact_prompt              # the résumé and profile say PostgreSQL
+
+
+async def test_factcheck_is_told_the_new_terms_of_each_edit(home_with_resume, fake_render):
+    home, job_id = home_with_resume
+    k8s = "Backend developer with five years of Python and Kubernetes."     # same length; Kubernetes is new
+    release = DEPLOY.replace("deploy", "release")                           # +1
+    runner = FakeRunner({"tailor": [{"edits": [edit("p2.r0-0", k8s), edit("p7.r0-0", release)], "reorders": []}],
+                         "factcheck": [{"unsupported": [{"block_id": "p2.r0-0", "claim": "Kubernetes"}]}]})
+    record = await tailor.tailor(runner, home, job_id)
+    block = runner.calls[1][1].split('<data name="edits">\n')[1].split("\n</data>")[0]
+    listed = [json.loads(line) for line in block.splitlines()]
+    assert [(x["block_id"], x["new_terms"]) for x in listed] == [("p2.r0-0", ["Kubernetes"]),
+                                                                 ("p7.r0-0", ["release"])]
+    assert ids(record["edits"]) == ["p7.r0-0"]
 
 
 async def test_tailor_without_edits_skips_the_factcheck(home_with_resume, fake_render):
@@ -320,18 +370,93 @@ async def test_tailor_drops_reorders_last_when_still_too_long(home_with_resume, 
     assert record["dropped"] == [{"block_id": "p7.r0-0,p5.r0-0", "why": "dropped to keep the page count"}]
 
 
-async def test_original_pages_rendered_once_and_cached(home_with_resume, fake_render):
+async def test_shortened_edit_the_factcheck_flags_is_dropped(home_with_resume, fake_render):
+    home, job_id = home_with_resume
+    new2 = "Backend developer with five years of Python and PostgreSQL work."
+    new6, short6 = "Led the data migration from MySQL to PostgreSQL.", "Led the data move from MySQL to PostgreSQL."
+    fake_render.pages = [2, 1]
+    runner = FakeRunner({"tailor": [{"edits": [edit("p2.r0-0", new2), edit("p6.r0-0", new6)], "reorders": []}],
+                         "tailor_shorten": [{"edits": [edit("p6.r0-0", short6)], "reorders": []}],
+                         "factcheck": [NO_FLAGS, {"unsupported": [{"block_id": "p6.r0-0", "claim": "data move"}]}]})
+    record = await tailor.tailor(runner, home, job_id)
+    assert ids(record["edits"]) == ["p2.r0-0"] and record["pages"] == 1
+    assert record["dropped"] == [{"block_id": "p6.r0-0", "why": "fact-check: data move"}]
+
+
+SHRINKS = edit("p2.r0-0", "Backend developer, five years of Python and PostgreSQL.")             # -4
+GROWS = edit("p6.r0-0", "Led the data migration from MySQL to PostgreSQL.")                       # +5
+TRIMS = edit("p10.r0-0", "Added property-based tests for all posting rules.")                     # -1
+
+
+async def test_tailor_drops_the_edits_that_shrink_most_when_pages_fall(home_with_resume, fake_render):
+    home, job_id = home_with_resume
+    save_current_map(home, pages=2)
+    fake_render.pages = [1, 2]                                      # one page short, then equal
+    runner = FakeRunner({"tailor": [{"edits": [SHRINKS, GROWS, TRIMS], "reorders": []}], "factcheck": [NO_FLAGS]})
+    record = await tailor.tailor(runner, home, job_id)
+    assert [c[0] for c in runner.calls] == ["tailor", "factcheck"]  # no shorten call for a short résumé
+    assert ids(record["edits"]) == ["p6.r0-0", "p10.r0-0"] and record["pages"] == 2
+    assert record["dropped"] == [{"block_id": "p2.r0-0", "why": "dropped to keep the page count"}]
+
+
+async def test_tailor_fails_when_no_drop_restores_the_page_count(home_with_resume, fake_render):
+    """Too short: the shrinking edit goes, then the reorders; the growing edit is never dropped, since that
+    would shorten it further. Still short: the run fails and no tailored files are written."""
+    home, job_id = home_with_resume
+    save_current_map(home, pages=2)
+    fake_render.pages = [1, 1, 1]
+    runner = FakeRunner({"tailor": [{"edits": [SHRINKS, GROWS], "reorders": [["p7.r0-0", "p5.r0-0"]]}],
+                         "factcheck": [NO_FLAGS]})
+    with pytest.raises(PageCountError):
+        await tailor.tailor(runner, home, job_id)
+    folder = job_folder(home, job_id)
+    state = state_of(folder)
+    assert (state["state"], state["code"]) == ("failed", "page_count")
+    assert state["error"] == "couldn't keep the page count; using your original résumé is safest"
+    assert len(fake_render.calls) == 3 and all(GROWS["new_text"] in t for t in fake_render.texts)
+    assert not (folder / "resume.docx").exists() and not (folder / "resume.pdf").exists()
+    assert not list(folder.glob(".*"))
+
+
+async def test_too_long_never_drops_an_edit_that_shrinks(home_with_resume, fake_render):
+    home, job_id = home_with_resume
+    fake_render.pages = [2, 2]
+    runner = FakeRunner({"tailor": [{"edits": [SHRINKS, GROWS], "reorders": []}], "factcheck": [NO_FLAGS],
+                         "tailor_shorten": [{"edits": [], "reorders": []}]})
+    with pytest.raises(PageCountError):
+        await tailor.tailor(runner, home, job_id)
+    assert len(fake_render.calls) == 2 and SHRINKS["new_text"] in fake_render.texts[1]
+    assert GROWS["new_text"] not in fake_render.texts[1]
+
+
+async def test_original_pages_rendered_once_with_word_and_cached(home_with_resume, fake_render):
     home, job_id = home_with_resume
     save_current_map(home, pages=None)
-    fake_render.pages = [2, 2]                                      # the original, then the tailored copy
+    fake_render.pages = [2, 2, 2]                                   # the draft, the original, the next draft
     runner = FakeRunner({"tailor": [{"edits": [], "reorders": []}] * 2})
     record = await tailor.tailor(runner, home, job_id)
     master = home / "data" / "resumes" / "resume.docx"
-    assert fake_render.calls[0][0] == master and record["original_pages"] == 2 and record["pages"] == 2
+    assert fake_render.calls[1][0] == master and fake_render.used == ["word", "word"]
+    assert record["original_pages"] == 2 and record["pages"] == 2
     cached = resume_map.load_map(home)
-    assert cached["pages"] == 2 and resume_map.get_pages(cached) == 2 and resume_map.is_current(cached, master)
+    assert (cached["pages"], cached["pages_engine"]) == (2, "word") and resume_map.get_pages(cached) == 2
+    assert resume_map.is_current(cached, master)
     await tailor.tailor(runner, home, job_id)
     assert len(fake_render.calls) == 3                              # the original is not rendered again
+
+
+async def test_libreoffice_draft_is_compared_with_a_fresh_libreoffice_original(home_with_resume, fake_render):
+    """Word's cached count is 1; LibreOffice lays both out on 2 pages: they match, and nothing is cached."""
+    home, job_id = home_with_resume
+    master = home / "data" / "resumes" / "resume.docx"
+    for _ in range(2):
+        fake_render.engines, fake_render.pages = ["libreoffice"], [2, 2]   # Word failed: the fallback ran
+        runner = FakeRunner({"tailor": [{"edits": [], "reorders": []}]})
+        record = await tailor.tailor(runner, home, job_id)
+        assert record["state"] == "ready" and record["pages"] == 2 and record["dropped"] == []
+    assert fake_render.used == ["libreoffice"] * 4                  # each run measures the original again
+    assert [c[0] for c in fake_render.calls[1::2]] == [master, master]
+    assert resume_map.get_pages(resume_map.load_map(home)) == 1     # still Word's count
 
 
 def test_set_pages_leaves_a_rebuilt_map_alone(home_with_resume):
@@ -340,7 +465,9 @@ def test_set_pages_leaves_a_rebuilt_map_alone(home_with_resume):
     assert resume_map.load_map(home)["pages"] == 1
     resume_map.set_pages(home, resume_map.load_map(home)["sha256"], 3)
     assert resume_map.get_pages(resume_map.load_map(home)) == 3
-    assert resume_map.get_pages({"pages": True}) is None and resume_map.get_pages({}) is None
+    assert resume_map.get_pages({"pages": True, "pages_engine": "word"}) is None
+    assert resume_map.get_pages({}) is None and resume_map.get_pages({"pages": 2}) is None   # renderer unknown
+    assert resume_map.get_pages({"pages": 2, "pages_engine": "libreoffice"}) is None
 
 
 async def test_tailor_usage_limit_writes_failed_with_reset_time(home_with_resume):
@@ -352,6 +479,31 @@ async def test_tailor_usage_limit_writes_failed_with_reset_time(home_with_resume
     assert {k: state[k] for k in ("state", "code", "reset_at", "error")} == {
         "state": "failed", "code": "usage_limit", "reset_at": "2026-12-02T15:00:00+00:00",
         "error": "Claude usage limit reached"}
+
+
+async def test_tailor_without_a_master_resume_fails_with_no_resume(home_with_resume):
+    home, job_id = home_with_resume
+    (home / "data" / "resumes" / "resume.docx").unlink()
+    with pytest.raises(NoResumeError):
+        await tailor.tailor(FakeRunner({}), home, job_id)
+    state = state_of(job_folder(home, job_id))
+    assert (state["state"], state["code"], state["error"]) == ("failed", "no_resume",
+                                                               "no master résumé at data/resumes/resume.docx")
+
+
+async def test_failure_writing_the_running_state_is_still_recorded(home_with_resume, monkeypatch):
+    home, job_id = home_with_resume
+    real = tailor.write_state
+
+    def no_running(folder, data):
+        if data["state"] == "running":
+            raise OSError("disk full")
+        real(folder, data)
+    monkeypatch.setattr(tailor, "write_state", no_running)
+    with pytest.raises(OSError):
+        await tailor.tailor(FakeRunner({}), home, job_id)
+    state = state_of(job_folder(home, job_id))
+    assert (state["state"], state["error"]) == ("failed", "disk full") and "code" not in state
 
 
 def test_master_resume_follows_the_profile_default(home_with_resume):
@@ -470,6 +622,44 @@ async def test_revert_rerenders_without_that_edit(ctx_job, fake_render, events):
     assert diff["result"]["edits"] == state["edits"] and diff["result"]["changes"] == 1
     again = await app.dispatch(ctx_job, {"id": 7, "type": "resume_revert", "job_id": jid, "block_id": "p6.r0-0"})
     assert again["ok"] is False and again["code"] == "bad_request"
+
+
+async def test_revert_refused_when_it_would_change_the_page_count(ctx_job, fake_render, events):
+    save_current_map(ctx_job.home)
+    jid = ctx_job.job_id
+    ctx_job.runner = FakeRunner({"tailor": [TWO_EDITS], "factcheck": [NO_FLAGS]})
+    await prepared(ctx_job, jid)
+    folder = store.job_folder(ctx_job.conn, jid)
+    before, docx, pdf = state_of(folder), (folder / "resume.docx").read_bytes(), (folder / "resume.pdf").read_bytes()
+    fake_render.pages = [2]                                         # without that edit it runs to 2 pages
+    reply = await app.dispatch(ctx_job, {"id": 5, "type": "resume_revert", "job_id": jid, "block_id": "p6.r0-0"})
+    assert reply == {"id": 5, "ok": False, "code": "bad_request",
+                     "error": "Undoing this change would change the page count; undo a longer change first"}
+    assert state_of(folder) == before and (folder / "resume.docx").read_bytes() == docx
+    assert (folder / "resume.pdf").read_bytes() == pdf and not list(folder.glob(".*"))
+    assert events[-1] == status(jid, "ready", 2)                    # no event for the refused revert
+
+
+async def test_resume_diff_reports_an_interrupted_run(ctx_job):
+    folder = store.job_folder(ctx_job.conn, ctx_job.job_id)
+    tailor.write_state(folder, {"state": "running", "started": "2026-12-01T00:00:00+00:00"})   # helper stopped
+    diff = await app.dispatch(ctx_job, {"id": 1, "type": "resume_diff", "job_id": ctx_job.job_id})
+    assert diff["result"]["state"] == "interrupted"
+
+
+async def test_prepare_records_a_failure_before_tailoring_starts(ctx_job, fake_render, events, monkeypatch):
+    save_current_map(ctx_job.home)
+    jid = ctx_job.job_id
+    folder = store.job_folder(ctx_job.conn, jid)
+    await app.dispatch(ctx_job, {"id": 1, "type": "prepare", "job_id": jid})   # the run is queued, not started
+
+    def broken(conn, job_id):
+        raise OSError("applications folder is read-only")
+    monkeypatch.setattr(store, "job_folder", broken)
+    await documents.active(ctx_job, jid)
+    state = state_of(folder)
+    assert (state["state"], state["error"]) == ("failed", "applications folder is read-only")
+    assert events[-1] == status(jid, "failed", error="applications folder is read-only")
 
 
 async def test_revert_refused_while_a_run_is_in_progress(ctx_job, fake_render):

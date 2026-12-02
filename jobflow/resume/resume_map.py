@@ -162,18 +162,24 @@ def master_resume(home: Path) -> Path:
     return data / "resumes" / "resume.docx"
 
 
+PAGES_ENGINE = "word"   # only Word's page count is cached; LibreOffice's is measured fresh each time
+
+
 def get_pages(resume_map: dict | None) -> int | None:
-    """The résumé's page count cached in its map, or None."""
-    pages = (resume_map or {}).get("pages")
-    return pages if isinstance(pages, int) and not isinstance(pages, bool) and pages > 0 else None
+    """The résumé's page count as Word rendered it, cached in its map, or None."""
+    m = resume_map or {}
+    pages = m.get("pages")
+    if m.get("pages_engine") != PAGES_ENGINE or not isinstance(pages, int) or isinstance(pages, bool):
+        return None
+    return pages if pages > 0 else None
 
 
 def set_pages(home: Path, sha: str, pages: int) -> None:
-    """Cache the page count of the résumé whose sha256 is `sha` in its saved map (atomically). A map made for
-    another résumé since then is left alone."""
+    """Cache Word's page count of the résumé whose sha256 is `sha` in its saved map (atomically), as `pages` with
+    `pages_engine: word`. A map made for another résumé since then is left alone."""
     current = load_map(home)
     if current is not None and current.get("sha256") == sha:
-        current["pages"] = pages
+        current.update(pages=pages, pages_engine=PAGES_ENGINE)
         save_map(home, current)
 
 

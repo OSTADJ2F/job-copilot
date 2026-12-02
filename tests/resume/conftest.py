@@ -105,12 +105,12 @@ def _role(block_id: str) -> str:
 
 
 def fixture_map(master: Path, pages: int | None = 1) -> dict:
-    """A current résumé map for a make_resume_docx résumé, with its page count cached when `pages` is given."""
+    """A current résumé map for a make_resume_docx résumé, with Word's page count cached when `pages` is given."""
     blocks = {b.id: {"editable": b.id in EDITABLE, "role": _role(b.id), "text": b.text}
               for b in extract_blocks(master)}
     out = {"sha256": file_sha256(master), "blocks": blocks}
     if pages is not None:
-        out["pages"] = pages
+        out.update(pages=pages, pages_engine="word")
     return out
 
 
@@ -123,29 +123,43 @@ def save_current_map(home: Path, pages: int | None = 1) -> dict:
 
 @dataclass
 class FakeRender:
-    """Stands in for render.render_pdf: writes a stub PDF and returns the next scripted page count, or `default`
-    once the script runs out. Records each call's paths, the text of the .docx it was given, and whether it ran
-    on the main thread (the event loop's, in tests)."""
+    """Stands in for render.render_with_engine (and render.render_pdf): writes a stub PDF and returns the next
+    scripted page count (`default` once `pages` runs out) and renderer (the next of `engines`, else "word"; a
+    renderer passed as None is skipped, as the real one does). Records each call's paths, the renderer used, the
+    text of the .docx it was given, and whether it ran on the main thread (the event loop's, in tests)."""
     pages: list[int] = field(default_factory=list)
     default: int = 1
+    engines: list[str] = field(default_factory=list)
     calls: list[tuple[Path, Path]] = field(default_factory=list)
+    used: list[str] = field(default_factory=list)
     texts: list[str] = field(default_factory=list)
     on_main_thread: list[bool] = field(default_factory=list)
 
-    def __call__(self, docx: Path, pdf: Path, timeout_s: int = 60, **_) -> int:
+    def with_engine(self, docx: Path, pdf: Path, timeout_s: int = 60, word: object = "word",
+                    office: object = "libreoffice") -> tuple[int, str]:
         docx, pdf = Path(docx), Path(pdf)
+        if word is None or office is None:
+            engine = "libreoffice" if word is None else "word"
+        else:
+            engine = self.engines.pop(0) if self.engines else "word"
         self.calls.append((docx, pdf))
+        self.used.append(engine)
         self.texts.append(plain_text(docx))
         self.on_main_thread.append(threading.current_thread() is threading.main_thread())
         pdf.parent.mkdir(parents=True, exist_ok=True)
         pdf.write_bytes(b"%PDF-1.4\n% stub\n")
-        return self.pages.pop(0) if self.pages else self.default
+        return (self.pages.pop(0) if self.pages else self.default), engine
+
+    def __call__(self, docx: Path, pdf: Path, timeout_s: int = 60, **kw) -> int:
+        return self.with_engine(docx, pdf, timeout_s, **kw)[0]
 
 
 @pytest.fixture
 def fake_render(monkeypatch) -> FakeRender:
-    """render.render_pdf replaced by a FakeRender, so no test starts Word or LibreOffice."""
+    """render.render_with_engine and render.render_pdf replaced by a FakeRender, so no test starts Word or
+    LibreOffice."""
     fake = FakeRender()
+    monkeypatch.setattr(render, "render_with_engine", fake.with_engine)
     monkeypatch.setattr(render, "render_pdf", fake)
     return fake
 

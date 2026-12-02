@@ -38,8 +38,7 @@ profile or the original résumé shows. Rewording a true statement in the postin
 - Never add a skill, tool, technology, employer, title, date, metric, number or claim that is not in \
 the profile or the original résumé. Never make scope, seniority or results bigger than the sources say.
 - Keep each block's new text within 15% of its original length, longer or shorter. Together, the edits \
-may change the total length of the blocks they edit by 10% at most, so balance a longer edit with a \
-shorter one.
+may change the length of the whole résumé by 10% at most.
 - Keep each block's tab and line-break structure exactly: the same tab and newline characters, in the \
 same order.
 - Edit only the blocks listed, at most once each. Leave a block alone when it already fits or no true \
@@ -57,8 +56,9 @@ FACTCHECK = """\
 Fact-check the edits made to the user's résumé.
 
 The data blocks hold:
-- edits: one JSON object per line: block_id, original (the block's text in the original résumé) and \
-edited (its new text).
+- edits: one JSON object per line: block_id, original (the block's text in the original résumé), \
+edited (its new text) and new_terms (words of the edited text found nowhere in the original résumé \
+or the profile).
 - resume: the whole original résumé, as plain text.
 - profile: the user's profile (YAML).
 
@@ -67,6 +67,9 @@ the profile. Flag every claim in the edited text that these sources do not suppo
 technology, employer, title, date, number, metric, scope, seniority or result that is new, or stronger \
 than the sources state. Rewording with the same meaning is supported; another name for something the \
 sources show is supported.
+Check each of an edit's new_terms in particular, and flag every one the sources do not support; an \
+ordinary word that states no fact about the user needs no support.
+Use only the block_id values listed in the edits block.
 
 Reply with unsupported: one entry per flagged claim, with its block_id and the claim (quote the words \
 from the edited text). Reply with an empty list when every edit is supported."""
@@ -101,7 +104,7 @@ def tailor_prompt(posting: str, digest: str, resume: str, blocks: list[dict], pr
 
 
 def factcheck_prompt(edits: list[dict], resume: str, profile: str) -> str:
-    """`edits`: {block_id, original, edited} for each edit to check."""
+    """`edits`: {block_id, original, edited, new_terms} for each edit to check."""
     return "\n\n".join([FACTCHECK, data_block("edits", _lines(edits)), data_block("resume", resume),
                         data_block("profile", profile)])
 

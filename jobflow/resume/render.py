@@ -219,15 +219,24 @@ def _unlink_quiet(path: Path) -> None:
 
 
 def render_pdf(docx: Path, pdf: Path, timeout_s: int = 60, word=_word, office=_libreoffice) -> int:
-    """Render `docx` to `pdf`; return the page count. Tries Word, then LibreOffice. The PDF appears
-    atomically: it is rendered beside `pdf` and renamed, so a failed render never leaves a partial one."""
+    """Render `docx` to `pdf`; return the page count. See render_with_engine."""
+    return render_with_engine(docx, pdf, timeout_s, word, office)[0]
+
+
+def render_with_engine(docx: Path, pdf: Path, timeout_s: int = 60, word=_word,
+                       office=_libreoffice) -> tuple[int, str]:
+    """Render `docx` to `pdf`; return (page count, "word" or "libreoffice"), so a caller can compare page counts
+    from one renderer only. Tries Word, then LibreOffice; word=None or office=None uses only the other. The PDF
+    appears atomically: it is rendered beside `pdf` and renamed, so a failed render never leaves a partial one."""
     docx, pdf = Path(docx), Path(pdf)
     with _LOCK:
         pdf.parent.mkdir(parents=True, exist_ok=True)
         tmp = pdf.with_name(f".{pdf.stem}.{uuid.uuid4().hex[:8]}.tmp.pdf")
         errors = []
         try:
-            for name, render in (("Word", word), ("LibreOffice", office)):
+            for name, engine, render in (("Word", "word", word), ("LibreOffice", "libreoffice", office)):
+                if render is None:
+                    continue
                 try:
                     pages = render(docx, tmp, timeout_s)
                     if not _nonempty(tmp):
@@ -240,7 +249,7 @@ def render_pdf(docx: Path, pdf: Path, timeout_s: int = 60, word=_word, office=_l
                     os.replace(tmp, pdf)
                 except OSError as e:
                     raise RenderError(f"could not write {pdf.name}: {e}") from e
-                return pages
+                return pages, engine
             raise RenderError("could not render the PDF. " + "; ".join(errors))
         finally:
             _unlink_quiet(tmp)

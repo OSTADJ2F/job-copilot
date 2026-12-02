@@ -1,148 +1,126 @@
 """Résumé tailoring: Claude rewords editable blocks for a posting, code checks and a separate fact-check drop
-anything unsupported, the edits go into a copy of the master résumé, and the copy is rendered to a PDF with the
-original's page count.
+anything unsupported, the edits go into a copy of the master résumé, and the copy is rendered to a PDF with exactly
+the original's page count.
 
-The state lives in <job folder>/tailor.json (written atomically): "running", "ready" or "failed". Blocking
-work (reading the .docx, apply_edits, render_pdf) runs in worker threads and never touches SQLite: the job is
-looked up first, on the event loop thread."""
+The state lives in <job folder>/tailor.json (see tailor_state). Blocking work (reading the .docx, apply_edits,
+rendering) runs in worker threads and never touches SQLite: the job is looked up first, on the event loop thread.
+Each try is rendered as draft files beside resume.docx and resume.pdf, which replace them only once it fits."""
 import asyncio
-import json
 import logging
 import os
 import sqlite3
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from jobflow import db
 from jobflow.helper import store
-from jobflow.helper.app import HelperError
-from jobflow.helper.claude import ClaudeTaskError, Runner, UsageLimitError
+from jobflow.helper.claude import ClaudeTaskError, Runner
 from jobflow.resume import render, resume_map
-from jobflow.resume.blocks import apply_edits, extract_blocks, file_sha256, plain_text
-from jobflow.resume.tailor_checks import check_edits, check_reorders, effective_map
+from jobflow.resume.blocks import apply_edits, extract_blocks, plain_text
+from jobflow.resume.tailor_checks import check_edits, check_reorders, effective_map, new_terms, terms
 from jobflow.resume.tailor_prompts import (FACTCHECK_SCHEMA, TAILOR_SCHEMA, factcheck_prompt, shorten_prompt,
                                            tailor_prompt)
+from jobflow.resume.tailor_state import (NoResumeError, PageCountError, RevertError, StaleMapError, is_ready,
+                                         mark_failed, read_state, write_state)
 
 log = logging.getLogger("jobflow.helper")
 
-STATE, DOCX, PDF = "tailor.json", "resume.docx", "resume.pdf"
+DOCX, PDF = "resume.docx", "resume.pdf"
+DRAFT_DOCX, DRAFT_PDF = ".draft.resume.docx", ".draft.resume.pdf"
 PAGE_WHY = "dropped to keep the page count"
-
-
-class StaleMapError(Exception):
-    """The résumé map is missing, unreadable, or made for another version of the résumé."""
-
-    def __init__(self, message: str = "run `jf resume-map` to confirm which parts of your résumé can change"):
-        super().__init__(message)
-
-
-class RevertError(Exception):
-    """A revert the saved state does not allow."""
+UNCLEAR = "fact-check unclear"
+REVERT_PAGES = "Undoing this change would change the page count; undo a longer change first"
 
 
 async def fact_check(runner: Runner, edits: list, rmap: dict, profile_text: str, original_text: str) -> dict:
-    """{block_id: claim} for the edits a separate Claude call finds unsupported. No call without edits."""
+    """{block_id: why} for the edits to drop: those a separate Claude call flags ("fact-check: <claim>"). A reply
+    that names anything but a checked edit fails closed: every edit checked is dropped ("fact-check unclear").
+    Each edit goes with its new terms (words in neither the résumé nor the profile). No call without edits."""
     if not edits:
         return {}
-    listing = [{"block_id": e["block_id"], "original": rmap["blocks"][e["block_id"]]["text"],
-                "edited": e["new_text"]} for e in edits]
+    known = terms(original_text) | terms(profile_text)
+    listing = []
+    for e in edits:
+        old = rmap["blocks"][e["block_id"]]["text"]
+        listing.append({"block_id": e["block_id"], "original": old, "edited": e["new_text"],
+                        "new_terms": new_terms(e["new_text"], old, known)})
     reply = await runner.run("factcheck", factcheck_prompt(listing, original_text, profile_text), FACTCHECK_SCHEMA)
     ids, flagged = {e["block_id"] for e in edits}, {}
-    for item in reply.get("unsupported") or []:
-        if isinstance(item, dict) and isinstance(item.get("block_id"), str) and item["block_id"] in ids:
-            flagged.setdefault(item["block_id"], str(item.get("claim") or "an unsupported claim"))
+    unsupported = reply.get("unsupported")
+    for item in unsupported if isinstance(unsupported, list) else [None]:
+        bid = item.get("block_id") if isinstance(item, dict) else None
+        if not isinstance(bid, str) or bid not in ids:
+            log.warning("fact-check named %r, not one of the edits it checked; dropping them all", bid)
+            return {i: UNCLEAR for i in ids}
+        flagged.setdefault(bid, f"fact-check: {item.get('claim') or 'an unsupported claim'}")
     return flagged
 
 
 def _drop_flagged(edits: list, flagged: dict, dropped: list) -> list:
-    dropped.extend({"block_id": e["block_id"], "why": f"fact-check: {flagged[e['block_id']]}"}
+    dropped.extend({"block_id": e["block_id"], "why": flagged[e["block_id"]]}
                    for e in edits if e["block_id"] in flagged)
     return [e for e in edits if e["block_id"] not in flagged]
 
 
-def read_state(folder: Path) -> dict | None:
-    """tailor.json, or None when it is missing or unreadable."""
+def _draft(master: Path, folder: Path, edits: list, reorders: list) -> tuple[int, str]:
+    """Write the edited copy and its PDF as draft files in `folder`; returns (pages, renderer). Blocking."""
+    apply_edits(master, folder / DRAFT_DOCX, {e["block_id"]: e["new_text"] for e in edits}, reorders)
+    return render.render_with_engine(folder / DRAFT_DOCX, folder / DRAFT_PDF)
+
+
+def _commit(folder: Path) -> None:
+    """The draft replaces resume.docx, then resume.pdf. A failure raises; _discard then removes the draft."""
+    os.replace(folder / DRAFT_DOCX, folder / DOCX)
+    os.replace(folder / DRAFT_PDF, folder / PDF)
+
+
+def _discard(folder: Path) -> None:
+    for name in (DRAFT_DOCX, DRAFT_PDF):
+        (folder / name).unlink(missing_ok=True)
+
+
+def _cached_pages(home: Path, sha: str) -> int | None:
     try:
-        data = json.loads((Path(folder) / STATE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        m = resume_map.load_map(home)
+    except resume_map.MapError:
         return None
-    return data if isinstance(data, dict) and isinstance(data.get("state"), str) else None
+    return resume_map.get_pages(m) if m is not None and m.get("sha256") == sha else None
 
 
-def write_state(folder: Path, data: dict) -> None:
-    """Write tailor.json atomically: a temp file in the same folder, then os.replace."""
-    folder = Path(folder)
-    fd, tmp = tempfile.mkstemp(dir=folder, prefix=f".{STATE}.", suffix=".tmp")
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, folder / STATE)
-    except BaseException:
-        Path(tmp).unlink(missing_ok=True)
-        raise
-
-
-def changes(record: dict) -> int:
-    """The kept edits not reverted."""
-    return sum(1 for e in record.get("edits") or [] if isinstance(e, dict) and not e.get("reverted"))
-
-
-def failure(e: BaseException) -> dict:
-    """What a failed run adds to tailor.json and to its resume_status event."""
-    if isinstance(e, UsageLimitError):
-        return {"error": str(e), "code": "usage_limit", "reset_at": e.reset_at}
-    if isinstance(e, StaleMapError):
-        return {"error": str(e), "code": "stale_map"}
-    if isinstance(e, HelperError):
-        return {"error": str(e), "code": e.code}
-    return {"error": str(e) or type(e).__name__}
-
-
-def is_ready(record: dict | None, home: Path) -> bool:
-    """The state is "ready" and was made from the master résumé as it is now."""
-    master = resume_map.master_resume(home)
-    return (bool(record) and record.get("state") == "ready" and master.is_file()
-            and record.get("resume_sha256") == file_sha256(master))
-
-
-def _build(master: Path, folder: Path, edits: list, reorders: list) -> int:
-    """Apply the edits to a copy of the master, render it to resume.pdf, then move it to resume.docx; returns the
-    page count. Blocking: run it in a worker thread. A failed render leaves both files as they were."""
-    tmp = folder / f".building.{DOCX}"
-    try:
-        apply_edits(master, tmp, {e["block_id"]: e["new_text"] for e in edits}, reorders)
-        pages = render.render_pdf(tmp, folder / PDF)
-        os.replace(tmp, folder / DOCX)
-        return pages
-    finally:
-        tmp.unlink(missing_ok=True)
+async def _original_pages(home: Path, master: Path, sha: str, engine: str, measured: dict) -> int:
+    """The master's page count from `engine`, the renderer of the draft it is compared with. Word's count is cached
+    in the résumé map; LibreOffice's is measured fresh (once per run, in `measured`) and never cached."""
+    if engine == "word" and (cached := _cached_pages(home, sha)) is not None:
+        return cached
+    if engine not in measured:
+        only = {"office": None} if engine == "word" else {"word": None}
+        with tempfile.TemporaryDirectory(prefix="jc-original-", ignore_cleanup_errors=True) as tmp:
+            pages, _ = await asyncio.to_thread(render.render_with_engine, master, Path(tmp) / "original.pdf", **only)
+        if engine == "word":
+            resume_map.set_pages(home, sha, pages)
+        measured[engine] = pages
+    return measured[engine]
 
 
 @dataclass
 class _Run:
     runner: Runner
+    home: Path
     master: Path
     folder: Path
     rmap: dict          # effective_map of the current résumé map
     profile: str
     original: str
+    measured: dict = field(default_factory=dict)
 
-    async def build(self, edits: list, reorders: list) -> int:
-        return await asyncio.to_thread(_build, self.master, self.folder, edits, reorders)
+    async def draft(self, edits: list, reorders: list) -> tuple[int, int]:
+        """Render a draft: (its pages, the master's pages from the same renderer)."""
+        pages, engine = await asyncio.to_thread(_draft, self.master, self.folder, edits, reorders)
+        return pages, await _original_pages(self.home, self.master, self.rmap["sha256"], engine, self.measured)
 
     def growth(self, e: dict) -> int:
         return len(e["new_text"]) - len(self.rmap["blocks"][e["block_id"]]["text"])
-
-
-async def _original_pages(home: Path, master: Path, rmap: dict) -> int:
-    """The master's page count: cached in the map, else rendered once to a temporary PDF and cached."""
-    pages = resume_map.get_pages(rmap)
-    if pages is None:
-        with tempfile.TemporaryDirectory(prefix="jc-original-", ignore_cleanup_errors=True) as tmp:
-            pages = await asyncio.to_thread(render.render_pdf, master, Path(tmp) / "original.pdf")
-        resume_map.set_pages(home, rmap["sha256"], pages)
-    return pages
 
 
 async def _shorten(run: _Run, edits: list, dropped: list) -> list | None:
@@ -173,22 +151,27 @@ async def _shorten(run: _Run, edits: list, dropped: list) -> list | None:
     return _drop_flagged(kept, flagged, dropped)
 
 
-async def _fit(run: _Run, edits: list, reorders: list, dropped: list, pages: int, original: int) -> tuple:
-    """Bring the page count back to the original's: one shorten call, then drop the edit that adds the most
-    characters, one at a time, then the reorders, rendering again after each step."""
-    shorter = await _shorten(run, edits, dropped)
-    if shorter is not None:
+async def _fit(run: _Run, edits: list, reorders: list, dropped: list) -> tuple:
+    """Draft until the page count equals the master's. Too long: one shorten call first. Then, one at a time, drop
+    the edit that adds the most characters (too long) or removes the most (too short) while one does, then the
+    reorders. Raises PageCountError when nothing is left to drop. Returns (edits, reorders, pages)."""
+    pages, original = await run.draft(edits, reorders)
+    if pages > original and (shorter := await _shorten(run, edits, dropped)) is not None:
         edits = shorter
-        pages = await run.build(edits, reorders)
-    while pages > original and (edits or reorders):
-        if edits:
-            worst = max(edits, key=run.growth)
+        pages, original = await run.draft(edits, reorders)
+    while pages != original:
+        sign = 1 if pages > original else -1
+        movers = [e for e in edits if sign * run.growth(e) > 0]
+        if movers:
+            worst = max(movers, key=lambda e: sign * run.growth(e))
             edits = [e for e in edits if e is not worst]
             dropped.append({"block_id": worst["block_id"], "why": PAGE_WHY})
-        else:
+        elif reorders:
             dropped.extend({"block_id": ",".join(r), "why": PAGE_WHY} for r in reorders)
             reorders = []
-        pages = await run.build(edits, reorders)
+        else:
+            raise PageCountError()
+        pages, original = await run.draft(edits, reorders)
     return edits, reorders, pages
 
 
@@ -219,11 +202,12 @@ def _current_map(home: Path, master: Path) -> dict:
 async def _tailor(runner: Runner, home: Path, folder: Path, posting: str, digest: str, started: str) -> dict:
     master = resume_map.master_resume(home)
     if not master.is_file():
-        raise FileNotFoundError(f"no master résumé at {_rel(master, home)}")
+        raise NoResumeError(f"no master résumé at {_rel(master, home)}")
     rmap = _current_map(home, master)
     blocks = await asyncio.to_thread(extract_blocks, master)
     original = await asyncio.to_thread(plain_text, master)
-    run = _Run(runner, master, folder, effective_map(rmap, blocks), _read(home / "data" / "profile.yaml"), original)
+    run = _Run(runner, home, master, folder, effective_map(rmap, blocks), _read(home / "data" / "profile.yaml"),
+               original)
     editable = [{"id": i, "role": b["role"], "text": b["text"], "list": b["list"]}
                 for i, b in run.rmap["blocks"].items() if b["editable"]]
     reply = await runner.run("tailor", tailor_prompt(posting, digest, original, editable, run.profile), TAILOR_SCHEMA)
@@ -231,22 +215,23 @@ async def _tailor(runner: Runner, home: Path, folder: Path, posting: str, digest
     reorders, unordered = check_reorders(run.rmap, reply.get("reorders") or [])
     dropped += unordered
     edits = _drop_flagged(edits, await fact_check(runner, edits, run.rmap, run.profile, original), dropped)
-    original_pages = await _original_pages(home, master, rmap)
-    pages = await run.build(edits, reorders)
-    if pages > original_pages:
-        edits, reorders, pages = await _fit(run, edits, reorders, dropped, pages, original_pages)
+    try:
+        edits, reorders, pages = await _fit(run, edits, reorders, dropped)
+        _commit(folder)
+    finally:
+        _discard(folder)
     return {"state": "ready", "started": started, "finished": db.now(), "resume_sha256": rmap["sha256"],
             "edits": [{"block_id": e["block_id"], "old": run.rmap["blocks"][e["block_id"]]["text"],
                        "new": e["new_text"], "reason": e["reason"], "reverted": False} for e in edits],
-            "reorders": reorders, "dropped": dropped, "pages": pages, "original_pages": original_pages,
+            "reorders": reorders, "dropped": dropped, "pages": pages, "original_pages": pages,   # _fit made them equal
             "docx": _rel(folder / DOCX, home), "pdf": _rel(folder / PDF, home)}
 
 
 async def tailor(runner: Runner, home: Path, job_id: int, conn: sqlite3.Connection | None = None) -> dict:
     """Tailor the master résumé for a job: <job folder>/resume.docx and resume.pdf, and tailor.json "ready",
-    which is returned. A failure writes tailor.json "failed" and is raised; StaleMapError when the résumé map
-    is missing or not for the résumé as it is. `conn` (else a connection opened here) is used only first, on
-    the calling thread."""
+    which is returned. A failure writes tailor.json "failed" (best effort) and is raised; StaleMapError when the
+    résumé map is missing or not for the résumé as it is. `conn` (else a connection opened here) is used only
+    first, on the calling thread."""
     home = Path(home)
     own = conn is None
     conn = db.connect(home / "data" / "jobs.db") if own else conn
@@ -257,21 +242,22 @@ async def tailor(runner: Runner, home: Path, job_id: int, conn: sqlite3.Connecti
         if own:
             conn.close()
     started = db.now()
-    write_state(folder, {"state": "running", "started": started})
     try:
+        write_state(folder, {"state": "running", "started": started})
         record = await _tailor(runner, home, folder, _read(home / job["jd_path"]) if job["jd_path"] else "",
                                job["digest"] or "", started)
+        write_state(folder, record)
     except Exception as e:
-        write_state(folder, {"state": "failed", **failure(e), "started": started, "finished": db.now()})
+        mark_failed(folder, e, started)
         raise
-    write_state(folder, record)
     return record
 
 
 async def revert(home: Path, folder: Path, block_id: str) -> dict:
     """Mark the edit of `block_id` reverted and rebuild resume.docx and resume.pdf from the master with the
-    edits left and the reorders. Raises RevertError when nothing is ready, there is no such edit, or the master
-    changed since. Returns the updated tailor.json."""
+    edits left and the reorders. Raises RevertError, leaving the files and tailor.json as they were, when nothing
+    is ready, there is no such edit, the master changed since, or the page count would change. Returns the
+    updated tailor.json."""
     home, folder = Path(home), Path(folder)
     record = read_state(folder)
     if record is None or record.get("state") != "ready":
@@ -283,7 +269,14 @@ async def revert(home: Path, folder: Path, block_id: str) -> dict:
         raise RevertError("the master résumé changed since this one was tailored; prepare it again")
     edits = [{**e, "reverted": bool(e.get("reverted")) or e.get("block_id") == block_id} for e in edits]
     live = [{"block_id": e["block_id"], "new_text": e["new"]} for e in edits if not e["reverted"]]
-    pages = await asyncio.to_thread(_build, resume_map.master_resume(home), folder, live, record.get("reorders") or [])
+    master = resume_map.master_resume(home)
+    try:
+        pages, engine = await asyncio.to_thread(_draft, master, folder, live, record.get("reorders") or [])
+        if pages != await _original_pages(home, master, record["resume_sha256"], engine, {}):
+            raise RevertError(REVERT_PAGES)
+        _commit(folder)
+    finally:
+        _discard(folder)
     record = {**record, "edits": edits, "pages": pages, "updated": db.now()}
     write_state(folder, record)
     return record
