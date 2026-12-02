@@ -99,9 +99,13 @@ async def test_consent_labelled_questions_are_left_for_every_kind(ctx_job):
 
 NOT_CONSENT_QUESTIONS = ["Certifications", "Are you AWS certified?", "Do you hold a PMP certification?",
                          "experience with data processing pipelines", "Privacy engineering experience",
-                         "Terms of employment preferred"]
+                         "Terms of employment preferred", "Do you have experience with data retention policies?"]
 CONSENT_QUESTIONS = ["I certify that the information is accurate", "Do you consent to us keeping your data?",
-                     "I have read the Privacy Policy", "I agree to the Terms of Service"]
+                     "I have read the Privacy Policy", "I agree to the Terms of Service",
+                     # second person (Ruling 26)
+                     "Do you certify that the information provided is accurate?",
+                     "Do you acknowledge that you have read our applicant notice?", "Privacy acknowledgement",
+                     "Do you agree to the terms?", "Do you agree to be contacted by text message?"]
 
 
 async def test_consent_question_pattern_is_narrow(ctx_job):

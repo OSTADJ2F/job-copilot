@@ -585,3 +585,18 @@ def test_custom_dropdown_never_reaches_a_neighbouring_consent_question(browser, 
         assert out["res"]["ok"] is False
     finally:
         ctx.close()
+
+
+@pytest.mark.parametrize("before, clicks", [("Do you agree to be contacted by text message?", 0),
+                                            ("Contact terms", 0),          # CONSENT alone, not CONSENT_QUESTION
+                                            ("Pick one", 1)])
+def test_own_list_options_are_refused_when_the_text_before_the_list_asks_for_consent(browser, dom_bundle, before, clicks):
+    html = ('<div id=box><label for=inside>Preferred contact</label><input id=inside aria-controls=lb aria-expanded=true></div>'
+            f'<div id=pop><p>{before}</p><ul role=listbox id=lb><li role=option id=oy>Yes</li><li role=option>No</li></ul></div>')
+    ctx, page = open_page(browser, dom_bundle, html)
+    try:
+        out = page.evaluate(RUN4, [[{"do": "click", "selector": "#oy"}], YES_NO])
+        assert page.evaluate("window.__clicks.oy || 0") == clicks
+        assert [s["why"] for s in out["skipped"]] == (["consent"] if clicks == 0 else [])
+    finally:
+        ctx.close()

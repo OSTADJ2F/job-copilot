@@ -28,7 +28,41 @@ export interface TabState {
   /** Identifies the digest request in flight (url, text length, text hash). */
   reqKey?: string;
 }
-/** Background to panel, over the port named "panel". */
-export interface PanelPush { state: TabState | null; connected: boolean; }
+
+// ---- application session
+
+/** What a frame did with one plan item: filled it (or it already showed the value: "same"), left it to the
+ *  user who edited it ("user"), could not fill it, outlined it as a question, or left it alone. */
+export interface ItemResult { id: string; state: "filled" | "same" | "user" | "failed" | "ask" | "left"; error?: string; }
+/** Content (any frame) to background: an application form's fields, and the page text for linking. */
+export interface FormMessage {
+  kind: "form"; frame: number; url: string; fields: Field[]; has_password: boolean; text: string; jsonld: object[];
+}
+/** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
+export type ContentMessage = PageMessage | FormMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
+  | ({ kind: "field_fix" } & FixRequest);
+/** Background to one frame: fill these items (the reply is ItemResult[]), or scroll a field into view. */
+export type FrameCommand = { kind: "fill"; items: PlanItem[] } | { kind: "scroll_to"; id: string };
+/** A digested posting a form can be linked to. */
+export interface PostingRef { key: string; title?: string; company?: string; }
+/** The job a tab is applying for. */
+export interface AppJob { job_id: number; key: string; title?: string; company?: string; }
+/** The panel's application view of one tab. idle: linked, nothing running; ready: auto-fill is off. */
+export interface AppView {
+  status: "linking" | "reading" | "filling" | "done" | "unlinked" | "ready" | "idle" | "error";
+  job?: AppJob;
+  /** The number of fields being filled ("Filling N fields…"). */
+  total?: number;
+  counts?: { filled: number; amber: number; red: number };
+  amber: { id: string; frame: number; label: string; reason: string }[];
+  red: { id: string; frame: number; label: string; why: string }[];
+  questions: { id: string; frame: number; question: string; options?: string[] }[];
+  error?: TabError;
+  autoFill: boolean;
+}
+
+/** Background to panel, over the port named "panel": the active tab of the panel's window. */
+export interface PanelPush { state: TabState | null; connected: boolean; tabId?: number; app?: AppView | null; }
 /** Panel to background. */
-export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save"; key: string };
+export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save"; key: string }
+  | { kind: "scroll_to"; tabId: number; frame: number; id: string } | { kind: "fill"; tabId: number };

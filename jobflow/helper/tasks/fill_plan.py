@@ -27,8 +27,10 @@ EEO = re.compile(r"\b(?:gender|race|racial|ethnic(?:ity)?|hispanic|latin[oax]|ve
 # A question that asks for consent, whatever its kind; the same pattern as CONSENT_QUESTION in the
 # extension's widgets.ts.
 CONSENT_QUESTION = re.compile(r"\bI (?:hereby )?(?:agree|accept|consent|acknowledge|certify|confirm|understand)\b"
+                              r"|\b(?:do|will) you (?:hereby )?(?:agree|accept|consent|acknowledge|certify|confirm)\b"
                               r"|\bconsent\b|privacy (?:policy|notice|statement)|terms (?:of|and) (?:use|service|conditions)"
-                              r"|data (?:processing|retention) (?:consent|policy|agreement|notice)", re.IGNORECASE)
+                              r"|data (?:processing|retention) (?:consent|policy|agreement|notice)"
+                              r"|\bprivacy acknowledg(?:e|ement)\b|\backnowledg(?:e|ement) (?:of|that)\b", re.IGNORECASE)
 CONSENT_REASON = "consent is yours to give"
 FILE_REASON = "résumé/cover handled separately"
 

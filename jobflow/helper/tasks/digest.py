@@ -2,6 +2,7 @@
 import json
 import re
 
+from jobflow import db
 from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.helper.claude import data_block
@@ -117,14 +118,42 @@ async def digest_handler(ctx: Ctx, msg: dict) -> dict:
     return await digest(ctx, url, text, jsonld, hint)
 
 
-@handler("save")
-async def save_handler(ctx: Ctx, msg: dict) -> dict:
+def _key(msg: dict, task: str) -> str:
     key = msg.get("key")
     if not isinstance(key, str) or not key:
-        raise HelperError("save needs a key", "bad_request")
+        raise HelperError(f"{task} needs a key", "bad_request")
+    return key
+
+
+def _job_for(ctx: Ctx, key: str, status: str) -> int:
     try:
-        job_id = store.ensure_job(ctx.conn, key, "saved")
+        return store.ensure_job(ctx.conn, key, status)
     except KeyError:
-        raise HelperError(f"no cached digest for {key}", "bad_request") from None
+        raise HelperError(f"no job or cached digest for {key}", "bad_request") from None
+
+
+@handler("save")
+async def save_handler(ctx: Ctx, msg: dict) -> dict:
+    job_id = _job_for(ctx, _key(msg, "save"), "saved")
     await documents.prepare(ctx, job_id)
     return {"job_id": job_id}
+
+
+@handler("link")
+async def link_handler(ctx: Ctx, msg: dict) -> dict:
+    """The saved or applying job an application page belongs to (no Claude call)."""
+    url, text = msg.get("url"), msg.get("text")
+    if not isinstance(url, str) or not url or not isinstance(text, str):
+        raise HelperError("link needs url and text", "bad_request")
+    hit = store.link_job(ctx.conn, url[:MAX_URL], text[:MAX_TEXT])
+    return {"found": True, **hit} if hit else {"found": False}
+
+
+@handler("start_application")
+async def start_application_handler(ctx: Ctx, msg: dict) -> dict:
+    """The job (a cached digest's key, or a tracker job's dedupe key) moves to `applying` and its documents
+    start; the reply names it for the panel."""
+    job_id = _job_for(ctx, _key(msg, "start_application"), "applying")
+    await documents.prepare(ctx, job_id)
+    job = db.get_job(ctx.conn, job_id)
+    return {"job_id": job_id, "title": job["title"], "company": job["company"]}

@@ -1,9 +1,9 @@
-import type { Field, FillResult, FixAction, FixRequest } from "../shared/types";
+import type { Field, FillResult, FixAction, FixRequest, ItemResult, PlanItem, Source } from "../shared/types";
 import { ROUND_MS, runActions } from "./actions";
 import { norm, optionLabel } from "./labels";
 import { outline, type OutlineColor } from "./mark";
 import { scopeOf } from "./scope";
-import { afterFrames, comboValue, deepAll, listboxOf } from "./snapshot";
+import { afterFrames, comboValue, deepAll, describedField, listboxOf } from "./snapshot";
 import { checkValue, list, refusal, text, truthy, type Value } from "./verify";
 import {
   CONSENT, choices, fieldElement, fold, groupMembers, inOurClick, matchText, setChecked, setCombo,
@@ -18,7 +18,8 @@ import {
  * checkbox group the other options are still set). An empty value ("", or [] for a single-value field)
  * touches nothing.
  * trackUserEdits records the fields the user typed into, clicked or used the keyboard on, so a refill can
- * leave them alone.
+ * leave them alone. applyItems carries out a fill plan's items in one frame: never over a user's edit, never
+ * re-typing a value that is already there, with field fix for what did not stick.
  */
 
 const TEXT_KINDS = new Set(["text", "textarea", "email", "tel", "number", "date"]);
@@ -135,7 +136,7 @@ async function fillCombo(id: string, el: HTMLElement, want: string, settle: () =
 const FIX_ROUNDS = 2;
 const YES_NO = /^(yes|no|true|false)$/i;
 type Target = FixRequest["target"];
-type Ask = (req: FixRequest) => Promise<FixAction[]>;
+export type Ask = (req: FixRequest) => Promise<FixAction[]>;
 
 /** The words a click may carry for this field (its answer carriers): the target, the field's options, and
  *  both Yes and No for a checkbox (a boolean target) or a target that reads yes or no. */
@@ -223,3 +224,63 @@ export function trackUserEdits(): void {
 }
 
 export const userEdited = (id: string): boolean => edited.has(id);
+
+/** The user edited this field, or a field the page has since rendered again as this one (gone from the page,
+ *  same kind, label and section: a step the user went back to). */
+function userOwns(field: Field): boolean {
+  if (edited.has(field.id)) return true;
+  for (const id of edited) {
+    const was = describedField(id);
+    if (was && was.kind === field.kind && was.label === field.label && was.section === field.section && !fieldElement(id)) return true;
+  }
+  return false;
+}
+
+// ---- a fill plan's items
+
+const STATED = new Set<Source | undefined>(["profile", "answers", "resume"]);
+const NO_FIX = new Set(["refused", "not found", "no value"]);
+
+/**
+ * Carries out a fill plan's items in this frame (`fields`: the snapshot's descriptions; default: the latest
+ * snapshot's). A field the user edited is never written, outlined or asked about again; a field already
+ * showing the value is not written again. Filled fields are outlined green (stated) or amber (inferred,
+ * drafted). A fill that did not stick goes to fixField when `ask` is given (at most its two rounds), else it
+ * is outlined red, as is every ask_user field. Refused fields are outlined red; leave items are untouched.
+ */
+export async function applyItems(items: PlanItem[], opts: { ask?: Ask; fields?: Field[] } = {}): Promise<ItemResult[]> {
+  const given = new Map((opts.fields ?? []).map((f) => [f.id, f]));
+  const out: ItemResult[] = [];
+  for (const item of items) out.push(await applyOne(item, given.get(item.id) ?? describedField(item.id), opts.ask));
+  return out;
+}
+
+async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | undefined): Promise<ItemResult> {
+  const { id } = item;
+  if (item.action === "leave") return { id, state: "left" };
+  if (!field || !fieldElement(id)) return { id, state: "failed", error: "not found" };
+  if (userOwns(field)) return { id, state: "user" };
+  if (item.action === "ask_user") {
+    outline(field, "red");
+    return { id, state: "ask" };
+  }
+  const value = item.value, color: OutlineColor = STATED.has(item.source) ? "green" : "amber";
+  const el = fieldElement(id)!;
+  if (!refusal(field, el, value) && checkValue(field, el, value).ok) {
+    outline(field, color);
+    return { id, state: "same" };
+  }
+  const r = await fillField(field, value);
+  if (r.ok) {
+    outline(field, color);
+    return { id, state: "filled" };
+  }
+  if (r.error === "no value") return { id, state: "left" };
+  if (ask && !NO_FIX.has(r.error ?? "") && !userOwns(field)) {
+    const shown = r.got === undefined ? "" : `; the field shows ${JSON.stringify(r.got)}`;
+    const fixed = await fixField(field, value!, ask, { onOk: color, attempts: [`fill: ${r.error}${shown}`] });
+    return fixed.ok ? { id, state: "filled" } : { id, state: "failed", error: fixed.error ?? "value did not stick" };
+  }
+  if (r.error !== "not found") outline(field, "red");
+  return { id, state: "failed", error: r.error ?? "value did not stick" };
+}

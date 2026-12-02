@@ -1,4 +1,4 @@
-import type { Digest, PanelCommand, PanelPush, TabState } from "../shared/types";
+import type { AppView, Digest, PanelCommand, PanelPush, TabError, TabState } from "../shared/types";
 
 const app = document.getElementById("app")!;
 let port: chrome.runtime.Port;
@@ -27,11 +27,12 @@ function line(cls: string, label: string, items: string[] | undefined): HTMLElem
   return p;
 }
 
-function resetMessage(s: TabState): string {
-  const e = s.error!;
+function errorText(e: TabError): string {
   if (e.code === "usage_limit") return `Claude usage limit reached — resets ${e.reset_at ?? "later"}`;
   return e.message;
 }
+
+const resetMessage = (s: TabState): string => errorText(s.error!);
 
 function digestView(s: TabState): HTMLElement[] {
   const d = s.result?.digest;
@@ -54,6 +55,68 @@ function digestView(s: TabState): HTMLElement[] {
   return out.filter((e): e is HTMLElement => e !== null);
 }
 
+// ---- application view
+
+function status(a: AppView): string {
+  switch (a.status) {
+    case "linking": return "Linking application…";
+    case "reading": return "Reading form…";
+    case "filling": return `Filling ${a.total ?? 0} fields…`;
+    case "done": return "Done — review the highlighted fields";
+    case "unlinked": return "This form isn't linked to a job posting.";
+    case "ready": return "Auto-fill is off for this site.";
+    default: return "";
+  }
+}
+
+/** A field's line in a list, with a link that scrolls the page to it. */
+function fieldLine(tabId: number, item: { id: string; frame: number }, text: string, note?: string): HTMLElement {
+  const li = el("li", "");
+  li.append(el("span", "", text));
+  if (note) li.append(el("span", "note", ` — ${note}`));
+  const go = el("button", "link", "scroll to field");
+  go.addEventListener("click", () => port.postMessage({ kind: "scroll_to", tabId, frame: item.frame, id: item.id } satisfies PanelCommand));
+  li.append(" ", go);
+  return li;
+}
+
+function list(cls: string, title: string, lines: HTMLElement[]): HTMLElement | null {
+  if (!lines.length) return null;
+  const box = el("section", cls);
+  const ul = el("ul", "");
+  ul.append(...lines);
+  box.append(el("h2", "", title), ul);
+  return box;
+}
+
+function appView(a: AppView, tabId: number): HTMLElement[] {
+  const out: (HTMLElement | null)[] = [];
+  if (a.job) {
+    const what = joined([a.job.title, a.job.company], " at ") || `job ${a.job.job_id}`;
+    out.push(el("h1", "applying", `Applying for: ${what}`));   // Change (picking another saved job) comes with Task 21
+  }
+  const now = status(a);
+  if (now) out.push(el("p", "status", now));
+  if (a.counts) {
+    const { filled, amber, red } = a.counts;
+    out.push(el("p", "counts", `${filled} filled · ${amber} drafted or inferred · ${red} for you`));
+  }
+  out.push(list("questions", "Questions for you", a.questions.map((q) =>
+    fieldLine(tabId, q, q.question, q.options?.length ? q.options.join(" / ") : undefined))));
+  out.push(list("amber", "Check these (inferred or drafted)", a.amber.map((x) => fieldLine(tabId, x, x.label, x.reason))));
+  out.push(list("red", "Left for you", a.red.map((x) => fieldLine(tabId, x, x.label, x.why))));
+  if (!a.autoFill) {
+    const fill = el("button", "save", "Fill") as HTMLButtonElement;
+    fill.disabled = ["linking", "reading", "filling"].includes(a.status);
+    fill.addEventListener("click", () => port.postMessage({ kind: "fill", tabId } satisfies PanelCommand));
+    out.push(fill);
+  }
+  if (a.error && a.error.code !== "helper_disconnected") out.push(el("p", "error", errorText(a.error)));
+  return out.filter((e): e is HTMLElement => e !== null);
+}
+
+// ---- rendering
+
 function render(push: PanelPush): void {
   const s = push.state;
   const nodes: HTMLElement[] = [];
@@ -62,8 +125,12 @@ function render(push: PanelPush): void {
     p.append("Helper not connected — run ", el("code", "", "jf helper-install"), ", then reload the extension");
     nodes.push(p);
   }
+  if (push.app && push.tabId !== undefined) {
+    nodes.push(...appView(push.app, push.tabId));
+    if (s) nodes.push(el("hr", ""));   // the posting's digest below
+  }
   if (!s) {
-    nodes.push(el("p", "status", "Open a job posting."));
+    if (!push.app) nodes.push(el("p", "status", "Open a job posting."));
   } else if (s.status === "reading") {
     nodes.push(el("p", "status", "Reading posting…"));
   } else {

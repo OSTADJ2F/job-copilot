@@ -1,12 +1,18 @@
-import { RequestTracker, type HelperError } from "./background/requests";
+import { RequestTracker } from "./background/requests";
+import { AppSessions, toTabError } from "./background/session";
 import {
-  clearState, findByKey, getState, hasDigest, isInFlight, patchState, requestKey, setState, tabIdsWithState,
+  clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteOpener, openerPostingOf, patchState, postingOf,
+  rememberPosting, requestKey, setState, tabIdsWithState,
 } from "./background/tabs";
-import type { DigestResult, HelperResponse, PageMessage, PanelCommand, PanelPush, TabError } from "./shared/types";
+import type {
+  ContentMessage, DigestResult, FixRequest, FrameCommand, HelperResponse, ItemResult, PageMessage, PanelCommand, PanelPush,
+  PlanItem, PostingRef,
+} from "./shared/types";
 
 const HOST = "com.jobcopilot.helper";
 const tracker = new RequestTracker();
 const panels = new Map<chrome.runtime.Port, number | undefined>();   // port -> the window it lives in
+const digesting = new Map<number, Promise<void>>();                   // tab -> its digest in flight
 
 let port: chrome.runtime.Port | null = null;
 let connected = false;
@@ -31,7 +37,9 @@ async function pushToPanels(): Promise<void> {
   for (const [p, windowId] of panels) {
     if (windowId === undefined) continue;   // has not said hello yet
     const [tab] = await chrome.tabs.query({ active: true, windowId });
-    const msg: PanelPush = { state: tab?.id === undefined ? null : getState(tab.id), connected };
+    const id = tab?.id;
+    const msg: PanelPush = id === undefined ? { state: null, connected }
+      : { state: getState(id), connected, tabId: id, app: apps.view(id) };
     try { p.postMessage(msg); } catch { /* panel closed */ }
   }
   await updateBadges();
@@ -80,16 +88,9 @@ function connect(): void {
 
 // ---- digest ---------------------------------------------------------------
 
-function toTabError(e: unknown): TabError {
-  const err = e as HelperError;
-  const code = err.code ?? (err.message === "helper_disconnected" ? "helper_disconnected" : "internal");
-  return { code, message: err.message, ...(err.reset_at ? { reset_at: err.reset_at } : {}) };
-}
-
-async function onPage(tabId: number, m: PageMessage): Promise<void> {
-  const key = requestKey(m.url, m.text);
-  if (isInFlight(getState(tabId), key)) return;
+async function onPage(tabId: number, m: PageMessage, key: string): Promise<void> {
   setState(tabId, { url: m.url, status: "reading", reqKey: key });
+  apps.relink(tabId);
   void pushToPanels();
   // Only the latest request for the tab may write its outcome.
   const patch = (p: Parameters<typeof patchState>[2]) => {
@@ -100,10 +101,23 @@ async function onPage(tabId: number, m: PageMessage): Promise<void> {
       url: m.url, text: m.text, jsonld: m.jsonld, selected_hint: m.hint,
     })) as DigestResult;
     patch({ status: "ready", result });
+    // The tab's posting, unless a newer digest started in the tab (a tab that went on to its Apply page keeps it).
+    const now = getState(tabId);
+    if (result.found && (!now || now.reqKey === key)) {
+      rememberPosting(tabId, { key: result.key, title: result.digest?.title, company: result.digest?.company });
+    }
   } catch (e) {
     patch({ status: "error", error: toTabError(e) });
   }
   void pushToPanels();
+}
+
+/** Digests the page unless the same request is in flight; remembered while in flight so linking can wait. */
+function digest(tabId: number, m: PageMessage): void {
+  const key = requestKey(m.url, m.text);
+  if (isInFlight(getState(tabId), key)) return;
+  const run = onPage(tabId, m, key).finally(() => { if (digesting.get(tabId) === run) digesting.delete(tabId); });
+  digesting.set(tabId, run);
 }
 
 async function onSave(key: string): Promise<void> {
@@ -122,14 +136,70 @@ async function onSave(key: string): Promise<void> {
   void pushToPanels();
 }
 
+// ---- application session --------------------------------------------------
+
+/** The posting last digested in this tab, after any digest still in flight. */
+async function ownPosting(tabId: number): Promise<PostingRef | null> {
+  await digesting.get(tabId);
+  return postingOf(tabId);
+}
+
+/** The posting the opener tab showed when this tab was opened, else the opener's current one. */
+async function openerPosting(tabId: number): Promise<PostingRef | null> {
+  const kept = openerPostingOf(tabId);
+  if (kept) return kept;
+  const opener = (await chrome.tabs.get(tabId).catch(() => undefined))?.openerTabId;
+  return opener === undefined ? null : ownPosting(opener);
+}
+
+async function fillFrame(tabId: number, frameId: number, items: PlanItem[]): Promise<ItemResult[] | null> {
+  const cmd: FrameCommand = { kind: "fill", items };
+  const r: unknown = await chrome.tabs.sendMessage(tabId, cmd, { frameId }).catch(() => null);
+  return Array.isArray(r) ? (r as ItemResult[]) : null;
+}
+
+const apps = new AppSessions({
+  ask, openerPosting, ownPosting,
+  fill: fillFrame,
+  changed: () => void pushToPanels(),
+  autoFill: () => true,   // Task 21: per-site setting
+});
+
+/** An Apply click on a digested posting starts the application (and tailoring) before the form loads. */
+async function onApplyClicked(tabId: number): Promise<void> {
+  const ref = await ownPosting(tabId);
+  if (ref) await apps.start(ref.key).catch(() => { /* linking retries when the form appears */ });
+}
+
 // ---- wiring ---------------------------------------------------------------
 
 chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => { /* older Chrome */ });
 
-chrome.runtime.onMessage.addListener((m: PageMessage, sender) => {
-  if (m?.kind !== "page" || sender.tab?.id === undefined || sender.frameId !== 0) return;
-  if (sender.tab.url !== m.url) return;   // the tab has navigated on since this was read
-  void onPage(sender.tab.id, m);
+chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
+  const tabId = sender.tab?.id;
+  const frameId = sender.frameId ?? 0;
+  if (tabId === undefined) return undefined;
+  switch (m?.kind) {
+    case "page":
+      if (frameId === 0 && sender.tab?.url === m.url) digest(tabId, m);   // else the tab has navigated on since
+      return undefined;
+    case "frame":
+      reply(frameId);
+      return undefined;
+    case "form":
+      void apps.onForm(tabId, frameId, m);
+      return undefined;
+    case "apply_clicked":
+      if (frameId === 0) void onApplyClicked(tabId);
+      return undefined;
+    case "field_fix": {
+      const req: FixRequest = { field: m.field, html: m.html, target: m.target, attempts: m.attempts };
+      apps.fieldFix(tabId, req).then(reply, () => reply([]));
+      return true;   // replies later
+    }
+    default:
+      return undefined;
+  }
 });
 
 chrome.runtime.onConnect.addListener((p) => {
@@ -138,13 +208,26 @@ chrome.runtime.onConnect.addListener((p) => {
   p.onMessage.addListener((c: PanelCommand) => {
     if (c?.kind === "hello") { panels.set(p, c.windowId); void pushToPanels(); }
     else if (c?.kind === "save") void onSave(c.key);
+    else if (c?.kind === "fill") void apps.fillNow(c.tabId);
+    else if (c?.kind === "scroll_to") {
+      const cmd: FrameCommand = { kind: "scroll_to", id: c.id };
+      chrome.tabs.sendMessage(c.tabId, cmd, { frameId: c.frame }).catch(() => { /* the frame is gone */ });
+    }
   });
   p.onDisconnect.addListener(() => { panels.delete(p); void pushToPanels(); });
 });
 
 chrome.tabs.onActivated.addListener(() => void pushToPanels());
 chrome.windows.onFocusChanged.addListener(() => void pushToPanels());
-chrome.tabs.onRemoved.addListener((tabId) => clearState(tabId));
+chrome.tabs.onCreated.addListener((tab) => {
+  if (tab.id !== undefined && tab.openerTabId !== undefined) noteOpener(tab.id, tab.openerTabId);
+});
+chrome.tabs.onRemoved.addListener((tabId) => {
+  clearState(tabId);
+  forgetTab(tabId);
+  apps.remove(tabId);
+  digesting.delete(tabId);
+});
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   // A new URL means the old digest no longer describes the page; the content script sends a fresh one.
   if (info.url && getState(tabId)?.url !== info.url) {
@@ -153,5 +236,7 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
     void pushToPanels();
   }
 });
+// A frame that loads a new document drops its fields from the tab's application (the top frame: all of them).
+chrome.webNavigation.onCommitted.addListener(({ tabId, frameId }) => apps.dropFrames(tabId, frameId));
 
 connect();

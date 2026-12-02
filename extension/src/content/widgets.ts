@@ -14,7 +14,13 @@ export type TextControl = HTMLInputElement | HTMLTextAreaElement;
 export const CONSENT = /agree|consent|terms|privacy|acknowledge|certify/i;
 /** A question that asks for consent, whatever its kind: the answer is the user's alone. Keep in step with
  *  CONSENT_QUESTION in jobflow/helper/tasks/fill_plan.py. */
-export const CONSENT_QUESTION = /\bI (hereby )?(agree|accept|consent|acknowledge|certify|confirm|understand)\b|\bconsent\b|privacy (policy|notice|statement)|terms (of|and) (use|service|conditions)|data (processing|retention) (consent|policy|agreement|notice)/i;
+export const CONSENT_QUESTION = new RegExp([
+  /\bI (hereby )?(agree|accept|consent|acknowledge|certify|confirm|understand)\b/,
+  /\b(do|will) you (hereby )?(agree|accept|consent|acknowledge|certify|confirm)\b/,
+  /\bconsent\b|privacy (policy|notice|statement)|terms (of|and) (use|service|conditions)/,
+  /data (processing|retention) (consent|policy|agreement|notice)/,
+  /\bprivacy acknowledg(e|ement)\b|\backnowledg(e|ement) (of|that)\b/,
+].map((r) => r.source).join("|"), "i");
 const NAV = /submit|next|continue|apply|send/i;
 const BUTTONISH = "button, input[type=submit], input[type=button], input[type=image], input[type=reset], [role=button]";
 const VALUE_TEXT = "[role=option], [role=combobox], [aria-haspopup=listbox]";   // their text is a value, not an action

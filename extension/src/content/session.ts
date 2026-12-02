@@ -1,0 +1,141 @@
+import type { FormMessage, ItemResult, PlanItem } from "../shared/types";
+import { isApplicationForm, isPosting, onBoard } from "./detect";
+import { applyItems, type Ask } from "./fill";
+import { norm } from "./labels";
+import { jsonLd, visibleMainText } from "./pagetext";
+import { formSignals, hasPassword, snapshotFields } from "./snapshot";
+
+/*
+ * The content side of an application session, one per frame. Once the frame holds an application form, its
+ * fields go to the background ({kind: "form"}), and again whenever the page settles with a different set of
+ * field IDs (the next page of a multi-step form), or with no fields once the form is gone. Off the job boards a
+ * frame that held a form keeps counting while it shows any field (a short later step). The background answers
+ * with plan items, which `fill` applies. Nothing here clicks anything: the session only reacts to what the
+ * page and the user do.
+ */
+
+export const QUIET_MS = 1500;
+export const CAP_MS = 10000;
+export interface SettleOptions { quietMs?: number; capMs?: number }
+
+/**
+ * Calls `onSettle` once the element tree has stopped changing: no childList change for `quietMs`, or `capMs`
+ * after the first change of a burst. Attribute changes never count (the snapshot writes data-jc-*), nor
+ * changes made while `busy()` (a snapshot or a fill running), so the session can't feed itself; nor does a
+ * settle that falls while busy. Returns stop.
+ */
+export function watchSettle(doc: Document, onSettle: () => void, busy: () => boolean,
+  { quietMs = QUIET_MS, capMs = CAP_MS }: SettleOptions = {}): () => void {
+  let first = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const fire = (): void => {
+    timer = undefined;
+    first = 0;
+    if (!busy()) onSettle();   // a settle that falls in a snapshot or a fill is theirs (a fill looks again after)
+  };
+  const obs = new MutationObserver(() => {
+    if (busy()) return;
+    const now = Date.now();
+    first ||= now;
+    clearTimeout(timer);
+    timer = setTimeout(fire, Math.max(0, Math.min(quietMs, first + capMs - now)));
+  });
+  obs.observe(doc, { childList: true, subtree: true });
+  return () => { obs.disconnect(); clearTimeout(timer); };
+}
+
+export interface SessionPort {
+  /** This frame's ID (the background knows it), asked for only once a form is found. */
+  frame(): Promise<number>;
+  send(m: FormMessage): void;
+}
+
+export class FormSession {
+  private active = false;   // this document has held an application form
+  private sent = "";        // the field IDs last sent, sorted
+  private busy = 0;
+  private running: Promise<void> | null = null;
+  private again = false;
+  private stopWatch = (): void => {};
+
+  constructor(private readonly doc: Document, private readonly port: SessionPort, private readonly opts: SettleOptions = {}) {}
+
+  /** Watches the page; the first read waits one quiet period too, so a page still rendering is read once and a
+   *  posting on the same page has gone for its digest first (linking then waits for that digest). */
+  start(): void {
+    this.stopWatch = watchSettle(this.doc, () => void this.check(), () => this.busy > 0, this.opts);
+    setTimeout(() => void this.check(), this.opts.quietMs ?? QUIET_MS);
+  }
+
+  stop(): void {
+    this.stopWatch();
+  }
+
+  /** Reads the form again (one read at a time; a request during one runs once more after it). */
+  check(): Promise<void> {
+    if (this.running) {
+      this.again = true;
+      return this.running;
+    }
+    this.running = (async () => {
+      do {
+        this.again = false;
+        await this.read().catch((e) => console.debug("Job Copilot: reading the form failed", e));
+      } while (this.again);
+    })().finally(() => { this.running = null; });
+    return this.running;
+  }
+
+  /** Applies plan items (after a read in progress, so a combobox probe and a fill never overlap), then looks
+   *  again once the page settles, for fields the fill revealed. */
+  async fill(items: PlanItem[], ask?: Ask): Promise<ItemResult[]> {
+    try {
+      await this.running;
+      return await this.during(() => applyItems(items, { ask }));
+    } finally {
+      setTimeout(() => void this.check(), this.opts.quietMs ?? QUIET_MS);
+    }
+  }
+
+  /** Sends the form's fields when their IDs changed; a form that went away (a dialog closed) is sent once with
+   *  no fields, so the background lets it go. */
+  private async read(): Promise<void> {
+    const url = this.doc.location.href;
+    const form = isApplicationForm(this.doc, url) || (this.active && !onBoard(url) && formSignals(this.doc).fields > 0);
+    if (!form && !this.sent) return;
+    this.active ||= form;
+    const frame = await this.port.frame();
+    const fields = form ? await this.during(() => snapshotFields(this.doc, frame)) : [];
+    const ids = fields.map((f) => f.id).sort().join(" ");
+    if (ids === this.sent) return;
+    this.sent = ids;
+    this.port.send({ kind: "form", frame, url, fields, has_password: hasPassword(this.doc),
+      text: visibleMainText(this.doc), jsonld: jsonLd(this.doc) });
+  }
+
+  private async during<T>(work: () => Promise<T>): Promise<T> {
+    this.busy++;
+    try {
+      return await work();
+    } finally {
+      this.busy--;
+    }
+  }
+}
+
+const APPLY = /\bapply\b/i;
+const CLICKABLE = "a, button, [role=button], input[type=submit], input[type=button]";
+
+/** On a job posting, reports the user's click on a link or button reading "apply" (capture phase). The click
+ *  itself goes on untouched: nothing is prevented or changed. Returns stop. */
+export function watchApplyClicks(doc: Document, report: () => void): () => void {
+  const onClick = (e: Event): void => {
+    if (!e.isTrusted || !(e.target instanceof Element)) return;
+    const hit = e.target.closest<HTMLElement>(CLICKABLE);
+    if (!hit) return;
+    const words = norm(hit.innerText || (hit as HTMLInputElement).value || hit.getAttribute("aria-label"));
+    if (words.length <= 60 && APPLY.test(words) && isPosting(doc, doc.location.href)) report();
+  };
+  doc.addEventListener("click", onClick, true);
+  return () => doc.removeEventListener("click", onClick, true);
+}

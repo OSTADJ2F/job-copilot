@@ -1,7 +1,10 @@
 import { isPosting, selectedHint, watchUrl } from "./detect";
+import { trackUserEdits } from "./fill";
+import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
+import { FormSession, watchApplyClicks } from "./session";
 import { waitForNewText } from "./wait";
-import type { PageMessage } from "../shared/types";
+import type { ContentMessage, FixAction, FixRequest, FrameCommand, PageMessage } from "../shared/types";
 
 const SETTLE_MS = 800;       // first read after page load
 const POLL_MS = 300;         // after a URL change, wait for the detail pane to show new text
@@ -10,7 +13,16 @@ let lastSent: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let generation = 0;
 
-async function send(first: boolean): Promise<void> {
+/** To the background; a sleeping worker wakes up, a reloaded extension is ignored. */
+function send(m: ContentMessage): void {
+  try {
+    chrome.runtime.sendMessage(m).catch(() => {});
+  } catch { /* extension context invalidated */ }
+}
+
+// ---- digest (top frame) ---------------------------------------------------
+
+async function sendPage(first: boolean): Promise<void> {
   const mine = ++generation;
   const text = await waitForNewText(() => visibleMainText(document), first ? null : lastSent, POLL_MS, NEW_TEXT_TIMEOUT);
   if (mine !== generation) return;   // the URL changed again while waiting
@@ -18,16 +30,41 @@ async function send(first: boolean): Promise<void> {
   if (!isPosting(document, url)) return;
   lastSent = text;
   const msg: PageMessage = { kind: "page", url, text, jsonld: jsonLd(document), hint: selectedHint(url) };
-  chrome.runtime.sendMessage(msg).catch(() => { /* worker asleep or extension reloaded */ });
+  send(msg);
 }
 
 function schedule(first: boolean): void {
   generation++;
   clearTimeout(timer);
-  timer = setTimeout(() => void send(first), first ? SETTLE_MS : 0);
+  timer = setTimeout(() => void sendPage(first), first ? SETTLE_MS : 0);
 }
+
+// ---- application session (every frame) ------------------------------------
+
+let frameId: Promise<number> | null = null;
+const frame = (): Promise<number> => (frameId ??= chrome.runtime.sendMessage({ kind: "frame" } satisfies ContentMessage)
+  .then((id: unknown) => (typeof id === "number" ? id : 0)));
+
+/** Field fix through the background (Claude via the helper, with the tab's job). */
+async function ask(req: FixRequest): Promise<FixAction[]> {
+  const r: unknown = await chrome.runtime.sendMessage({ kind: "field_fix", ...req } satisfies ContentMessage).catch(() => null);
+  return Array.isArray(r) ? (r as FixAction[]) : [];
+}
+
+trackUserEdits();
+const session = new FormSession(document, { frame, send });
+chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
+  if (m?.kind === "fill") {
+    session.fill(m.items, ask).then(reply, () => reply([]));
+    return true;   // replies once the fills are done
+  }
+  if (m?.kind === "scroll_to") reply(scrollToField(m.id));
+  return undefined;
+});
+session.start();
 
 if (window === window.top) {
   schedule(true);
   watchUrl(() => schedule(false));
+  watchApplyClicks(document, () => send({ kind: "apply_clicked", url: location.href }));
 }

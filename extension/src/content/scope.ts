@@ -1,5 +1,5 @@
 import type { Field } from "../shared/types";
-import { commonAncestor, idText, labelsOf, singleLabel } from "./labels";
+import { commonAncestor, idText, labelsOf, lines, singleLabel } from "./labels";
 import { listboxOf, shown } from "./snapshot";
 import { CONSENT, CONSENT_QUESTION, fold, groupMembers } from "./widgets";
 
@@ -58,6 +58,14 @@ function plainIn(e: Element, top: Element): boolean {
   if (!top.contains(e)) return false;
   for (let x: Element | null = e; x && x !== top; x = x.parentElement) if (isControl(x)) return false;
   return true;
+}
+
+/** The line of text just before a list inside its own container: up to 3 ancestors, never a form, fieldset or
+ *  body, so a list portaled to the end of the page (whose text before it is another question's) has none. */
+function textBeforeList(lb: Element): string {
+  let box: Element = lb;
+  for (let i = 0; i < 3 && box.parentElement && !BOUNDARY.has(box.parentElement.tagName); i++) box = box.parentElement;
+  return box === lb ? "" : lines(box, lb).at(-1) ?? "";
 }
 
 /** `p` holds `only` and nothing else: no other element, no text. */
@@ -194,11 +202,14 @@ export class Bounds {
     return false;
   }
 
-  /** The own listbox's name, or the field's question as the snapshot reads it, asks for consent. */
+  /** The own listbox's name, or the field's question as the snapshot reads it, asks for consent; or the text
+   *  just before the list names consent (CONSENT too, as for an answer carrier). */
   listAsksConsent(): boolean {
     const lb = this.listbox();
-    return !!lb && CONSENT_QUESTION.test([lb.getAttribute("aria-label") ?? "", idText(lb, "aria-labelledby"), this.named(),
-      this.read(this.field)].join(" "));
+    if (!lb) return false;
+    const before = textBeforeList(lb);
+    return CONSENT.test(before) || CONSENT_QUESTION.test(before) || CONSENT_QUESTION.test([lb.getAttribute("aria-label") ?? "",
+      idText(lb, "aria-labelledby"), this.named(), this.read(this.field)].join(" "));
   }
 
   /** Where the consent and action-text walk up from `t` stops (excluded): its list, its root, or above its part. */

@@ -35,7 +35,7 @@ const CLOSE_WAIT_MS = 500;
 const counters = new WeakMap<Document, number>();
 const probed = new WeakMap<Element, string[]>();
 
-export function deepAll(root: Root, sel: string, out: HTMLElement[] = []): HTMLElement[] {
+export function deepAll(root: Root | Element, sel: string, out: HTMLElement[] = []): HTMLElement[] {
   for (const el of root.querySelectorAll<HTMLElement>("*")) {
     if (el.matches(sel)) out.push(el);
     if (el.shadowRoot) deepAll(el.shadowRoot, sel, out);
@@ -178,14 +178,37 @@ export function restoreFocus(el: HTMLElement, before: HTMLElement | null): void 
   }
 }
 
-/** One click-open: read the options, close the popup if one opened, then give focus back. */
+/** Saves the window's scroll position and every scroll container's around `el`; the returned function puts
+ *  back any that moved. A widget's own mousedown may focus its input without preventScroll (react-select). */
+function keepScroll(el: Element): () => void {
+  const win = el.ownerDocument.defaultView;
+  const [x, y] = [win?.scrollX ?? 0, win?.scrollY ?? 0];
+  const boxes: [Element, number, number][] = [];
+  for (let e: Element | null = el.parentElement; e; ) {
+    boxes.push([e, e.scrollTop, e.scrollLeft]);
+    const root = e.getRootNode();
+    e = e.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+  }
+  return () => {
+    for (const [e, top, left] of boxes) if (e.scrollTop !== top || e.scrollLeft !== left) e.scrollTo(left, top);
+    if (win && (win.scrollX !== x || win.scrollY !== y)) win.scrollTo(x, y);
+  };
+}
+
+/** One click-open: read the options, close the popup if one opened, then give focus back and put the view
+ *  back where it was. */
 async function probe(el: HTMLElement): Promise<string[]> {
   const before = deepActive(el.ownerDocument);
-  press(el);
-  const found = await waitFor(el, () => { const o = optionTexts(listboxOf(el)); return o.length ? o : null; }, OPEN_WAIT_MS);
-  if (found || el.getAttribute("aria-expanded") === "true") await dismiss(el);
-  restoreFocus(el, before);
-  return found ?? [];
+  const restoreScroll = keepScroll(el);
+  try {
+    press(el);
+    const found = await waitFor(el, () => { const o = optionTexts(listboxOf(el)); return o.length ? o : null; }, OPEN_WAIT_MS);
+    if (found || el.getAttribute("aria-expanded") === "true") await dismiss(el);
+    restoreFocus(el, before);
+    return found ?? [];
+  } finally {
+    restoreScroll();
+  }
 }
 
 /** Rendered options, else this element's earlier probe, else one probe: never while the user is on the
@@ -338,6 +361,36 @@ async function describe(it: Item, frame: number, used: Set<string>, open: boolea
   return f;
 }
 
+const described = new Map<string, Field>();
+/** The field as a snapshot in this frame last described it. */
+export const describedField = (id: string): Field | undefined => described.get(id);
+
+const CHROME = "header, nav, footer, [role=banner], [role=navigation], [role=search], [role=contentinfo]";
+const isSubmit = (el: HTMLElement): boolean => el instanceof HTMLInputElement ? /^(submit|image)$/i.test(el.type)
+  : el instanceof HTMLButtonElement && ((el.getAttribute("type") ?? "").toLowerCase() === "submit" || (el.type === "submit" && !!el.form));
+
+/** A cheap count for form detection, with the snapshot's visibility rule and never opening anything: visible
+ *  fields outside site chrome (header, nav, search...; a radio or checkbox group counts once), and whether a
+ *  file input and a shown submit button are among them. */
+export function formSignals(root: Document | Element): { fields: number; file: boolean; submit: boolean } {
+  const groups = new Set<string>();
+  const out = { fields: 0, file: false, submit: false };
+  for (const el of deepAll(root, `${FIELDS}, button, input[type=submit], input[type=image]`)) {
+    if (closestDeep(el, CHROME)) continue;
+    if (isSubmit(el)) { out.submit ||= shown(el); continue; }
+    const kind = kindOf(el);
+    if (!kind || !visible(el, kind)) continue;
+    const name = (el as HTMLInputElement).name;
+    if ((kind === "radio" || kind === "checkbox") && name) {
+      if (groups.has(`${kind}|${name}`)) continue;
+      groups.add(`${kind}|${name}`);
+    }
+    out.fields++;
+    out.file ||= kind === "file";
+  }
+  return out;
+}
+
 /** Every visible, enabled field of `doc`, in document order. */
 export async function snapshotFields(doc: Document, frame: number,
   { openComboboxes = true }: SnapshotOptions = {}): Promise<Field[]> {
@@ -357,6 +410,7 @@ export async function snapshotFields(doc: Document, frame: number,
   for (const it of group(items)) {
     if (it.el.isConnected) fields.push(await describe(it, frame, used, openComboboxes));   // a probe's re-render may drop later fields
   }
+  for (const f of fields) described.set(f.id, f);
   return fields;
 }
 

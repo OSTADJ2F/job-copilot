@@ -4,7 +4,12 @@ import { cpSync, mkdirSync, readdirSync, rmSync } from "node:fs";
 const common = { bundle: true, format: "iife", target: "chrome120", logLevel: "info" };
 
 if (process.argv.includes("--test")) {
-  await build({ ...common, entryPoints: { dom: "src/testing/dom-entry.ts" }, outdir: "test-dist" });
+  // dom: the content modules as window.__jc; content and background: the real scripts, run with a fake `chrome`
+  await build({
+    ...common,
+    entryPoints: { dom: "src/testing/dom-entry.ts", content: "src/content/index.ts", background: "src/background.ts" },
+    outdir: "test-dist",
+  });
 } else {
   rmSync("dist", { recursive: true, force: true });
   mkdirSync("dist", { recursive: true });

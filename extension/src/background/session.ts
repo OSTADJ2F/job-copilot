@@ -1,0 +1,293 @@
+import type { HelperError } from "./requests";
+import type {
+  AppJob, AppView, DigestResult, Field, FixAction, FixRequest, FormMessage, ItemResult, PlanItem, PostingRef, Source, TabError,
+} from "../shared/types";
+
+/*
+ * Application sessions, one per tab. Each frame holding a form reports its fields (onForm). The tab is linked
+ * once to a job: the posting digested in its opener tab, else in this tab, else a saved job the helper finds
+ * in the page text (`link`), else a digest of the application page itself; then `start_application`. With
+ * auto-fill on, one `fill_plan` covers every frame's fields; each frame gets its own items back and reports
+ * what it did, which becomes the panel's view. Plans run one at a time per tab; forms that arrive meanwhile
+ * are planned together afterwards. The same questions again (new field IDs, but the same kinds, labels,
+ * sections and options: the page re-rendered them) are not planned again until the tab loads a new page, so
+ * a page that re-renders after every fill can't loop. A not_application_form refusal (a password field in
+ * some frame) stops filling silently until no frame shows a password. Everything outside (helper, frames,
+ * tabs, panel) comes in through AppDeps, so this runs in tests.
+ */
+
+export interface AppDeps {
+  /** A helper request. */
+  ask(type: string, payload: object): Promise<unknown>;
+  /** Sends one frame its items; resolves with what it did, or null when the frame is gone. */
+  fill(tabId: number, frameId: number, items: PlanItem[]): Promise<ItemResult[] | null>;
+  /** The posting digested in the tab that opened this one / earlier in this tab (waiting for one in flight). */
+  openerPosting(tabId: number): Promise<PostingRef | null>;
+  ownPosting(tabId: number): Promise<PostingRef | null>;
+  /** This tab's view changed. */
+  changed(tabId: number): void;
+  /** Auto-fill is on for this tab's site (Task 21; on by default). */
+  autoFill(tabId: number): boolean;
+}
+
+interface Started { job_id: number; title?: string; company?: string }
+interface App {
+  frames: Map<number, FormMessage>;
+  /** The latest form message, for linking. */
+  last?: FormMessage;
+  /** undefined: not linked yet; null: nothing to link to on this page. */
+  job?: AppJob | null;
+  /** Bumped by relink(), so a link that was in flight meanwhile is not kept. */
+  links: number;
+  view: AppView;
+  stopped: boolean;
+  running: boolean;
+  force: boolean;
+  /** Bumped by every form message; `seen` is the version the last cycle worked from. */
+  version: number;
+  seen: number;
+  /** The job and questions of the last plan (see questions()). */
+  planned: string;
+}
+
+/** What a set of fields asks, whatever their IDs: each field's kind, label, section and options. */
+export const questions = (fields: Field[]): string =>
+  JSON.stringify(fields.map((f) => [f.kind, f.label, f.section ?? "", f.options ?? []]).map((q) => JSON.stringify(q)).sort());
+
+export function toTabError(e: unknown): TabError {
+  const err = e as HelperError;
+  const code = err.code ?? (err.message === "helper_disconnected" ? "helper_disconnected" : "internal");
+  return { code, message: err.message, ...(err.reset_at ? { reset_at: err.reset_at } : {}) };
+}
+
+/** Every frame's fields, top frame first. */
+export function unionFields(frames: Map<number, FormMessage>): Field[] {
+  return [...frames].sort(([a], [b]) => a - b).flatMap(([, m]) => m.fields);
+}
+
+/** Each item goes to the frame that reported its field; items for unknown fields are dropped. */
+export function route(items: PlanItem[], frames: Map<number, FormMessage>): Map<number, PlanItem[]> {
+  const frameOf = new Map<string, number>();
+  for (const [frame, m] of frames) for (const f of m.fields) frameOf.set(f.id, frame);
+  const out = new Map<number, PlanItem[]>();
+  for (const item of items) {
+    const frame = frameOf.get(item.id);
+    if (frame === undefined) continue;
+    if (!out.has(frame)) out.set(frame, []);
+    out.get(frame)!.push(item);
+  }
+  return out;
+}
+
+const STATED = new Set<Source | undefined>(["profile", "answers", "resume"]);
+
+/** The panel's counts and lists for a plan and what the frames did with it so far. Questions show at once;
+ *  a fill counts once its frame reports it. A field the user edited counts nowhere. */
+export function summarize(items: PlanItem[], fields: Field[], results: Map<string, ItemResult>):
+  Pick<AppView, "counts" | "amber" | "red" | "questions"> {
+  const byId = new Map(fields.map((f) => [f.id, f]));
+  const view: Pick<AppView, "amber" | "red" | "questions"> = { amber: [], red: [], questions: [] };
+  let filled = 0;
+  for (const item of items) {
+    const f = byId.get(item.id);
+    const r = results.get(item.id);
+    if (!f || r?.state === "user") continue;
+    const at = { id: item.id, frame: f.frame, label: f.label || item.id };
+    if (item.action === "ask_user") {
+      view.questions.push({ id: item.id, frame: f.frame, question: item.question || at.label,
+        ...(f.options?.length ? { options: f.options } : {}) });
+    } else if (item.action === "fill" && (r?.state === "filled" || r?.state === "same")) {
+      if (STATED.has(item.source)) filled++;
+      else view.amber.push({ ...at, reason: item.reason || (item.source === "drafted" ? "drafted for this job" : "inferred") });
+    } else if (item.action === "fill" && r?.state === "failed" && r.error !== "not found") {   // gone from the page
+      view.red.push({ ...at, why: r.error || "value did not stick" });
+    }
+  }
+  return { ...view, counts: { filled, amber: view.amber.length, red: view.red.length + view.questions.length } };
+}
+
+const blank = (autoFill: boolean, job?: AppJob): AppView => ({
+  status: "idle", amber: [], red: [], questions: [], autoFill, ...(job ? { job } : {}),
+});
+
+export class AppSessions {
+  private apps = new Map<number, App>();
+  private starts = new Map<string, Promise<Started>>();
+
+  constructor(private readonly deps: AppDeps) {}
+
+  /** The panel's view of the tab: none while no frame of it shows a form. */
+  view(tabId: number): AppView | null {
+    const app = this.apps.get(tabId);
+    return app && unionFields(app.frames).length ? app.view : null;
+  }
+
+  /** A frame of the tab reports its form's fields (a new form or a new page of one). */
+  onForm(tabId: number, frameId: number, m: FormMessage): Promise<void> {
+    let app = this.apps.get(tabId);
+    if (!app) {
+      app = { frames: new Map(), links: 0, view: blank(this.deps.autoFill(tabId)), stopped: false, running: false,
+        force: false, version: 0, seen: 0, planned: "" };
+      this.apps.set(tabId, app);
+    }
+    app.frames.set(frameId, m);
+    app.last = m;
+    app.version++;
+    return this.pump(tabId, app);
+  }
+
+  /** The Fill button (auto-fill off). */
+  fillNow(tabId: number): Promise<void> {
+    const app = this.apps.get(tabId);
+    if (!app) return Promise.resolve();
+    app.force = true;
+    app.version++;
+    return this.pump(tabId, app);
+  }
+
+  /** A frame loaded a new document (no frame, or the top one: the whole tab did). Its fields are gone and its
+   *  questions get planned again (a new document starts empty); the job link stays, and a tab that had nothing
+   *  to link to tries again on its next form. */
+  dropFrames(tabId: number, frameId?: number): void {
+    const app = this.apps.get(tabId);
+    if (!app) return;
+    app.planned = "";
+    if (frameId === undefined || frameId === 0) {
+      app.frames.clear();
+      app.stopped = false;
+      if (app.job === null) app.job = undefined;
+      app.view = blank(app.view.autoFill, app.job ?? undefined);
+      this.deps.changed(tabId);
+    } else {
+      app.frames.delete(frameId);
+    }
+  }
+
+  /** The tab started reading a posting (perhaps another one): its next form links again, after that digest. A
+   *  link in flight now is dropped and done again. */
+  relink(tabId: number): void {
+    const app = this.apps.get(tabId);
+    if (!app) return;
+    app.job = undefined;
+    app.links++;
+    app.version++;
+  }
+
+  remove(tabId: number): void {
+    this.apps.delete(tabId);
+  }
+
+  /** start_application once per key (an Apply click on the posting starts it before the form loads). */
+  start(key: string): Promise<Started> {
+    let p = this.starts.get(key);
+    if (!p) {
+      p = this.deps.ask("start_application", { key }) as Promise<Started>;
+      this.starts.set(key, p);
+      p.catch(() => this.starts.delete(key));
+    }
+    return p;
+  }
+
+  /** Field fix for a frame of the tab, with the tab's job; no job, no actions. */
+  async fieldFix(tabId: number, req: FixRequest): Promise<FixAction[]> {
+    const job = this.apps.get(tabId)?.job;
+    if (!job) return [];
+    const r = (await this.deps.ask("field_fix", { job_id: job.job_id, field: req.field, html: req.html, target: req.target,
+      attempts: req.attempts })) as { actions?: FixAction[] };
+    return Array.isArray(r?.actions) ? r.actions : [];
+  }
+
+  private set(tabId: number, app: App, patch: Partial<AppView>): void {
+    app.view = { ...app.view, ...patch };
+    this.deps.changed(tabId);
+  }
+
+  private async pump(tabId: number, app: App): Promise<void> {
+    if (app.running) return;
+    app.running = true;
+    try {
+      do await this.cycle(tabId, app);
+      while (app.seen !== app.version && this.apps.get(tabId) === app);   // forms that came in meanwhile
+    } finally {
+      app.running = false;
+    }
+  }
+
+  private async cycle(tabId: number, app: App): Promise<void> {
+    app.seen = app.version;
+    if (!unionFields(app.frames).length) return;   // the forms went away: nothing to link or fill
+    if (app.job === undefined) {
+      const links = app.links;
+      this.set(tabId, app, { status: "linking", error: undefined });
+      let job: AppJob | null;
+      try {
+        job = await this.link(tabId, app.last!);
+      } catch (e) {
+        if (links === app.links) this.set(tabId, app, { status: "error", error: toTabError(e) });
+        return;
+      }
+      if (links !== app.links) return;   // relinked meanwhile: the pump runs this again
+      app.job = job;
+      this.set(tabId, app, job ? { status: "idle", job } : { status: "unlinked" });
+    }
+    const job = app.job;
+    if (!job) return;
+    const force = app.force;
+    app.force = false;
+    if (!force && !this.deps.autoFill(tabId)) {
+      this.set(tabId, app, { status: "ready", autoFill: false });
+      return;
+    }
+    const password = [...app.frames.values()].some((m) => m.has_password);
+    if (app.stopped && password) return;
+    app.stopped = false;
+    app.seen = app.version;   // the fields planned now are the latest
+    const fields = unionFields(app.frames);
+    const asked = `${job.key}\n${questions(fields)}`;   // the same questions for another job are planned again
+    if (!fields.length || (asked === app.planned && !force)) return;
+    this.set(tabId, app, { status: "reading", error: undefined });
+    let items: PlanItem[];
+    try {
+      const r = (await this.deps.ask("fill_plan", { job_id: job.job_id, fields, has_password: password })) as { items?: PlanItem[] };
+      items = r?.items ?? [];
+      app.planned = asked;
+    } catch (e) {
+      const err = toTabError(e);
+      if (err.code === "not_application_form") {
+        app.stopped = true;
+        app.view = blank(app.view.autoFill, job);
+        this.deps.changed(tabId);
+      } else {
+        this.set(tabId, app, { status: "error", error: err });
+      }
+      return;
+    }
+    const results = new Map<string, ItemResult>();
+    const total = items.filter((i) => i.action === "fill").length;
+    this.set(tabId, app, { status: "filling", total, ...summarize(items, fields, results) });
+    await Promise.all([...route(items, app.frames)].map(async ([frame, mine]) => {
+      const done = await this.deps.fill(tabId, frame, mine).catch(() => null);
+      for (const r of done ?? []) results.set(r.id, r);
+      this.set(tabId, app, summarize(items, fields, results));
+    }));
+    this.set(tabId, app, { status: "done" });
+  }
+
+  private async link(tabId: number, m: FormMessage): Promise<AppJob | null> {
+    const ref = await this.deps.openerPosting(tabId) ?? await this.deps.ownPosting(tabId)
+      ?? await this.helperLink(m) ?? await this.digestPage(m);
+    if (!ref) return null;
+    const s = await this.start(ref.key);
+    return { job_id: s.job_id, key: ref.key, title: s.title ?? ref.title, company: s.company ?? ref.company };
+  }
+
+  private async helperLink(m: FormMessage): Promise<PostingRef | null> {
+    const r = (await this.deps.ask("link", { url: m.url, text: m.text })) as { found?: boolean; key?: string };
+    return r?.found && r.key ? { key: r.key } : null;
+  }
+
+  private async digestPage(m: FormMessage): Promise<PostingRef | null> {
+    const r = (await this.deps.ask("digest", { url: m.url, text: m.text, jsonld: m.jsonld, selected_hint: null })) as DigestResult;
+    return r?.found ? { key: r.key, title: r.digest?.title, company: r.digest?.company } : null;
+  }
+}

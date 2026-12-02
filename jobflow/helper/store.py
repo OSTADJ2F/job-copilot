@@ -95,6 +95,40 @@ def _fill_missing(conn: sqlite3.Connection, job_id: int, key: str, cached: dict)
         dj.write_text(json.dumps(cached["digest"], indent=2), encoding="utf-8")
 
 
+LINKABLE = ("saved", "applying")
+PLACEHOLDER = "unknown"   # what ensure_job stores for a digest without a company or title
+
+
+def fold(s: str | None) -> str:
+    return " ".join((s or "").split()).casefold()
+
+
+def _says(text: str, words: str) -> bool:
+    """`words` appear in `text` (both folded) as whole words."""
+    return bool(words) and re.search(rf"(?<!\w){re.escape(words)}(?!\w)", text) is not None
+
+
+def link_job(conn: sqlite3.Connection, url: str, text: str) -> dict | None:
+    """The saved or applying job an application page belongs to, or None.
+
+    A job whose posting or apply URL is this page's URL (normalized, so /apply and /application drop) wins.
+    Otherwise both its company and its title must appear in the page text as whole words (case and spacing
+    aside); of several, the longest title wins, then the newest job.
+    """
+    rows = conn.execute(f"SELECT id, dedupe_key, company, title, url, apply_url FROM jobs "
+                        f"WHERE status IN ({','.join('?' * len(LINKABLE))}) ORDER BY id DESC", LINKABLE).fetchall()
+    page = norm_url(url)
+    hit = next((r for r in rows if page and page in (norm_url(r["url"]), norm_url(r["apply_url"]))), None)
+    if hit is None:
+        body = fold(text)
+        found = [r for r in rows if PLACEHOLDER not in (fold(r["company"]), fold(r["title"]))
+                 and _says(body, fold(r["company"])) and _says(body, fold(r["title"]))]
+        hit = max(found, key=lambda r: len(fold(r["title"])), default=None)   # max keeps the first (newest) of a tie
+    if hit is None:
+        return None
+    return {"job_id": hit["id"], "key": hit["dedupe_key"], "title": hit["title"], "company": hit["company"]}
+
+
 def job_folder(conn: sqlite3.Connection, job_id: int) -> Path:
     j = db.get_job(conn, job_id)
     d = commands.job_dir(job_id, j["company"], j["title"])

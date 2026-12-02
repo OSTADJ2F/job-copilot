@@ -1,4 +1,36 @@
-import type { TabState } from "../shared/types";
+import type { PostingRef, TabState } from "../shared/types";
+
+/*
+ * Per-tab state: the digest the panel shows (cleared when the tab's URL changes), and for linking an
+ * application form to its posting, the last posting digested in each tab (kept across navigations, since an
+ * Apply link often leads on in the same tab) and the opener's posting at the moment a tab was opened from it
+ * (the opener may move on to another posting before the form loads). A posting older than POSTING_TTL_MS
+ * links nothing, so a form far later in the same tab (another site's /apply page) is not filled for it.
+ */
+const POSTING_TTL_MS = 60 * 60 * 1000;
+interface Seen { ref: PostingRef; at: number }
+const postings = new Map<number, Seen>();
+const openers = new Map<number, Seen>();
+const fresh = (s: Seen | undefined): PostingRef | null => (s && Date.now() - s.at <= POSTING_TTL_MS ? s.ref : null);
+
+export function rememberPosting(tabId: number, ref: PostingRef): void {
+  postings.set(tabId, { ref, at: Date.now() });
+}
+
+export const postingOf = (tabId: number): PostingRef | null => fresh(postings.get(tabId));
+
+/** A tab was opened from `openerTabId`: it keeps the posting the opener showed then. */
+export function noteOpener(tabId: number, openerTabId: number): void {
+  const seen = postings.get(openerTabId);
+  if (seen) openers.set(tabId, seen);
+}
+
+export const openerPostingOf = (tabId: number): PostingRef | null => fresh(openers.get(tabId));
+
+export function forgetTab(tabId: number): void {
+  postings.delete(tabId);
+  openers.delete(tabId);
+}
 
 /** Per-tab digest state, keyed by tab id. Lives only as long as the service worker. */
 const states = new Map<number, TabState>();

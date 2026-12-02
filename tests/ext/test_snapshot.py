@@ -137,6 +137,21 @@ def test_combobox_probe_leaves_the_page_alone(page_for):
     assert p.evaluate("window.scrollY") == 0
 
 
+def test_combobox_probe_keeps_the_scroll_position(page_for):
+    # react-select's own mousedown focuses its input without preventScroll; the probe puts the view back
+    p = page_for("react_select.html")
+    p.evaluate("document.querySelector('.field-wrapper').style.marginTop = '3000px'")
+    snap(p)
+    assert p.evaluate("[window.__menuOpens, window.scrollY]") == [1, 0]
+    # the same inside a scrolled container
+    p = page_for("react_select.html")
+    p.evaluate("""() => { const form = document.getElementById('application-form'), box = document.createElement('div');
+      box.id = 'box'; box.style.cssText = 'height: 200px; overflow: auto'; form.before(box); box.append(form);
+      document.querySelector('.field-wrapper').style.marginTop = '1000px'; }""")
+    snap(p)
+    assert p.evaluate("[window.__menuOpens, document.getElementById('box').scrollTop, window.scrollY]") == [1, 0, 0]
+
+
 def test_focus_restored_after_the_widget_hands_it_back(page_for):
     # Workday's popup closes in a later commit and refocuses its button two frames after Escape;
     # the snapshot waits for that, then puts focus back where the user had it
