@@ -51,8 +51,9 @@ function schedule(first: boolean): void {
 // ---- application session (every frame) ------------------------------------
 
 let frameId: Promise<number> | null = null;
+/** This frame's ID, asked once; a request that failed (the worker restarted mid-call) is asked again next time. */
 const frame = (): Promise<number> => (frameId ??= chrome.runtime.sendMessage({ kind: "frame" } satisfies ContentMessage)
-  .then((id: unknown) => (typeof id === "number" ? id : 0)));
+  .then((id: unknown) => (typeof id === "number" ? id : 0), (e: unknown) => { frameId = null; throw e; }));
 
 /** Field fix through the background (Claude via the helper, with the tab's job). */
 async function ask(req: FixRequest): Promise<FixAction[]> {

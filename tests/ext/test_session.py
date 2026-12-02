@@ -369,6 +369,32 @@ def test_content_script_wiring(browser, dom_bundle):
         ctx.close()
 
 
+def test_a_frame_id_request_that_failed_is_asked_again(browser, dom_bundle):
+    # the worker restarted mid-call: the frame must still report its form later, not keep the failure forever
+    url = "https://jobs.lever.co/acme/1234/apply"
+    ctx = browser.new_context()
+    try:
+        body = (FIX / "forms" / "lever_apply.html").read_text(encoding="utf-8")
+        ctx.route(url, lambda r: r.fulfill(status=200, content_type="text/html", body=body))
+        p = ctx.new_page()
+        p.goto(url)
+        p.evaluate("""() => { window.__msgs = []; window.__listeners = []; let failed = false;
+          window.chrome = { runtime: {
+            sendMessage: (m) => { window.__msgs.push(m);
+              if (m.kind === 'frame' && !failed) { failed = true; return Promise.reject(new Error('worker restarted')); }
+              return Promise.resolve(m.kind === 'frame' ? 3 : undefined); },
+            onMessage: { addListener: (f) => window.__listeners.push(f) } } }; }""")
+        p.add_script_tag(path=str(dom_bundle.parent / "content.js"))
+        p.wait_for_function("window.__msgs.some((m) => m.kind === 'frame')", timeout=6000)
+        p.wait_for_timeout(200)
+        p.evaluate("document.body.append(document.createElement('div'))")   # the page changes: the frame reads again
+        p.wait_for_function("window.__msgs.some((m) => m.kind === 'form')", timeout=6000)
+        assert p.evaluate("window.__msgs.filter((m) => m.kind === 'frame').length") == 2
+        assert p.evaluate("window.__msgs.find((m) => m.kind === 'form').frame") == 3
+    finally:
+        ctx.close()
+
+
 FAKE_BACKGROUND_CHROME = """(replies) => {
   const on = (name) => ({ addListener: (f) => { (window.__on[name] ||= []).push(f); } });
   const helperListeners = [];
