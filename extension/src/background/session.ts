@@ -491,6 +491,7 @@ export class AppSessions {
   }
 
   private async digestPage(m: FormMessage): Promise<PostingRef | null> {
+    if (!m.text?.trim()) return null;   // nothing of the page's own besides the form: nothing to digest
     const r = (await this.deps.ask("digest", { url: m.url, text: m.text, jsonld: m.jsonld, selected_hint: null })) as DigestResult;
     return r?.found ? { key: r.key, title: r.digest?.title, company: r.digest?.company } : null;
   }

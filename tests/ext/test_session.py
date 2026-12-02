@@ -694,6 +694,14 @@ def test_linking_order(page_for, cfg, steps, key):
     assert view["status"] == "done"
 
 
+def test_a_form_page_with_no_text_of_its_own_is_not_sent_for_a_digest(page_for):
+    # the helper refuses a digest of empty text: the link ends at the helper's link, unlinked
+    p = bg(page_for, {"replies": {"link": {"found": False}, "digest": {"found": True, "key": "url:p", "digest": {}}}})
+    on_form(p, 7, 0, form(0, [fld("0:0")]) | {"text": "  \n "})
+    assert [a[0] for a in asks(p)] == ["link"]
+    assert p.evaluate("window.__apps.view(7).status") == "unlinked"
+
+
 def test_unlinked_form_is_not_filled_and_not_relinked_until_the_page_changes(page_for):
     p = bg(page_for, {"replies": {"link": {"found": False}, "digest": {"found": False, "key": "url:p", "digest": {}}}})
     on_form(p, 7, 0, form(0, [fld("0:0")]))

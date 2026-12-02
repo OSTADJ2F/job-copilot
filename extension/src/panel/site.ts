@@ -1,8 +1,9 @@
-import type { SiteSettings } from "../shared/types";
+import type { PanelCommand, PanelPush, SiteSettings } from "../shared/types";
 
 /*
  * What the panel shows for the active tab's site: the pause after Claude's usage limit, the manual Read this posting
- * button (shown while automatic reading is off for the site or paused), and the two per-site toggles.
+ * button (shown while automatic reading is off for the site or paused), and the two per-site toggles; the last two
+ * only for a web page (a tab with a host: never chrome:// pages or files).
  */
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: string): HTMLElementTagNameMap[K] {
@@ -32,6 +33,17 @@ export function readButton(tabId: number, send: (c: { kind: "read_posting"; tabI
   const b = el("button", "save", "Read this posting");
   b.addEventListener("click", () => send({ kind: "read_posting", tabId }));
   return b;
+}
+
+/** For a web page: Read this posting (when offered, and the helper is connected), then the site's settings. */
+export function siteNodes(push: PanelPush, send: (c: PanelCommand) => void): HTMLElement[] {
+  if (push.tabId === undefined || !push.host || !push.site) return [];
+  const out: HTMLElement[] = [];
+  if (push.connected && offersRead(push.site.auto_digest !== false, push.pausedUntil !== undefined, push.state)) {
+    out.push(readButton(push.tabId, send));
+  }
+  out.push(el("hr"), siteSection(push.host, push.site, send));
+  return out;
 }
 
 export function siteSection(host: string, site: SiteSettings,

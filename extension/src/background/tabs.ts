@@ -106,7 +106,11 @@ export function clearState(tabId: number): void {
   states.delete(tabId);
 }
 
-export const hasDigest = (tabId: number): boolean => !!states.get(tabId)?.result?.digest;
+/** The tab's page is a posting the panel shows (not "No job posting found"). */
+export const hasDigest = (tabId: number): boolean => {
+  const result = states.get(tabId)?.result;
+  return !!(result?.found && result.digest);
+};
 
 export const tabIdsWithState = (): number[] => [...states.keys()];
 

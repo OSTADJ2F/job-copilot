@@ -116,9 +116,38 @@ def test_site_settings_load_once_default_on_and_keep_what_a_set_replies(page_for
 
 
 def test_host_of(page_for):
-    r = page_for("plain_article.html").evaluate("""() => ['https://Jobs.Example.TEST/a?b', 'chrome://newtab/', '', undefined]
-      .map((u) => __jc.bgSites.hostOf(u))""")
-    assert r == ["jobs.example.test", "newtab", "", ""]
+    r = page_for("plain_article.html").evaluate("""() => ['https://Jobs.Example.TEST/a?b', 'http://site.test/', 'chrome://newtab/',
+      'chrome-extension://abc/panel.html', 'file:///C:/x.html', '', undefined].map((u) => __jc.bgSites.hostOf(u))""")
+    assert r == ["jobs.example.test", "site.test", "", "", "", "", ""]   # a web page's host only
+
+
+def test_the_site_part_of_the_panel_is_for_web_pages_only(page_for):
+    r = page_for("plain_article.html").evaluate("""() => {
+      const S = __jc.panelSite, sent = [], on = {auto_digest: true, auto_fill: true};
+      const texts = (push) => S.siteNodes(push, (c) => sent.push(c)).map((e) => e.textContent);
+      const paused = Date.now() + 3600000;
+      return [texts({state: null, connected: true, tabId: 7, host: '', pausedUntil: paused}),          // chrome://newtab
+              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', site: on, pausedUntil: paused}),
+              texts({state: null, connected: false, tabId: 7, host: 'jobs.example.test', site: on, pausedUntil: paused}),
+              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', site: on})] }""")
+    settings = "Settings for jobs.example.test Read postings automatically Fill forms automatically"
+    assert r == [[], ["Read this posting", "", settings], ["", settings], ["", settings]]
+
+
+def test_a_tab_without_a_web_page_has_no_site_settings(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, {})
+    p.evaluate("() => window.__on.updated[0](7, {url: 'chrome://newtab/'})")
+    p.wait_for_function("window.__pushes.length > 0 && !window.__pushes.at(-1).kind")
+    push = p.evaluate("window.__pushes.at(-1)")
+    assert push["host"] == "" and "site" not in push
+
+
+def test_the_badge_is_for_a_posting_found(page_for):
+    r = page_for("plain_article.html").evaluate("""() => { const t = __jc.tabs;
+      t.setState(1, {url: 'u', status: 'ready', result: {key: 'k', cached: false, found: false, digest: {}}});
+      t.setState(2, {url: 'u', status: 'ready', result: {key: 'k', cached: false, found: true, digest: {title: 'T'}}});
+      const out = [t.hasDigest(1), t.hasDigest(2)]; t.clearState(1); t.clearState(2); return out; }""")
+    assert r == [False, True]
 
 
 # ---- the panel's views

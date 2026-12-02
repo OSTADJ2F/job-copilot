@@ -64,9 +64,9 @@ async function pushToPanels(): Promise<void> {
     if (id === undefined) {
       msg = { state: null, connected };
     } else {
-      const host = noteHost(id, tab?.url);
+      const host = noteHost(id, tab?.url);   // empty for a page that is not a web page: no settings, no Read button
       msg = { state: getState(id), connected, tabId: id, app: records.decorate(id, covers.decorate(id, resumes.decorate(id, apps.view(id)))),
-        host, site: sites.get(host) };
+        host, ...(host ? { site: sites.get(host) } : {}) };
     }
     if (until !== null) msg.pausedUntil = until;
     try { p.postMessage(msg); } catch { /* panel closed */ }

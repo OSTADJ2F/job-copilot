@@ -8,9 +8,12 @@ import type { SiteSettings } from "../shared/types";
 
 const ON: SiteSettings = { auto_digest: true, auto_fill: true };
 
-/** A URL's host, lowercased; empty for a page without one. */
+/** A web page's host, lowercased; empty for anything but an http(s) page (chrome://, the extension's own pages, files). */
 export function hostOf(url: string | undefined): string {
-  try { return new URL(url ?? "").hostname.toLowerCase(); } catch { return ""; }
+  try {
+    const u = new URL(url ?? "");
+    return u.protocol === "http:" || u.protocol === "https:" ? u.hostname.toLowerCase() : "";
+  } catch { return ""; }
 }
 
 const clean = (v: unknown): SiteSettings => {

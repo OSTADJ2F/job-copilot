@@ -4,7 +4,7 @@ import { coverSection } from "./cover";
 import { changePicker, jobsSection, newJobsState } from "./jobs";
 import { recordSection } from "./record";
 import { resumeSection } from "./resume";
-import { offersRead, pauseText, readButton, siteSection } from "./site";
+import { pauseText, siteNodes } from "./site";
 
 const app = document.getElementById("app")!;
 let port: chrome.runtime.Port;
@@ -243,13 +243,8 @@ function pageNodes(push: PanelPush): HTMLElement[] {
     // A helper-down error is already explained above.
     if (s.error && s.error.code !== "helper_disconnected") nodes.push(el("p", "error", resetMessage(s)));
   }
-  // Automatic reading is off for the site or paused: the user reads the posting by hand.
-  if (push.tabId !== undefined && push.connected && offersRead(push.site?.auto_digest !== false, push.pausedUntil !== undefined, s)) {
-    nodes.push(readButton(push.tabId, (c) => port.postMessage(c satisfies PanelCommand)));
-  }
-  if (push.host && push.site) {
-    nodes.push(el("hr", ""), siteSection(push.host, push.site, (c) => port.postMessage(c satisfies PanelCommand)));
-  }
+  // Automatic reading off for the site or paused: the user reads the posting by hand; then the site's settings.
+  nodes.push(...siteNodes(push, (c) => port.postMessage(c)));
   return nodes;
 }
 
