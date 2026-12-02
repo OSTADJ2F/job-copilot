@@ -157,6 +157,16 @@ def test_yes_no_toggle_pair_clicks_the_button_carrying_the_answer(page_for):
     assert res["ok"] is True
     assert p.evaluate("[document.getElementById('no'), document.getElementById('yes')].map(b => b.getAttribute('aria-pressed'))") == ["false", "true"]
     assert ask.requests[0]["target"] == "Yes"
+    assert p.evaluate("window.__laterClicks || 0") == 0
+
+
+def test_a_toggle_pair_sharing_its_box_with_another_control_is_out_of_reach(page_for):
+    p = page_for("fix_widgets.html")      # Save for later in the pair's own box: that box is no widget root
+    p.evaluate("document.getElementById('ynq').append(document.getElementById('later'))")
+    Asker(p, [{"do": "click", "selector": "#yes"}, {"do": "choose", "selector": "#ynin", "text": "Yes"}])
+    res = fix(p, field("0:9", "text", "Authorized to work here?"), "Yes")
+    assert res["ok"] is False
+    assert p.evaluate("document.getElementById('yes').getAttribute('aria-pressed')") == "false"
 
 
 def test_typeahead_into_a_combobox_input_and_picking_from_its_own_list(page_for):

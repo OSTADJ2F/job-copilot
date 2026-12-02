@@ -1,21 +1,20 @@
 import type { Field, PlanItem } from "../shared/types";
 import { clean, norm, optionLabel, singleLabel } from "./labels";
 import { comboValue } from "./snapshot";
-import { CONSENT, fold, forbidden, groupMembers, matchText, readSelect } from "./widgets";
+import { CONSENT, CONSENT_QUESTION, fold, forbidden, groupMembers, matchText, readSelect } from "./widgets";
 
 /*
  * The two rules fillField and fixField share, so a field is judged the same way whichever fills it.
  * refusal: what is never touched or never attempted (password, submit-type and submit/next buttons, a
- * consent-labelled checkbox, a consent value for a select, radio or combobox, a consent option asked of a
- * checkbox group when `strictGroup`) and an empty value, which touches nothing.
+ * question asking for consent (CONSENT_QUESTION) of any kind, a consent-labelled checkbox, a consent value
+ * for a select, radio or combobox, a consent option asked of a checkbox group when `strictGroup`) and an
+ * empty value, which touches nothing.
  * checkValue: what the page shows now, and whether that is exactly the value (case and spacing aside only
  * where the widget's own options are matched, never in typed text).
  */
 
 export type Value = PlanItem["value"];
 
-/** A question that asks for consent, whatever its kind: the answer is the user's alone. Keep in step with fill_plan.py. */
-const CONSENT_QUESTION = /privacy|terms (of|and)|consent|acknowledg|certif|data (processing|retention)|\bI (agree|accept)\b/i;
 const TEXT_KINDS = new Set(["text", "textarea", "email", "tel", "number", "date"]);
 
 export const text = (v: Value): string => (Array.isArray(v) ? v.join(", ") : String(v));

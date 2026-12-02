@@ -94,7 +94,7 @@ def test_indirect_reach_is_refused(page_for, selector, action, probe):
 def test_only_the_fields_own_widget_is_touched(page_for):
     p = page_for("fix_probe.html")
     out = run(p, "#box", [{"do": "click", "selector": "#lfine"}, {"do": "type", "selector": "#inside", "text": "ok"}], "#inside")
-    assert [a["do"] for a in out["ran"]] == ["type"] and "not the field" in out["skipped"][0]["why"]
+    assert [a["do"] for a in out["ran"]] == ["type"] and "not part of this field" in out["skipped"][0]["why"]
     assert p.evaluate("document.getElementById('fine').checked") is False      # another control, even a harmless one
     assert p.input_value("#inside") == "ok"
 

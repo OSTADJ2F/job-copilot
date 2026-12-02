@@ -236,6 +236,24 @@ def test_consent_checkbox_refused(page_for):
     assert [p.is_checked(f"input[name=c{i}]") for i in (1, 2, 3)] == [True, False, False]
 
 
+NOT_CONSENT_QUESTIONS = ["Certifications", "Are you AWS certified?", "Do you hold a PMP certification?",
+                         "experience with data processing pipelines", "Privacy engineering experience",
+                         "Terms of employment preferred"]
+CONSENT_QUESTIONS = ["I certify that the information is accurate", "Do you consent to us keeping your data?",
+                     "I have read the Privacy Policy", "I agree to the Terms of Service"]
+
+
+def test_consent_question_pattern_is_narrow(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate("document.body.insertAdjacentHTML('beforeend', '<input id=t data-jc-id=\"0:9\">')")
+    for label in NOT_CONSENT_QUESTIONS:
+        assert fill(p, fake_field("0:9", label=label), "AWS SA Pro")["ok"] is True, label
+    p.evaluate("document.getElementById('t').value = ''")
+    for label in CONSENT_QUESTIONS:
+        assert fill(p, fake_field("0:9", label=label), "x") == {"id": "0:9", "ok": False, "error": "refused"}, label
+    assert p.input_value("#t") == ""
+
+
 def test_password_refused(page_for):
     p = page_for("login.html")
     p.evaluate("document.getElementById('password').dataset.jcId = '0:99'")

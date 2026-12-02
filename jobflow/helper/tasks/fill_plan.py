@@ -25,9 +25,10 @@ CONSENT = re.compile(r"agree|consent|terms|privacy|acknowledge|certify", re.IGNO
 EEO = re.compile(r"\b(?:gender|race|racial|ethnic(?:ity)?|hispanic|latin[oax]|veteran|disabilit(?:y|ies)"
                  r"|sexual orientation|transgender|pronouns?)\b", re.IGNORECASE)
 # A question that asks for consent, whatever its kind; the same pattern as CONSENT_QUESTION in the
-# extension's verify.ts.
-CONSENT_QUESTION = re.compile(r"privacy|terms (?:of|and)|consent|acknowledg|certif|data (?:processing|retention)"
-                              r"|\bI (?:agree|accept)\b", re.IGNORECASE)
+# extension's widgets.ts.
+CONSENT_QUESTION = re.compile(r"\bI (?:hereby )?(?:agree|accept|consent|acknowledge|certify|confirm|understand)\b"
+                              r"|\bconsent\b|privacy (?:policy|notice|statement)|terms (?:of|and) (?:use|service|conditions)"
+                              r"|data (?:processing|retention) (?:consent|policy|agreement|notice)", re.IGNORECASE)
 CONSENT_REASON = "consent is yours to give"
 FILE_REASON = "résumé/cover handled separately"
 

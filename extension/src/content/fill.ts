@@ -133,8 +133,16 @@ async function fillCombo(id: string, el: HTMLElement, want: string, settle: () =
 // ---- field fix
 
 const FIX_ROUNDS = 2;
+const YES_NO = /^(yes|no|true|false)$/i;
 type Target = FixRequest["target"];
 type Ask = (req: FixRequest) => Promise<FixAction[]>;
+
+/** The words a click may carry for this field (its answer carriers): the target, the field's options, and
+ *  both Yes and No for a checkbox (a boolean target) or a target that reads yes or no. */
+function answerWords(field: Field, target: Target): string[] {
+  const words = [...list(target), ...(field.options ?? [])];
+  return field.kind === "checkbox" || list(target).some((w) => YES_NO.test(norm(w))) ? [...words, "Yes", "No"] : words;
+}
 
 /**
  * For a field whose value did not stick: asks (`ask`, injected: Claude through the helper) for a list of
@@ -161,11 +169,11 @@ async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?:
     const no = refusal(field, el, target, true);
     if (no) return no === "refused" ? refused(id) : { id, ok: false, error: no };
     const scope = scopeOf(field, el);
+    const members = field.kind === "radio" || field.kind === "checkbox_group" ? groupMembers(el, id) : [];
     for (let round = 1; round <= FIX_ROUNDS; round++) {
       const actions = await ask({ field, html: scope.html, target, attempts: [...attempts] });
       if (!actions.length) { attempts.push(`round ${round}: no actions`); break; }
-      const answers = [...list(target), ...(field.options ?? [])];
-      const { skipped } = await runActions(scope.lookup, actions, el, ROUND_MS, { roots: scope.roots, own: scope.own, answers });
+      const { skipped } = await runActions(scope.lookup, actions, el, ROUND_MS, { answers: answerWords(field, target), members, question: field.label });
       await afterFrames(el.ownerDocument.defaultView ?? window);
       const r = checkValue(field, el, target);
       got = r.got;

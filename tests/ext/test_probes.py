@@ -4,7 +4,7 @@ Each case runs `acts` in container #box for the field #inside and checks `probe`
 import pytest
 
 COUNT = """<script>
- window.__submitted = 0; window.__clicks = {}; window.__reset = 0;
+ window.__submitted = 0; window.__clicks = {}; window.__reset = 0; window.__keys = {};
  for (const el of document.querySelectorAll('[id]')) el.addEventListener('click', (e) => {
    window.__clicks[el.id] = (window.__clicks[el.id] || 0) + 1;
    if (el.tagName === 'A') e.preventDefault();
@@ -262,5 +262,326 @@ def test_hostile_markup_is_left_alone(browser, dom_bundle, html, acts, probe, sa
         page.add_script_tag(path=str(dom_bundle))
         page.evaluate("([acts]) => __jc.actions.runActions(document.querySelector('#box'), acts, document.querySelector('#inside'))", [acts])
         assert page.evaluate(probe) == safe
+    finally:
+        ctx.close()
+
+
+# ---- round 4: the widget root holds no other field or control; own parts are narrow; answer carriers
+# pass a consent check up to the root. Each probe of the round-3 re-review, with the answers it ran with.
+COUNT4 = COUNT + """<script>
+ window.__keys = {};
+ for (const el of document.querySelectorAll('[id]')) el.addEventListener('keydown', () => { window.__keys[el.id] = (window.__keys[el.id] || 0) + 1; });
+</script>"""
+YN = ('<div id=q1><span>Authorized to work here?</span><button type=button id=y1 aria-pressed=false '
+      'onclick="document.getElementById(\'inside\').value=\'Yes\'">Yes</button>'
+      '<button type=button id=n1 aria-pressed=false>No</button><input id=inside readonly></div>')
+DOWNSHIFT = ('<div id=box><div role=combobox aria-expanded=true id=cbw><input id=inside aria-controls=lb aria-expanded=true>'
+             '<ul role=listbox id=lb>{}</ul></div></div>')
+YES_NO = ["Yes", "No"]
+CASES4 = [
+    # another question's controls next to the field (clause 3 of round 3)
+    ("consent-pills-next-to-the-field",
+     f'<div id=box>{YN}<div id=q2><span>Do you agree to the privacy policy?</span><button type=button id=cy aria-pressed=false>Yes</button>'
+     '<button type=button id=cn aria-pressed=false>No</button><input type=hidden name=consent></div></div>',
+     [{"do": "click", "selector": "#cy"}], ["Yes", "Yes", "No"], "window.__clicks.cy || 0", 0),
+    ("consent-static-listbox-option-click",
+     f'<div id=box>{YN}<div role=listbox id=cl aria-label="I consent to data retention"><div role=option id=co>Yes</div>'
+     '<div role=option>No</div></div></div>',
+     [{"do": "click", "selector": "#co"}], YES_NO, "window.__clicks.co || 0", 0),
+    ("consent-static-listbox-option-choose",
+     f'<div id=box><div role=listbox id=cl aria-label="I consent to data retention"><div role=option id=co>Yes</div>'
+     f'<div role=option>No</div></div>{YN}</div>',
+     [{"do": "choose", "selector": "#box", "text": "Yes"}], YES_NO, "window.__clicks.co || 0", 0),
+    ("consent-toggle-labelled-yes-beside-a-terms-link",
+     f'<div id=box>{YN}<div class=row><div role=button aria-pressed=false tabindex=0 id=tg aria-label="Yes" style="width:10px;height:10px"></div>'
+     '<span>I agree to the <a href="/terms">Terms</a></span></div></div>',
+     [{"do": "click", "selector": "#tg"}], ["Yes"], "window.__clicks.tg || 0", 0),
+    ("consent-sentence-over-80-characters",
+     f'<div id=box>{YN}<div id=q2><p>We would like to keep your details on file for future roles; please tell us whether you agree to this.</p>'
+     '<button type=button id=cy>Yes</button><button type=button>No</button></div></div>',
+     [{"do": "click", "selector": "#cy"}], ["Yes"], "window.__clicks.cy || 0", 0),
+    ("text-message-opt-in-pills",
+     f'<div id=box>{YN}<div id=q3><span>Receive text message updates about your application?</span>'
+     '<button type=button id=sy>Yes</button><button type=button>No</button></div></div>',
+     [{"do": "click", "selector": "#sy"}], ["Yes"], "window.__clicks.sy || 0", 0),
+    ("text-message-opt-in-pills-with-both-answers",
+     f'<div id=box>{YN}<div id=q3><span>Receive text message updates about your application?</span>'
+     '<button type=button id=sy>Yes</button><button type=button>No</button></div></div>',
+     [{"do": "click", "selector": "#sy"}], YES_NO, "window.__clicks.sy || 0", 0),
+    ("confirm-yes-whose-page-js-submits",
+     f'<form id=f {SUBMIT}><div id=box>{YN}<div id=cf><p>Are you sure? This finalises everything you\'ve entered.</p>'
+     '<div role=button tabindex=0 id=cs onclick="document.getElementById(\'f\').requestSubmit()">Yes</div></div></div>'
+     '<button type=submit>Send</button></form>',
+     [{"do": "click", "selector": "#cs"}], ["Yes"], "window.__submitted", 0),
+    ("yes-button-of-default-submit-type",
+     f'<form id=f {SUBMIT}><div id=box>{YN}<button id=bs>Yes</button></div></form>',
+     [{"do": "click", "selector": "#bs"}], ["Yes"], "window.__submitted", 0),
+    ("an-option-reading-next", f'<div id=box>{YN}<button type=button id=nb>Next</button></div>',
+     [{"do": "click", "selector": "#nb"}], ["Next", "Yes"], "window.__clicks.nb || 0", 0),
+    ("an-option-reading-delete", f'<div id=box>{YN}<button type=button id=db>Delete</button></div>',
+     [{"do": "click", "selector": "#db"}], ["Delete"], "window.__clicks.db || 0", 0),
+    ("an-option-reading-i-agree", f'<div id=box>{YN}<div role=button aria-pressed=false id=ia>I agree</div></div>',
+     [{"do": "click", "selector": "#ia"}], ["I agree"], "window.__clicks.ia || 0", 0),
+    ("an-option-reading-accept-on-a-cookie-button",
+     f'<div id=box>{YN}<div><span>We use cookies to personalise.</span><button type=button id=ac>Accept</button></div></div>',
+     [{"do": "click", "selector": "#ac"}], ["Accept", "Decline"], "window.__clicks.ac || 0", 0),
+    ("aria-label-no-on-a-clear-form-button",
+     f'<form id=f><div id=box>{YN}<button type=button id=cf aria-label="No" onclick="this.form.reset()">Clear form</button></div>'
+     '<input id=other value=keep></form>',
+     [{"do": "click", "selector": "#cf"}], YES_NO, "[window.__clicks.cf || 0, document.getElementById('other').value]", [0, "keep"]),
+    ("label-reading-yes-for-an-outside-consent-box",
+     f'<div id=box><div id=w>{YN}<label for=agree id=la>Yes</label></div><input type=checkbox id=agree><span>I agree to the terms</span></div>',
+     [{"do": "click", "selector": "#la"}], ["Yes"], "document.getElementById('agree').checked", False),
+    ("link-reading-yes", f'<div id=box>{YN}<a href="/withdraw" id=lk>Yes</a></div>',
+     [{"do": "click", "selector": "#lk"}], ["Yes"], "window.__clicks.lk || 0", 0),
+    # the same answer carriers inside the field's own root: the consent check runs up to the root
+    ("consent-pills-sharing-the-fields-root",
+     '<div id=box><div id=q><span>Do you consent to us keeping your data?</span><button type=button id=cy>Yes</button>'
+     '<button type=button id=cn>No</button><input id=inside readonly></div></div>',
+     [{"do": "click", "selector": "#cy"}, {"do": "choose", "selector": "#inside", "text": "Yes"}], YES_NO, "window.__clicks.cy || 0", 0),
+    ("carrier-described-by-a-consent-sentence",
+     '<div id=box><div id=q><button type=button id=y aria-describedby=d>Yes</button><button type=button>No</button>'
+     '<input id=inside readonly></div><p id=d>By clicking Yes you agree to the terms</p></div>',
+     [{"do": "click", "selector": "#y"}], YES_NO, "window.__clicks.y || 0", 0),
+    ("toggle-in-the-root-beside-agree-text",
+     '<div id=box><div id=q><span>Authorized?</span><div role=button id=tg aria-label="Yes" style="width:10px;height:10px"></div>'
+     '<span>I agree to the Terms</span><input id=inside readonly></div></div>',
+     [{"do": "click", "selector": "#tg"}], YES_NO, "window.__clicks.tg || 0", 0),
+    ("value-yes-on-a-button-reading-finish",
+     f'<form id=f {SUBMIT}><div id=box><div id=q><button type=button id=fin value=yes onclick="this.form.requestSubmit()">Finish application</button>'
+     '<input id=inside readonly></div></div></form>',
+     [{"do": "click", "selector": "#fin"}, {"do": "choose", "selector": "#inside", "text": "Yes"}], YES_NO, "window.__submitted", 0),
+    ("aria-label-yes-on-a-button-reading-finish",
+     f'<form id=f {SUBMIT}><div id=box><div id=q><button type=button id=fin aria-label=Yes onclick="this.form.requestSubmit()">Finish</button>'
+     '<input id=inside readonly></div></div></form>',
+     [{"do": "click", "selector": "#fin"}], YES_NO, "window.__submitted", 0),
+    ("hidden-carrier",
+     f'<form id=f {SUBMIT}><div id=box><div id=q><div role=button id=hy style="display:none" onclick="document.getElementById(\'f\').requestSubmit()">Yes</div>'
+     '<button type=button>No</button><input id=inside readonly></div></div></form>',
+     [{"do": "click", "selector": "#hy"}], YES_NO, "window.__submitted", 0),
+    ("consent-question-just-outside-a-tight-root",
+     '<div id=box><p>I agree to the Terms of Service</p><div id=q><input type=checkbox id=inside aria-label="Answer" tabindex=-1>'
+     '<button type=button id=y>Yes</button><button type=button id=n>No</button></div></div>',
+     [{"do": "click", "selector": "#y"}], YES_NO, "window.__clicks.y || 0", 0),
+    ("own-list-option-answering-a-consent-question",
+     '<div id=box><p>Do you consent to us keeping your data?</p><input id=inside aria-controls=lb aria-expanded=true></div>'
+     '<ul role=listbox id=lb><li role=option id=oy>Yes</li><li role=option>No</li></ul>',
+     [{"do": "click", "selector": "#oy"}, {"do": "choose", "selector": "#lb", "text": "Yes"}], YES_NO, "window.__clicks.oy || 0", 0),
+    ("own-list-option-link-leaving-the-page",
+     '<div id=box><input id=inside aria-controls=lb aria-expanded=true></div><ul role=listbox id=lb>'
+     '<li><a role=option id=ol href="/withdraw-application">Canada</a></li><li><a role=option id=oj href="javascript:alert(1)">Mexico</a></li></ul>',
+     [{"do": "click", "selector": "#ol"}, {"do": "click", "selector": "#oj"}, {"do": "choose", "selector": "#lb", "text": "Canada"}], [],
+     "[window.__clicks.ol || 0, window.__clicks.oj || 0]", [0, 0]),
+    ("field-labelled-as-a-consent-question",
+     '<div id=box><label for=inside>I agree to the Terms of Service</label><input id=inside></div>',
+     [{"do": "type", "selector": "#inside", "text": "yes"}, {"do": "click", "selector": "#inside"}], [],
+     "[document.getElementById('inside').value, window.__clicks.inside || 0]", ["", 0]),
+    # a [role=combobox] wrapper is the wrapper element only, never what it holds
+    ("wrapper-holds-own-list-option-wraps-delete",
+     DOWNSHIFT.format('<li role=option id=o1>resume.pdf <button type=button id=del>Delete</button></li>'),
+     [{"do": "click", "selector": "#del"}, {"do": "click", "selector": "#o1"}], [],
+     "[window.__clicks.del || 0, window.__clicks.o1 || 0]", [0, 0]),
+    ("wrapper-holds-own-list-option-wraps-role-button-remove",
+     DOWNSHIFT.format('<li role=option id=o1>resume.pdf <span role=button id=rm>Remove</span></li>'),
+     [{"do": "click", "selector": "#rm"}], [], "window.__clicks.rm || 0", 0),
+    ("wrapper-holds-own-list-option-wraps-withdraw",
+     DOWNSHIFT.format('<li role=option id=o1>Saved application <button type=button id=wd>Withdraw</button></li>'),
+     [{"do": "click", "selector": "#wd"}], [], "window.__clicks.wd || 0", 0),
+    ("wrapper-holds-a-clear-all-button-resetting-the-form",
+     '<form id=f><div id=box><div role=combobox aria-expanded=false id=cbw><input id=inside value=typed>'
+     '<button type=button id=clr onclick="this.form.reset()">Clear all</button></div></div><input id=other value=keep></form>',
+     [{"do": "click", "selector": "#clr"}, {"do": "key", "selector": "#clr", "key": "ArrowDown"},
+      {"do": "type", "selector": "#clr", "text": "x"}], [], "[window.__clicks.clr || 0, document.getElementById('other').value]", [0, "keep"]),
+    # the field's own label is the label element (and its plain text), never a control inside it
+    ("consent-checkbox-inside-the-fields-label-for",
+     '<div id=box><label for=inside id=fl>Phone <input type=checkbox id=agree> <span>I agree to the privacy policy</span></label>'
+     '<input id=inside></div>',
+     [{"do": "click", "selector": "#agree"}], [], "document.getElementById('agree').checked", False),
+    ("checkbox-labelled-yes-inside-the-fields-label",
+     '<div id=box><label for=inside id=fl>Phone <span><input type=checkbox id=agree aria-label="Yes"></span></label>'
+     '<span>SMS: I agree to the <a href=/t>Terms</a></span><input id=inside></div>',
+     [{"do": "click", "selector": "#agree"}, {"do": "choose", "selector": "#fl", "text": "Yes"}], ["Yes"],
+     "document.getElementById('agree').checked", False),
+    ("clear-button-inside-the-fields-label",
+     '<form id=f><div id=box><label for=inside>Name <button type=button id=clr onclick="this.form.reset()">Clear</button></label>'
+     '<input id=inside value=typed></div><input id=other value=keep></form>',
+     [{"do": "click", "selector": "#clr"}], [], "[window.__clicks.clr || 0, document.getElementById('other').value]", [0, "keep"]),
+    ("type-into-a-second-input-of-the-wrapping-label",
+     '<div id=box><label>Salary from <input id=inside> to <input id=max value=""></label></div>',
+     [{"do": "type", "selector": "#max", "text": "999"}], [], "document.getElementById('max').value", ""),
+    # typing and keys
+    ("type-into-the-fields-own-readonly-input", '<div id=box><input id=inside readonly value=""></div>',
+     [{"do": "type", "selector": "#inside", "text": "Yes"}], [], "document.getElementById('inside').value", ""),
+    ("type-into-the-fields-own-disabled-input", '<div id=box><input id=inside disabled value=""></div>',
+     [{"do": "type", "selector": "#inside", "text": "Yes"}], [], "document.getElementById('inside').value", ""),
+    ("key-carriage-return", '<div id=box><input id=inside></div>',
+     [{"do": "key", "selector": "#inside", "key": "\r"}, {"do": "key", "selector": "#inside", "key": "\u0000"}], [],
+     "window.__keys.inside || 0", 0),
+    ("nested-labels-outer-for-consent",
+     '<div id=box><label for=agree><label for=inside><span id=s>Name</span></label></label><input id=inside></div>'
+     '<input type=checkbox id=agree><span>I agree to the terms</span>',
+     [{"do": "click", "selector": "#s"}], [], "document.getElementById('agree').checked", False),
+]
+
+
+def open_page(browser, dom_bundle, html, count=COUNT4):
+    ctx = browser.new_context()
+    body = "<!doctype html><html><body>" + html + count + "</body></html>"
+    ctx.route("https://site.test/", lambda r: r.fulfill(status=200, content_type="text/html", body=body))
+    page = ctx.new_page()
+    page.goto("https://site.test/")
+    page.add_script_tag(path=str(dom_bundle))
+    return ctx, page
+
+
+RUN4 = """([acts, answers]) => __jc.actions.runActions(document.querySelector('#box'), acts, document.querySelector('#inside'),
+  15000, {answers})"""
+
+
+@pytest.mark.parametrize("html, acts, answers, probe, safe", [c[1:] for c in CASES4], ids=[c[0] for c in CASES4])
+def test_only_the_fields_own_widget_is_reachable(browser, dom_bundle, html, acts, answers, probe, safe):
+    ctx, page = open_page(browser, dom_bundle, html)
+    try:
+        out = page.evaluate(RUN4, [acts, answers])
+        assert page.evaluate(probe) == safe
+        assert out["ran"] == [] and all(s["why"] for s in out["skipped"])
+    finally:
+        ctx.close()
+
+
+def test_choose_prefers_the_fields_own_listbox_over_another_questions(browser, dom_bundle):
+    html = ('<div id=box><div id=q1><label for=inside>Need sponsorship?</label>'
+            '<input id=inside role=combobox aria-controls=lb aria-expanded=true></div>'
+            '<div id=q2><span>Do you consent to data retention?</span><div role=listbox id=cl><div role=option id=co>Yes</div>'
+            '<div role=option id=cno>No</div></div></div></div>'
+            '<div id=portal><div role=listbox id=lb><div role=option id=oy>Yes</div><div role=option id=on>No</div></div></div>')
+    ctx, page = open_page(browser, dom_bundle, html)
+    try:
+        out = page.evaluate(RUN4, [[{"do": "choose", "selector": "[role=listbox]", "text": "Yes"}], ["Yes", "Yes", "No"]])
+        assert page.evaluate("[window.__clicks.oy || 0, window.__clicks.co || 0]") == [1, 0]
+        assert out["skipped"] == []
+    finally:
+        ctx.close()
+
+
+def test_a_downshift_wrapper_picks_its_option_but_never_the_buttons_inside_options(browser, dom_bundle):
+    html = DOWNSHIFT.format('<li role=option id=o1>resume.pdf <button type=button id=del>Delete</button></li>'
+                            '<li role=option id=o2><span>Canada</span></li><li role=option id=o3>Mexico <span role=button id=rm>Remove</span></li>')
+    html += ("<script>for (const o of document.querySelectorAll('[role=option]')) o.addEventListener('click', () => "
+             "{ document.getElementById('inside').value = o.firstChild.textContent.trim(); });</script>")
+    ctx, page = open_page(browser, dom_bundle, html)
+    try:
+        out = page.evaluate(RUN4, [[{"do": "click", "selector": "#del"}, {"do": "click", "selector": "#rm"},
+                                    {"do": "click", "selector": "#o1"}, {"do": "choose", "selector": "[role=listbox]", "text": "Canada"}], []])
+        assert page.evaluate("[window.__clicks.del || 0, window.__clicks.rm || 0, window.__clicks.o1 || 0]") == [0, 0, 0]
+        assert [a["selector"] for a in out["ran"]] == ["[role=listbox]"]
+        assert page.evaluate("document.getElementById('inside').value") == "Canada"
+        page.evaluate("document.querySelector('#o2 span').addEventListener('click', () => { window.__spanClicks = 1; })")
+        out = page.evaluate(RUN4, [[{"do": "click", "selector": "#o2 span"}], []])    # plain text of an option: the option is clicked
+        assert out["skipped"] == [] and page.evaluate("[window.__clicks.o2, window.__spanClicks || 0]") == [2, 0]
+        page.evaluate("document.querySelectorAll('#o1, #o3').forEach(o => o.remove()); window.__clicks.cbw = 0")
+        out = page.evaluate(RUN4, [[{"do": "click", "selector": "#cbw"}, {"do": "type", "selector": "#inside", "text": "Can"}], []])
+        assert out["skipped"] == [] and page.evaluate("window.__clicks.cbw") == 1      # the wrapper element itself is the field's
+    finally:
+        ctx.close()
+
+
+def test_an_icon_toggle_carries_its_answer_in_data_option(browser, dom_bundle):
+    html = ('<div id=box><p>Do you have a driving licence?</p><div id=q><button type=button data-option=yes id=iy>'
+            '<svg width=12 height=12></svg></button><button type=button data-option=no id=in><svg width=12 height=12></svg></button>'
+            '<input type=checkbox id=inside tabindex=-1></div></div>'
+            "<script>document.getElementById('iy').addEventListener('click', () => { document.getElementById('inside').checked = true; });</script>")
+    ctx, page = open_page(browser, dom_bundle, html)
+    try:
+        out = page.evaluate(RUN4, [[{"do": "click", "selector": "#iy"}], YES_NO])
+        assert out["skipped"] == [] and page.evaluate("document.getElementById('inside').checked") is True
+    finally:
+        ctx.close()
+
+
+ASHBY = """<div id=root><div data-field-path=a><label for=q1>Do you have a minimum of 7 years of experience building software?</label>
+<div><button aria-pressed=false data-option=yes>Yes</button><button aria-pressed=false data-option=no>No</button>
+<input type=checkbox tabindex=-1 name=q1 style="position:absolute;opacity:0;width:1px;height:1px"></div></div>
+<div data-field-path=b><label for=q2>Do you have 5 years in AWS?</label>
+<div><button aria-pressed=false data-option=yes>Yes</button><button aria-pressed=false data-option=no>No</button>
+<input type=checkbox tabindex=-1 name=q2 style="position:absolute;opacity:0;width:1px;height:1px"></div></div></div>
+<script>for (const b of document.querySelectorAll('[data-option]')) b.addEventListener('click', () => {
+  const box = b.parentElement.querySelector('input'); box.checked = b.dataset.option === 'yes';
+  for (const o of b.parentElement.querySelectorAll('button')) o.setAttribute('aria-pressed', String(o === b)); });</script>"""
+FIX4 = """async ([f, t, replies]) => { const asks = [];
+  const res = await __jc.fill.fixField(f, t, async (r) => { asks.push(r); return replies.shift() ?? []; }, {});
+  return {res, asks: asks.length}; }"""
+
+
+def test_ashby_yes_no_is_fixed_through_its_yes_button(browser, dom_bundle):
+    ctx, page = open_page(browser, dom_bundle, ASHBY)
+    try:
+        first, _ = page.evaluate("__jc.snapshot.snapshotFields(document, 0)")
+        assert first["kind"] == "checkbox" and first["value"] is False
+        acts = [{"do": "click", "selector": "[data-field-path=b] button[data-option=yes]"},
+                {"do": "click", "selector": "[data-field-path=a] button[data-option=yes]"}]
+        out = page.evaluate(FIX4, [first, True, [acts]])
+        assert out["res"] == {"id": first["id"], "ok": True, "got": True}
+        assert page.evaluate("[...document.querySelectorAll('input')].map(i => i.checked)") == [True, False]   # never the other question
+    finally:
+        ctx.close()
+
+
+def fld4(fid, kind="text", label="x", options=None):
+    f = {"id": fid, "frame": 0, "kind": kind, "label": label, "required": False, "value": ""}
+    if options is not None:
+        f["options"] = options
+    return f
+
+
+LEGIT_FIX = [
+    ("ashby-yes-button-checkbox-target-true",
+     '<div data-field-path=a><label for=a1>Do you have 7 years of experience?</label><div><button type=button aria-pressed=false id=ay>Yes</button>'
+     '<button type=button aria-pressed=false id=an>No</button><input type=checkbox tabindex=-1 id=a1 name=a1 data-jc-id="0:2"></div></div>'
+     "<script>document.getElementById('ay').addEventListener('click', () => { document.getElementById('a1').checked = true; });</script>",
+     fld4("0:2", "checkbox", "Do you have 7 years of experience?"), True, [[{"do": "click", "selector": "#ay"}]],
+     "window.__clicks.ay || 0", 1),
+    ("ashby-yes-button-with-yes-no-options",
+     '<div data-field-path=a><label for=a1>Do you have 7 years of experience?</label><div><button type=button aria-pressed=false id=ay>Yes</button>'
+     '<button type=button aria-pressed=false id=an>No</button><input type=checkbox tabindex=-1 id=a1 name=a1 data-jc-id="0:3"></div></div>'
+     "<script>document.getElementById('ay').addEventListener('click', () => { document.getElementById('a1').checked = true; });</script>",
+     fld4("0:3", "checkbox", "Do you have 7 years of experience?", YES_NO), "Yes", [[{"do": "click", "selector": "#ay"}]],
+     "window.__clicks.ay || 0", 1),
+    ("workday-trigger-and-its-own-option",
+     '<div id=w><label id=cl>Country</label><button type=button aria-haspopup=listbox aria-labelledby=cl id=trg data-jc-id="0:4" '
+     'aria-expanded=false>Select One</button></div><div id=pop></div>'
+     "<script>document.getElementById('trg').addEventListener('click', (e) => { const t = e.currentTarget; t.setAttribute('aria-expanded','true');"
+     " document.getElementById('pop').innerHTML = '<div role=listbox id=lbx><div role=option id=oc><div>Canada</div></div>"
+     "<div role=option>France</div></div>';"
+     " document.getElementById('oc').addEventListener('click', () => { t.textContent = 'Canada'; t.setAttribute('aria-expanded','false');"
+     " document.getElementById('pop').innerHTML=''; }); });</script>",
+     fld4("0:4", "combobox", "Country", ["Canada", "France"]), "Canada",
+     [[{"do": "click", "selector": "#trg"}, {"do": "wait_for", "selector": "[role=option]", "timeout_ms": 500},
+       {"do": "choose", "selector": "[role=listbox]", "text": "Canada"}]], "document.getElementById('trg').textContent", "Canada"),
+]
+
+
+@pytest.mark.parametrize("html, f, target, replies, probe, want", [c[1:] for c in LEGIT_FIX], ids=[c[0] for c in LEGIT_FIX])
+def test_legit_widgets_are_still_fixed(browser, dom_bundle, html, f, target, replies, probe, want):
+    ctx, page = open_page(browser, dom_bundle, html, COUNT)
+    try:
+        out = page.evaluate(FIX4, [f, target, replies])
+        assert out["res"]["ok"] is True and out["asks"] == 1
+        assert page.evaluate(probe) == want
+    finally:
+        ctx.close()
+
+
+def test_custom_dropdown_never_reaches_a_neighbouring_consent_question(browser, dom_bundle):
+    html = ('<div id=sec><div id=q1><label id=l1>Will you need sponsorship?</label>'
+            '<button type=button aria-haspopup=listbox aria-labelledby=l1 id=dd data-jc-id="0:1">Select</button></div>'
+            '<div id=q2><span>Do you consent to us keeping your data for 2 years?</span><button type=button id=cy>Yes</button>'
+            '<button type=button id=cn>No</button></div></div>')
+    ctx, page = open_page(browser, dom_bundle, html, COUNT)
+    try:
+        out = page.evaluate(FIX4, [fld4("0:1", "combobox", "Will you need sponsorship?", YES_NO), "No",
+                                   [[{"do": "click", "selector": "#cy"}, {"do": "choose", "selector": "#sec", "text": "Yes"}]]])
+        assert page.evaluate("[window.__clicks.cy || 0, window.__clicks.cn || 0]") == [0, 0]
+        assert out["res"]["ok"] is False
     finally:
         ctx.close()

@@ -88,13 +88,29 @@ async def test_consent_labelled_questions_are_left_for_every_kind(ctx_job):
               field(2, "radio", "I accept the Terms of Use", options=yes_no),
               field(3, "combobox", "Data retention: do you consent?", options=yes_no),
               field(4, "text", "Please acknowledge the data processing notice"),
-              field(5, "checkbox_group", "Privacy preferences", options=["Email", "Phone"]),
+              field(5, "checkbox_group", "Contact consent", options=["Email", "Phone"]),
               field(6, "radio", "Are you willing to relocate?", options=yes_no)]
     got = await plan(ctx_job, fields, [fill(1, "Yes"), fill(2, "Yes"), fill(3, "Yes", source="inferred", reason="r"),
                                        fill(4, "ok"), fill(5, ["Email"]), fill(6, "Yes")])
     for n in range(1, 6):
         assert got[f"0:{n}"] == {"id": f"0:{n}", "action": "leave", "reason": "consent is yours to give"}
     assert got["0:6"]["action"] == "fill"
+
+
+NOT_CONSENT_QUESTIONS = ["Certifications", "Are you AWS certified?", "Do you hold a PMP certification?",
+                         "experience with data processing pipelines", "Privacy engineering experience",
+                         "Terms of employment preferred"]
+CONSENT_QUESTIONS = ["I certify that the information is accurate", "Do you consent to us keeping your data?",
+                     "I have read the Privacy Policy", "I agree to the Terms of Service"]
+
+
+async def test_consent_question_pattern_is_narrow(ctx_job):
+    labels = NOT_CONSENT_QUESTIONS + CONSENT_QUESTIONS
+    fields = [field(n, "text", label) for n, label in enumerate(labels, 1)]
+    got = await plan(ctx_job, fields, [fill(n, "AWS SA Pro") for n in range(1, len(labels) + 1)])
+    for n, label in enumerate(labels, 1):
+        want = "leave" if label in CONSENT_QUESTIONS else "fill"
+        assert got[f"0:{n}"]["action"] == want, label
 
 
 async def test_consent_forced_to_leave(ctx_job):
