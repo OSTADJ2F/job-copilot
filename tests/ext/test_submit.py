@@ -201,6 +201,15 @@ def test_a_submit_with_no_fields_left_counts_when_the_document_held_some(page_fo
     assert len(p.evaluate("window.caps")) == 1
 
 
+def test_a_submit_button_in_an_unrelated_form_is_not_a_submit_while_our_fields_show(page_for):
+    # a newsletter box's "Submit" on a page still showing the application's fields: none of ours
+    p = started(page_for)
+    p.evaluate("""() => document.body.insertAdjacentHTML('beforeend',
+        '<form id="news" onsubmit="return false"><input name="email"><button type="submit" id="sub">Submit</button></form>')""")
+    p.click("#sub")
+    assert p.evaluate("window.caps") == []
+
+
 def test_consent_choices_are_left_out_and_other_terms_are_kept(page_for):
     p = started(page_for)
     p.check("input[value=c]")

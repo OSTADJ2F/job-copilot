@@ -112,7 +112,10 @@ export function watchSubmit(cb: (m: Omit<SubmitMessage, "kind">) => void, doc: D
     last = now;
     cb(empty ? { ...m, held: true } : m);
   };
-  const says = (el: HTMLElement | null | undefined): boolean => !!el && SUBMIT_TEXT.test(labelOf(el)) && heldFields();
+  // a review step: a button that says submit, in a document that held tagged fields and shows none now (a submit button
+  // of another form while ours still shows, a newsletter box's, is none of ours)
+  const says = (el: HTMLElement | null | undefined): boolean => !!el && SUBMIT_TEXT.test(labelOf(el)) && heldFields()
+    && !holdsFields(null, doc);
   const onClick = (e: Event): void => {
     if (!e.isTrusted) return;
     const path = e.composedPath();
