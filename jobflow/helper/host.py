@@ -10,6 +10,7 @@ from typing import BinaryIO, Callable
 
 from jobflow import config, db
 from jobflow.helper import app, claude
+from jobflow.helper import tasks  # noqa: F401  (registers the handlers)
 
 MAX_MESSAGE = 1_000_000
 
