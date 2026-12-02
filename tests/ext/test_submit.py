@@ -441,6 +441,17 @@ def test_a_form_less_page_that_is_not_a_confirmation_still_shows_the_record_for_
     assert p.evaluate("window.__rec.decorate(7, null)") is None
 
 
+def test_the_record_stays_on_a_page_after_the_submit_that_relinked_the_tab(page_for):
+    # Lever's /thanks matches a posting pattern: its digest relinks the tab, which has no job while it links again
+    p = rec(page_for, replies={"submitted": [{"saved": 0}]})
+    submit(p)
+    p.evaluate("window.__cfg.job = null")
+    v = p.evaluate("window.__rec.decorate(7, null)")
+    assert v is not None and v["job"]["job_id"] == 42 and v["record"] == {"applied": False}   # Mark applied stays
+    p.evaluate("window.__cfg.job = {job_id: 43, key: 'k2', status: 'applying'}")             # linked to another job
+    assert p.evaluate("window.__rec.decorate(7, null)") is None
+
+
 def test_an_applied_job_is_forgotten_by_the_start_cache(page_for):
     p = rec(page_for, replies={"mark_applied": [{"confirmed": True, "status": "applied"}]})
     p.evaluate("window.__rec.markApplied(7, 42)")

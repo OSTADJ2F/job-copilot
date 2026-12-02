@@ -212,9 +212,10 @@ export class Records {
     this.deps.changed(tabId);
   }
 
-  /** The view with its job's record and status, when the view is that job's. A tab with no form (a confirmation page,
-   *  or a "we'll be in touch" one) is given a view of the job for 10 minutes after a confirmation, or after the last
-   *  submit or check while the tab still has that job: it shows "Checking..." and Mark applied. */
+  /** The view with its job's record and status, when the view is that job's. A tab with no view (no form, and no job:
+   *  a confirmation page, a "we'll be in touch" one, or one that matched a posting and is linking again) is given a view
+   *  of the job for 10 minutes after a confirmation, or after the last submit or check unless the tab is linked to
+   *  another job now: it shows "Checking..." and Mark applied. */
   decorate(tabId: number, view: AppView | null): AppView | null {
     const rec = this.tabs.get(tabId);
     if (!rec) return view;
@@ -223,7 +224,8 @@ export class Records {
       return { ...view, job: { ...view.job, ...(rec.job.status ? { status: rec.job.status } : {}) }, record: rec.view };
     }
     const recent = (t?: number): boolean => t !== undefined && this.now() - t < TELL_MS;
-    if (!(rec.view.applied && recent(rec.appliedAt)) && !(this.deps.job(tabId)?.job_id === rec.job.job_id && recent(rec.active))) return null;
+    const now = this.deps.job(tabId);
+    if (!(rec.view.applied && recent(rec.appliedAt)) && !((!now || now.job_id === rec.job.job_id) && recent(rec.active))) return null;
     return { status: "idle", amber: [], red: [], questions: [], autoFill: true, job: rec.job, record: rec.view };
   }
 
