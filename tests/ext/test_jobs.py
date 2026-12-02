@@ -356,6 +356,22 @@ def test_auto_fill_off_for_a_site_shows_the_fill_button_and_fills_when_asked(pag
     assert p.evaluate("window.__pushes.at(-1).app.autoFill") is True
 
 
+def test_only_the_extensions_own_panel_page_gets_the_panel_port(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, {"jobs_list": {"jobs": []}})
+    r = p.evaluate("""async () => {
+      const port = (sender) => { const said = []; let onMsg;
+        const q = { name: 'panel', sender, postMessage: (m) => said.push(m), disconnect: () => said.push('disconnected'),
+          onMessage: { addListener: (f) => { onMsg = f; } }, onDisconnect: { addListener: () => {} } };
+        window.__on.connect.forEach((f) => f(q)); if (onMsg) onMsg({kind: 'jobs_load', rid: 1}); return said; };
+      const script = port({ id: 'jcext', url: 'https://evil.test/', tab: { id: 7, url: 'https://evil.test/' } });   // a content script
+      const tabbed = port({ id: 'jcext', url: 'chrome-extension://jcext/panel.html', tab: { id: 9 } });
+      const other = port({ id: 'other', url: 'chrome-extension://other/panel.html' });
+      const own = port({ id: 'jcext', url: 'chrome-extension://jcext/panel.html' });
+      await new Promise((r) => setTimeout(r, 200));
+      return [script, tabbed, other, own.some((m) => m.kind === 'reply')]; }""")
+    assert r == [["disconnected"], ["disconnected"], ["disconnected"], True]
+
+
 def test_an_iframe_only_form_follows_its_tabs_site_settings(page_for, dom_bundle):
     # after a worker restart only the form's iframe reports: the tab's URL (the company's page) still names the site
     p = background(page_for, dom_bundle, {

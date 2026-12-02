@@ -357,8 +357,16 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
   }
 });
 
+/** A port from this extension's own page (the side panel), never from a content script (which has a tab). */
+const ownPage = (p: chrome.runtime.Port): boolean =>
+  !p.sender?.tab && p.sender?.id === chrome.runtime.id && !!p.sender?.url?.startsWith(chrome.runtime.getURL(""));
+
 chrome.runtime.onConnect.addListener((p) => {
   if (p.name !== "panel") return;
+  if (!ownPage(p)) {
+    p.disconnect();
+    return;
+  }
   panels.set(p, undefined);
   p.onMessage.addListener((c: PanelCommand) => {
     if (c?.kind === "hello") { panels.set(p, c.windowId); void pushToPanels(); }

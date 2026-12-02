@@ -408,7 +408,8 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
     const reply = r.error ? {id: m.id, ok: false, error: r.error, code: r.code, reset_at: r.reset_at} : {id: m.id, ok: true, result};
     setTimeout(() => helperListeners.forEach((f) => f(reply)), r.delay || 0); };
   window.chrome = {
-    runtime: { onMessage: on('message'), onConnect: on('connect'), lastError: undefined,
+    runtime: { onMessage: on('message'), onConnect: on('connect'), lastError: undefined, id: 'jcext',
+      getURL: (path) => 'chrome-extension://jcext/' + path,
       connectNative: () => ({ postMessage: (m) => { window.__posted.push(m); answer(m); },
         onMessage: { addListener: (f) => helperListeners.push(f) }, onDisconnect: on('nativeDisconnect') }) },
     sidePanel: { setPanelBehavior: () => Promise.resolve() },
@@ -428,7 +429,8 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
         return cmd.kind === 'fill' ? cmd.items.map((i) => ({id: i.id, state: 'filled'})) : true; } },
   };
 }"""
-PANEL = """() => { const port = { name: 'panel', postMessage: (m) => window.__pushes.push(m),
+PANEL = """() => { const port = { name: 'panel', sender: { id: 'jcext', url: 'chrome-extension://jcext/panel.html' },
+    postMessage: (m) => window.__pushes.push(m),
     onMessage: { addListener: (f) => { window.__panelSays = f; } }, onDisconnect: { addListener: () => {} } };
   window.__on.connect.forEach((f) => f(port)); window.__panelSays({kind: 'hello', windowId: 1}); }"""
 SAY = "([m, frameId, tabId]) => new Promise((reply) => { const r = window.__on.message[0](m, {tab: {id: tabId ?? 7, url: m.url}, frameId}, reply); if (r !== true) setTimeout(() => reply(null), 50); })"
