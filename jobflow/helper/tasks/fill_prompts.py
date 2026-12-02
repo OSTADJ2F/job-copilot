@@ -103,6 +103,54 @@ The answer in the data block named "answer" is too long for a form field that al
 {limit} characters. Keep its meaning and its most important points, and add nothing new."""
 
 
+FIX_VERBS = ("click", "type", "key", "wait_for", "choose")
+MAX_FIX_ACTIONS = 8
+MAX_FIX_WAIT_MS = 5000
+# Optional keys may be null: one stray null must not cost the whole reply.
+FIX_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "actions": {
+            "type": "array",
+            "maxItems": MAX_FIX_ACTIONS,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "do": {"type": "string", "enum": list(FIX_VERBS)},
+                    "selector": {"type": "string", "minLength": 1},
+                    "text": _STR_OR_NULL,
+                    "key": _STR_OR_NULL,
+                    "timeout_ms": {"type": ["integer", "null"], "maximum": MAX_FIX_WAIT_MS},
+                },
+                "required": ["do", "selector"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["actions"],
+}
+
+FIX_INSTRUCTIONS = """\
+A form field on a job application page did not take its value. The field's label is in the data \
+block named "field_label", the value it must show in "target", the HTML of the widget around it in \
+"field_html" (it may be cut short), and what was already tried in "attempts".
+
+Reply with the smallest list of actions, at most 8, that makes this widget show the target value. \
+Use only these verbs:
+- click: click the element matching "selector".
+- type: type "text" into the element matching "selector".
+- key: press the key named in "key" (such as "Enter" or "ArrowDown") on the element matching "selector".
+- wait_for: wait for an element matching "selector" to appear, at most "timeout_ms" (up to 5000).
+- choose: click the option (an element with role option, or an option element) whose text is "text".
+
+Selectors are CSS selectors relative to the given HTML: they run inside that widget's container, and \
+nowhere else, except for a list of options that the widget opens elsewhere on the page (use a \
+selector such as [role=listbox] or [role=option] for it). Do not repeat an attempt that failed. \
+Never touch a submit, next, continue, apply or send button, a password field, or a consent, terms, \
+privacy or acknowledgement box. If the target cannot be set on this widget, reply with an empty \
+list."""
+
+
 def shorten_schema(limit: int) -> dict:
     # The limit is stated, not enforced: an over-long reply is cut by the caller instead of failing.
     return {"type": "object", "required": ["value"],

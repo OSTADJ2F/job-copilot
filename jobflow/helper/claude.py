@@ -119,12 +119,16 @@ def _parse_reply(text: str | None, schema: dict) -> Any:
         data = json.loads(body)
     except json.JSONDecodeError as e:
         raise _BadReply(f"the reply is not valid JSON ({e})")
+    _check_schema(data, schema)
+    return data
+
+
+def _check_schema(data: Any, schema: dict) -> None:
     try:
         jsonschema.validate(data, schema)
     except jsonschema.ValidationError as e:
         where = "/".join(str(p) for p in e.absolute_path) or "(root)"
         raise _BadReply(f"the reply does not match the schema at {where}: {e.message[:500]}")
-    return data
 
 
 def _reset_at(info: RateLimitInfo | None) -> str | None:
@@ -270,8 +274,10 @@ class SdkRunner:
 class FakeRunner:
     """Test double: `run` returns (or raises) the next scripted response for the task."""
 
-    def __init__(self, responses: dict[str, list[dict | Exception]]):
+    def __init__(self, responses: dict[str, list[dict | Exception]], validate: bool = False):
+        """`validate`: check each response against the schema passed to `run`, as SdkRunner does."""
         self.responses = {task: list(items) for task, items in responses.items()}
+        self.validate = validate
         self.calls: list[tuple[str, str, dict]] = []
 
     async def run(self, task: str, prompt: str, schema: dict) -> dict:
@@ -282,4 +288,9 @@ class FakeRunner:
         item = items.pop(0)
         if isinstance(item, Exception):
             raise item
+        if self.validate:
+            try:
+                _check_schema(item, schema)
+            except _BadReply as e:
+                raise ClaudeTaskError(f"{task}: {e}") from None
         return item

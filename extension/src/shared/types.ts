@@ -6,6 +6,7 @@ export interface PlanItem { id: string; action: "fill"|"ask_user"|"leave"; value
   source?: Source; reason?: string; question?: string; }
 export interface FillResult { id: string; ok: boolean; got?: unknown; error?: string; }
 export interface FixAction { do: "click"|"type"|"key"|"wait_for"|"choose"; selector: string; text?: string; key?: string; timeout_ms?: number; }
+export interface FixRequest { field: Field; html: string; target: string | string[] | boolean; attempts: string[]; }
 export interface HelperRequest { id: number; type: string; [k: string]: unknown; }
 export interface HelperResponse { id: number; ok: boolean; result?: unknown; error?: string; code?: string; reset_at?: string; }
 

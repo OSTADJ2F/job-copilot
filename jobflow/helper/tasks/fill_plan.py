@@ -13,7 +13,7 @@ from jobflow import db
 from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.helper.claude import ClaudeTaskError, Runner, data_block
-from jobflow.helper.tasks.fill_prompts import FILL_SCHEMA, INSTRUCTIONS, SHORTEN, SOURCES, shorten_schema
+from jobflow.helper.tasks.fill_prompts import FILL_SCHEMA, FIX_INSTRUCTIONS, FIX_SCHEMA, INSTRUCTIONS, SHORTEN, SOURCES, shorten_schema
 
 log = logging.getLogger("jobflow.helper")
 
@@ -301,3 +301,29 @@ async def fill_plan_handler(ctx: Ctx, msg: dict) -> dict:
     except db.NotFound as e:
         raise HelperError(str(e), "bad_request") from None
     return {"items": items, "counts": counts(items)}
+
+
+FIX_HTML_LIMIT = 8000
+
+
+@handler("field_fix")
+async def field_fix_handler(ctx: Ctx, msg: dict) -> dict:
+    """Claude's action list for one field whose value did not stick (run by the extension's content script)."""
+    job_id, field, html = msg.get("job_id"), msg.get("field"), msg.get("html")
+    target, attempts = msg.get("target"), msg.get("attempts", [])
+    label = field.get("label") if isinstance(field, dict) else field
+    if (not isinstance(job_id, int) or isinstance(job_id, bool) or not isinstance(label, str)
+            or not isinstance(html, str)
+            or not (isinstance(target, (str, bool)) or (isinstance(target, list) and all(isinstance(t, str) for t in target)))
+            or not isinstance(attempts, list) or not all(isinstance(a, str) for a in attempts)):
+        raise HelperError("field_fix needs job_id, a field, html, a target and a list of attempts", "bad_request")
+    try:
+        db.get_job(ctx.conn, job_id)
+    except db.NotFound as e:
+        raise HelperError(str(e), "bad_request") from None
+    wanted = json.dumps(target) if isinstance(target, (bool, list)) else target
+    prompt = "\n\n".join([FIX_INSTRUCTIONS, data_block("field_label", label), data_block("target", wanted),
+                          data_block("attempts", "\n".join(attempts) or "(none)"),
+                          data_block("field_html", html[:FIX_HTML_LIMIT])])
+    reply = await ctx.runner.run("field_fix", prompt, FIX_SCHEMA)
+    return {"actions": reply.get("actions") or []}

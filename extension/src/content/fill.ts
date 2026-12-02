@@ -1,5 +1,7 @@
-import type { Field, FillResult, PlanItem } from "../shared/types";
+import type { Field, FillResult, FixAction, FixRequest, PlanItem } from "../shared/types";
+import { runActions } from "./actions";
 import { clean, norm, optionLabel, singleLabel } from "./labels";
+import { outline, type OutlineColor } from "./mark";
 import { afterFrames, comboValue, deepAll, listboxOf } from "./snapshot";
 import {
   CONSENT, choices, fieldElement, fold, forbidden, groupMembers, inOurClick, matchText, readSelect, setChecked, setCombo,
@@ -139,6 +141,84 @@ async function fillCombo(id: string, el: HTMLElement, want: string, settle: () =
   if (outcome === "no popup") return same(got) ? { id, ok: true, got } : fail("no matching option");
   if (same(got) && same(picked)) return { id, ok: true, got };
   return fold(got) === fold(picked) ? fail(`inexact pick: ${got}`) : fail("value did not stick");
+}
+
+// ---- field fix
+
+const FIX_ROUNDS = 2;
+const HTML_CAP = 8000;
+type Target = FixRequest["target"];
+type Ask = (req: FixRequest) => Promise<FixAction[]>;
+
+/** What the field shows, as a list of values: the selected / checked / typed text. */
+function shownValues(field: Field, el: HTMLElement): string[] {
+  if (el instanceof HTMLSelectElement) return readSelect(el);
+  if (field.kind === "radio" || field.kind === "checkbox_group") {
+    return groupMembers(el, field.id).filter((m) => m.checked).map(optionLabel);
+  }
+  if (el instanceof HTMLInputElement && el.type === "checkbox") return [String(el.checked)];
+  if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return [el.value];
+  if (field.kind === "combobox") return [comboValue(el)];
+  return [norm(el.innerText)];
+}
+
+/** Exactly the target (case and spacing aside): the same rule as fillField's read-back. */
+function showsTarget(field: Field, el: HTMLElement, target: Target): boolean {
+  const got = shownValues(field, el).map(fold);
+  const want = (field.kind === "checkbox" ? [String(truthy(target))] : list(target)).map(fold);
+  return got.length === want.length && want.every((w) => got.includes(w));
+}
+
+/** The nearest ancestor holding more than one child: the widget's whole markup, label and trigger included. */
+function containerOf(el: HTMLElement): HTMLElement {
+  let c = el.parentElement;
+  while (c && c.children.length < 2 && c.parentElement) c = c.parentElement;
+  return c ?? el;
+}
+
+/**
+ * For a field whose value did not stick: asks (`ask`, injected: Claude through the helper) for a list of
+ * actions given the widget's HTML, runs them inside its container and reads the field back. At most two
+ * rounds; the field is outlined `onOk` (default amber) when it shows the target, else red. `attempts` seeds
+ * what was already tried. Refused, as in fillField: password inputs, submit-type and submit/next buttons,
+ * consent values.
+ */
+export function fixField(field: Field, target: Target, ask: Ask,
+  opts: { attempts?: string[]; onOk?: OutlineColor } = {}): Promise<FillResult> {
+  const run = queue.then(() => fixOne(field, target, ask, opts));
+  queue = run.catch(() => undefined);
+  return run;
+}
+
+async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?: string[]; onOk?: OutlineColor }): Promise<FillResult> {
+  const { id } = field;
+  const attempts = [...(opts.attempts ?? [])];
+  let got: string[] | undefined;
+  try {
+    const el = fieldElement(id);
+    if (!el) return { id, ok: false, error: "not found" };
+    if ((el instanceof HTMLInputElement && el.type === "password") || forbidden(el) || list(target).some((t) => CONSENT.test(t))) {
+      return refused(id);
+    }
+    const container = containerOf(el);
+    for (let round = 1; round <= FIX_ROUNDS; round++) {
+      const actions = await ask({ field, html: container.outerHTML.slice(0, HTML_CAP), target, attempts: [...attempts] });
+      if (!actions.length) { attempts.push(`round ${round}: no actions`); break; }
+      await runActions(container, actions);
+      await afterFrames(el.ownerDocument.defaultView ?? window);
+      got = shownValues(field, el);
+      if (showsTarget(field, el, target)) {
+        outline(field, opts.onOk ?? "amber");
+        return { id, ok: true, got: got.length === 1 ? got[0] : got };
+      }
+      attempts.push(`round ${round}: ${JSON.stringify(actions)}; the field shows ${JSON.stringify(got)}`);
+    }
+  } catch (e) {
+    outline(field, "red");
+    return { id, ok: false, error: String(e) };
+  }
+  outline(field, "red");
+  return { id, ok: false, got: got && got.length === 1 ? got[0] : got, error: "value did not stick" };
 }
 
 // ---- user edits

@@ -24,7 +24,7 @@ const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms
 let depth = 0;
 /** Runs one of our own clicks. Chrome marks the input/change events a scripted click causes trusted, and
  *  they fire synchronously inside it, so `inOurClick()` tells them apart from the user's. */
-function ours(click: () => void): void {
+export function ours(click: () => void): void {
   depth++;
   try { click(); } finally { depth--; }
 }
