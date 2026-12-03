@@ -1,4 +1,4 @@
-import { APPLY_PATTERNS, BOARD_APPLY_PATTERNS, BOARD_HOSTS, POSTING_PATTERNS, WORKDAY_AUTOFILL } from "./sites";
+import { APPLY_PATTERNS, BOARD_APPLY_PATTERNS, BOARD_HOSTS, POSTING_PATTERNS, POSTING_SHOWN, WORKDAY_AUTOFILL } from "./sites";
 import { jsonLd } from "./pagetext";
 import { formSignals, hasPassword, shown } from "./snapshot";
 
@@ -14,6 +14,18 @@ function hasJobPostingType(node: unknown): boolean {
 export function isPosting(doc: Document, url: string): boolean {
   if (POSTING_PATTERNS.some((p) => p.test(url))) return true;
   return jsonLd(doc).some(hasJobPostingType);
+}
+
+/** The page shows its posting: the site's marker is there (POSTING_SHOWN), or the site has none. */
+export function postingShown(doc: Document, url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    return true;
+  }
+  const site = POSTING_SHOWN.find((s) => s.host.test(host));
+  return !site || !!doc.querySelector(site.selector);
 }
 
 /** A job board's own site (LinkedIn, Indeed, Glassdoor): see BOARD_HOSTS. */

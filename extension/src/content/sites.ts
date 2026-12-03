@@ -15,6 +15,14 @@ export const POSTING_PATTERNS: RegExp[] = [
   /jobs\.smartrecruiters\.com/i,
 ];
 
+// What a job board shows once a posting is on the page. Its results page changes the URL at once and fills the
+// detail pane in afterwards (Indeed shows an empty placeholder for about 0.3 s, longer on a slow network), so the
+// page is read only once this is shown. Indeed: the data-testid of the job view's description heading, the same on
+// /viewjob and in the results page's pane (seen live 2026-12-03); #jobDescriptionText on its older markup.
+export const POSTING_SHOWN: { host: RegExp; selector: string }[] = [
+  { host: /(^|\.)indeed\.[a-z.]+$/i, selector: '[data-testid="vj-job-description-heading"], #jobDescriptionText' },
+];
+
 // URL patterns that mark an application page (a whole path segment, so /applying-tips is not one).
 export const APPLY_PATTERNS: RegExp[] = [
   /\/apply(?:[/?#]|$)/i,

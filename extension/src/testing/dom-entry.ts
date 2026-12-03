@@ -16,7 +16,7 @@ import * as panelResume from "../panel/resume";
 import * as snapshot from "../content/snapshot";
 import * as submit from "../content/submit";
 import * as upload from "../content/upload";
-import { waitForNewText } from "../content/wait";
+import { waitForPosting } from "../content/wait";
 import { RequestTracker } from "../background/requests";
 import * as bgCover from "../background/cover";
 import * as bgRecord from "../background/record";
@@ -28,5 +28,5 @@ import * as tabs from "../background/tabs";
 const { isInFlight, requestKey } = tabs;
 (window as any).__jc = {
   actions, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, session, snapshot, submit, tabs, upload, RequestTracker,
-  waitForNewText, isInFlight, requestKey,
+  waitForPosting, isInFlight, requestKey,
 };

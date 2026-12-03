@@ -19,6 +19,25 @@ def test_indeed_viewjob_and_vjk_hint(page_for):
     assert p.evaluate("__jc.detect.selectedHint('https://www.indeed.com/jobs?q=x')") is None
 
 
+def test_indeed_posting_is_shown_once_its_description_is(page_for):
+    p = page_for("plain_article.html", "https://ca.indeed.com/jobs?q=dev&vjk=9f8e7d")
+    assert p.evaluate("__jc.detect.postingShown(document, location.href)") is False   # the pane's placeholder
+    p.evaluate("""() => { const h = document.createElement('h4');
+        h.dataset.testid = 'vj-job-description-heading'; h.textContent = 'Full job description';
+        document.body.append(h) }""")
+    assert p.evaluate("__jc.detect.postingShown(document, location.href)") is True
+
+
+def test_indeed_older_markup_posting_is_shown(page_for):
+    p = page_for("indeed_viewjob.html", "https://www.indeed.com/viewjob?jk=abc")
+    assert p.evaluate("__jc.detect.postingShown(document, location.href)") is True
+
+
+def test_a_site_without_a_posting_marker_is_shown_at_once(page_for):
+    p = page_for("plain_article.html")
+    assert p.evaluate("__jc.detect.postingShown(document, location.href)") is True
+
+
 def test_url_patterns_case_insensitive_and_negative(page_for):
     p = page_for("plain_article.html")
     ok = p.evaluate("""[
