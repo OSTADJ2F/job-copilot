@@ -33,7 +33,7 @@ async function sendPage(first: boolean): Promise<void> {
   const text = await waitForPosting(() => visibleMainText(document), first ? null : lastSent,
     () => postingShown(document, location.href), POLL_MS, QUIET_MS, POSTING_TIMEOUT);
   if (mine !== generation) return;   // the URL changed again while waiting
-  if (!isPosting(document, location.href)) return;
+  if (!isPosting(document, location.href, text)) return;
   lastSent = text;
   send(pageMessage(text));
 }

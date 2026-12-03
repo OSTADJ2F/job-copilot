@@ -235,7 +235,7 @@ function pageNodes(push: PanelPush): HTMLElement[] {
     if (s) nodes.push(el("hr", ""));   // the posting's digest below
   }
   if (!s) {
-    if (!push.app) nodes.push(el("p", "status", "Open a job posting."));
+    if (!push.app) nodes.push(el("p", "status", push.host ? "No job posting detected on this page." : "Open a job posting."));
   } else if (s.status === "reading") {
     nodes.push(el("p", "status", "Reading posting…"));
   } else {

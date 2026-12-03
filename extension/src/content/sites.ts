@@ -13,7 +13,20 @@ export const POSTING_PATTERNS: RegExp[] = [
   /myworkdayjobs\.com/i,
   /icims\.com\/jobs/i,
   /jobs\.smartrecruiters\.com/i,
+  /apply\.workable\.com\/[^/]+\/j\//i,
+  /\.bamboohr\.com\/careers\/\d/i,
+  /\.recruitee\.com\/o\//i,
+  /jobs\.jobvite\.com\/[^/]+\/job\//i,
+  /\.breezy\.hr\/p\//i,
+  /\.teamtailor\.com\/jobs\/\d/i,
+  /jobbank\.gc\.ca\/jobsearch\/jobposting\//i,
+  /wellfound\.com\/jobs\/\d/i,
+  /ats\.rippling\.com\/[^/]+\/jobs\//i,
+  /\.pinpointhq\.com\/[^?]*postings\//i,
+  /dayforcehcm\.com\/.*\/jobs\/\d/i,
+  /\.taleo\.net\/careersection\/.*jobdetail/i,
 ];
+// Any other site: the page's own text decides (detect.ts, looksLikePosting).
 
 // What a job board shows once a posting is on the page. Its results page changes the URL at once and fills the
 // detail pane in afterwards (Indeed shows an empty placeholder for about 0.3 s, longer on a slow network), so the

@@ -1,3 +1,5 @@
+import pytest
+
 LINKEDIN = "https://www.linkedin.com/jobs/search/?currentJobId=4012345678"
 
 
@@ -44,9 +46,51 @@ def test_url_patterns_case_insensitive_and_negative(page_for):
       'https://boards.greenhouse.io/acme/jobs/1', 'https://JOBS.LEVER.CO/acme/1',
       'https://acme.wd1.myworkdayjobs.com/en/x', 'https://www.linkedin.com/jobs/view/123',
       'https://www.glassdoor.com/job-listing/x-JV.htm',
+      'https://apply.workable.com/acme/j/ABC123/', 'https://acme.bamboohr.com/careers/42',
+      'https://acme.recruitee.com/o/backend-developer', 'https://jobs.jobvite.com/acme/job/oAbc1',
+      'https://acme.breezy.hr/p/abc123-backend-developer', 'https://acme.teamtailor.com/jobs/123-backend',
+      'https://www.jobbank.gc.ca/jobsearch/jobposting/12345678', 'https://wellfound.com/jobs/123-backend',
+      'https://ats.rippling.com/acme/jobs/1f2e', 'https://acme.pinpointhq.com/en/postings/1f2e',
+      'https://jobs.dayforcehcm.com/en-US/acme/CANDIDATEPORTAL/jobs/123',
+      'https://acme.taleo.net/careersection/2/jobdetail.ftl?job=123',
     ].map(u => __jc.detect.isPosting(document, u))""")
     assert all(ok)
     assert p.evaluate("__jc.detect.isPosting(document, 'https://site.test/blog')") is False
+
+
+@pytest.mark.parametrize("fixture, url", [
+    ("generic_posting.html", "https://www.northwind.test/team/backend-developer"),   # no telling URL, no structured data
+    ("generic_posting_fr.html", "https://carrieres.nordvent.test/p/42"),
+    ("posting_microdata.html", "https://site.test/x"),
+])
+def test_a_posting_on_an_unknown_site_is_detected_from_its_content(page_for, fixture, url):
+    assert page_for(fixture, url).evaluate("__jc.detect.isPosting(document, location.href)") is True
+
+
+@pytest.mark.parametrize("fixture, url", [
+    ("resume_tips.html", "https://blog.example.test/resume-tips"),        # résumé headings, "full-time", "contract"
+    ("shop_coupon.html", "https://shop.example.test/cart"),               # "Apply", "Benefits", "$120 a year"
+    ("plain_article.html", "https://example.com/jobs/view/1"),            # a job word in the URL alone
+    ("generic_posting.html", "https://www.linkedin.com/feed/"),           # a job board's other pages: its URLs decide
+])
+def test_pages_that_look_only_a_little_like_postings_are_not(page_for, fixture, url):
+    assert page_for(fixture, url).evaluate("__jc.detect.isPosting(document, location.href)") is False
+
+
+@pytest.mark.parametrize("url, posting", [("https://acme.test/careers/123", True), ("https://acme.test/p/123", False)])
+def test_a_job_word_in_the_url_lowers_the_bar(page_for, url, posting):
+    p = page_for("plain_article.html", url)
+    p.evaluate("""() => { document.body.innerHTML = '<main><h1>Backend Developer</h1><h2>Responsibilities</h2>'
+        + '<p>Build services.</p><a href="#">Apply now</a></main>'; }""")
+    assert p.evaluate("__jc.detect.isPosting(document, location.href)") is posting
+
+
+def test_qualified_headings_and_decorated_apply_buttons_count(page_for):
+    # as on the City of Toronto's job site: "Key Qualifications:", "Apply now »"
+    p = page_for("plain_article.html", "https://city.test/p/1")
+    p.evaluate("""() => { document.body.innerHTML = '<main><h1>Shift Leader</h1><p>Job Type: Part-Time</p>'
+        + '<p>Key Qualifications:</p><p>Five years of shift supervision.</p><a href="#">Apply now »</a></main>'; }""")
+    assert p.evaluate("__jc.detect.isPosting(document, location.href)") is True
 
 
 def test_plain_article_not_posting(page_for):

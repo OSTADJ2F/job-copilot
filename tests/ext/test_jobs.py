@@ -131,7 +131,7 @@ def test_the_site_part_of_the_panel_is_for_web_pages_only(page_for):
               texts({state: null, connected: false, tabId: 7, host: 'jobs.example.test', site: on, pausedUntil: paused}),
               texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', site: on})] }""")
     settings = "Settings for jobs.example.test Read postings automatically Fill forms automatically"
-    assert r == [[], ["Read this posting", "", settings], ["", settings], ["", settings]]
+    assert r == [[], ["Read this posting", "", settings], ["", settings], ["Read this posting", "", settings]]
 
 
 def test_the_model_part_of_the_panel(page_for):
@@ -272,14 +272,15 @@ def test_site_section_pause_text_and_the_read_button(page_for):
       const st = (status, found) => ({status, result: found === undefined ? undefined : {found}});
       return [el.querySelector('h2').textContent, states, sent, S.pauseText(until).startsWith('Claude usage limit reached — automatic reading paused until '),
         S.pauseText(until).endsWith(new Date(until).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})) || 'other day',
-        read, [S.offersRead(true, false, null), S.offersRead(false, false, null), S.offersRead(true, true, st('error')),
-          S.offersRead(false, false, st('reading')), S.offersRead(false, false, st('ready', true)), S.offersRead(false, false, st('ready', false))]] }""")
+        read, [S.offersRead(null), S.offersRead(st('error')), S.offersRead(st('reading')), S.offersRead(st('ready', true)),
+          S.offersRead(st('ready', false))]] }""")
     head, states, sent, starts, ends, read, offers = r
     assert head == "Settings for jobs.example.test" and states == [True, False]
     assert sent == [{"kind": "settings_set", "host": "jobs.example.test", "auto_digest": False},
                     {"kind": "settings_set", "host": "jobs.example.test", "auto_fill": True}]
     assert starts is True and ends in (True, "other day") and read == [{"kind": "read_posting", "tabId": 5}]
-    assert offers == [False, True, True, False, False, True]
+    # offered on any page with nothing read or shown, whatever the site's setting: detection can miss a posting
+    assert offers == [True, True, False, False, True]
 
 
 # ---- Change: the tab applies for another job

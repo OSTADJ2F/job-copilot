@@ -2,8 +2,8 @@ import { isClaudeModel, type ClaudeModel, type PanelCommand, type PanelPush, typ
 
 /*
  * What the panel shows for the active tab's site: the pause after Claude's usage limit, the manual Read this posting
- * button (shown while automatic reading is off for the site or paused), and the two per-site toggles; the last two
- * only for a web page (a tab with a host: never chrome:// pages or files).
+ * button (shown while nothing is read or shown for the page), and the two per-site toggles; the last two only for a
+ * web page (a tab with a host: never chrome:// pages or files).
  */
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: string): HTMLElementTagNameMap[K] {
@@ -24,10 +24,10 @@ export function localTime(until: number, now = Date.now()): string {
 export const pauseText = (until: number, now = Date.now()): string =>
   `Claude usage limit reached — automatic reading paused until ${localTime(until, now)}`;
 
-/** Whether the digest view offers Read this posting: automatic reading is off or paused, and nothing is being
- *  read or shown for the page. */
-export const offersRead = (autoDigest: boolean, paused: boolean, state: { status: string; result?: { found: boolean } } | null): boolean =>
-  (!autoDigest || paused) && (!state || state.status === "error" || (state.status === "ready" && !state.result?.found));
+/** Whether the digest view offers Read this posting: nothing is being read or shown for the page, whatever the
+ *  site's setting or a pause (detection can miss a posting; Claude then says whether there is one). */
+export const offersRead = (state: { status: string; result?: { found: boolean } } | null): boolean =>
+  !state || state.status === "error" || (state.status === "ready" && !state.result?.found);
 
 export function readButton(tabId: number, send: (c: { kind: "read_posting"; tabId: number }) => void): HTMLElement {
   const b = el("button", "save", "Read this posting");
@@ -39,7 +39,7 @@ export function readButton(tabId: number, send: (c: { kind: "read_posting"; tabI
 export function siteNodes(push: PanelPush, send: (c: PanelCommand) => void): HTMLElement[] {
   if (push.tabId === undefined || !push.host || !push.site) return [];
   const out: HTMLElement[] = [];
-  if (push.connected && offersRead(push.site.auto_digest !== false, push.pausedUntil !== undefined, push.state)) {
+  if (push.connected && offersRead(push.state)) {
     out.push(readButton(push.tabId, send));
   }
   out.push(el("hr"), siteSection(push.host, push.site, send));
