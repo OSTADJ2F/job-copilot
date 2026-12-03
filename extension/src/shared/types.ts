@@ -182,7 +182,13 @@ export interface PanelPush {
   host?: string; site?: SiteSettings;
   /** Automatic reading is paused until this time (ms since the epoch): Claude's usage limit was reached. */
   pausedUntil?: number;
+  /** The Claude model every task uses, once the helper has said (the helper's `model`). */
+  model?: ClaudeModel;
 }
+
+/** The models the user can choose between. */
+export type ClaudeModel = "haiku" | "sonnet";
+export const isClaudeModel = (v: unknown): v is ClaudeModel => v === "haiku" || v === "sonnet";
 
 /** A job of the My jobs view (the helper's `jobs_list`). `key` is the job's dedupe key. */
 export interface JobRow { id: number; key: string; company: string; title: string; status: string; applied_at: string | null; url: string | null; }
@@ -202,5 +208,6 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | { kind: "job_update"; rid: number; job_id: number; status?: string; note?: string }
   | { kind: "job_mark_applied"; rid: number; job_id: number; key: string }
   | { kind: "settings_set"; host: string; auto_digest?: boolean; auto_fill?: boolean }
+  | { kind: "model_set"; model: ClaudeModel }
   | { kind: "change_job"; tabId: number; key: string }
   | { kind: "read_posting"; tabId: number };

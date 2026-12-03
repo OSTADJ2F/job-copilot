@@ -134,6 +134,34 @@ def test_the_site_part_of_the_panel_is_for_web_pages_only(page_for):
     assert r == [[], ["Read this posting", "", settings], ["", settings], ["", settings]]
 
 
+def test_the_model_part_of_the_panel(page_for):
+    r = page_for("plain_article.html").evaluate("""() => {
+      const S = __jc.panelSite, sent = [];
+      const box = S.modelSection('sonnet', (c) => sent.push(c));
+      const sel = box.querySelector('select');
+      const shown = [box.querySelector('h2').textContent, [...sel.options].map((o) => [o.value, o.textContent]), sel.value];
+      sel.value = 'haiku'; sel.dispatchEvent(new Event('change'));
+      const texts = (push, belowSite) => S.modelNodes(push, () => {}, belowSite).map((e) => e.tagName);
+      return [shown, sent, texts({state: null, connected: true, model: 'haiku'}, false),
+              texts({state: null, connected: true, model: 'haiku'}, true),
+              texts({state: null, connected: false, model: 'haiku'}, false), texts({state: null, connected: true}, false)] }""")
+    assert r == [["Claude model", [["sonnet", "Sonnet (recommended)"], ["haiku", "Haiku"]], "sonnet"],
+                 [{"kind": "model_set", "model": "haiku"}],
+                 ["HR", "SECTION"], ["SECTION"], [], []]   # every tab while connected; under the site's settings
+
+
+def test_the_model_is_read_from_the_helper_shown_and_set(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, {"model": {"model": "haiku"}})
+    p.wait_for_function("window.__pushes.some((m) => m.model === 'haiku')")
+    asks = lambda: [m for m in p.evaluate("window.__posted") if m["type"] == "model"]   # noqa: E731
+    assert [m.get("get") for m in asks()] == [True]
+    p.evaluate("() => window.__panelSays({kind: 'model_set', model: 'sonnet'})")
+    p.wait_for_function("window.__pushes.at(-1).model === 'sonnet'")
+    p.evaluate("() => window.__panelSays({kind: 'model_set', model: 'opus'})")   # never sent on
+    p.wait_for_timeout(100)
+    assert [m.get("model") for m in asks()] == [None, "sonnet"]
+
+
 def test_a_tab_without_a_web_page_has_no_site_settings(page_for, dom_bundle):
     p = background(page_for, dom_bundle, {})
     p.evaluate("() => window.__on.updated[0](7, {url: 'chrome://newtab/'})")

@@ -132,6 +132,29 @@ def test_options_are_isolated(tmp_path):
     assert o.verbatim_prompts is True and o.extra_args == {"no-session-persistence": None}
 
 
+def write_setting(home, text):
+    (home / "data").mkdir(exist_ok=True)
+    (home / "data" / claude.MODEL_SETTING).write_text(text, encoding="utf-8")
+
+
+@pytest.mark.parametrize("text, model", [
+    ('{"model": "sonnet"}', "sonnet"), ('{"model": "haiku"}', "haiku"),
+    ('{"model": "opus"}', "sonnet"), ('["sonnet"]', "sonnet"), ("not json", "sonnet"),
+])
+def test_options_use_the_chosen_model_else_sonnet(tmp_path, text, model):
+    write_setting(tmp_path, text)
+    assert claude.model_setting(tmp_path) == model
+    assert claude.build_options(tmp_path).model == model
+
+
+def test_saving_the_model_keeps_the_files_other_settings(tmp_path):
+    write_setting(tmp_path, '{"model": "sonnet", "other": 1}')
+    claude.save_model_setting(tmp_path, "haiku")
+    assert json.loads((tmp_path / "data" / claude.MODEL_SETTING).read_text(encoding="utf-8")) == {
+        "model": "haiku", "other": 1}
+    assert claude.build_options(tmp_path).model == "haiku"
+
+
 def test_system_prompt_covers_the_rules():
     p = claude.SYSTEM_PROMPT.lower()
     assert "job application assistant" in p
@@ -331,6 +354,52 @@ async def test_run_takes_a_warm_client(tmp_path):
     warm = runner.idle[0]
     await runner.run("t", "p", SCHEMA)
     assert warm.queried
+    await runner.close()
+
+
+async def test_a_new_model_replaces_the_idle_clients_and_lets_a_running_task_finish(tmp_path):
+    release = asyncio.Event()
+    backend = Routed({"slow": [init(), release, result('{"a": 1}')], "next": [init(), result('{"a": 2}')]})
+    runner = runner_for(tmp_path, backend, warm=2)
+    runner.prewarm()
+    await runner.settle()
+    old_idle = list(runner.idle)
+    running = asyncio.create_task(runner.run("t", "slow task", SCHEMA))
+    await asyncio.sleep(0.05)
+    runner.set_model("haiku")
+    await runner.settle()
+    in_use = [c for c in old_idle if c.queried]
+    assert len(in_use) == 1 and in_use[0].connected            # the running task's client is left alone
+    assert not any(c.connected for c in backend.clients if c.options.model == "sonnet" and not c.queried)
+    assert len(runner.idle) == 2 and all(c.options.model == "haiku" and c.connected for c in runner.idle)
+    release.set()
+    assert await running == {"a": 1}   # the task that was running finished on its own client
+    assert next(c for c in backend.clients if c.queried).options.model == "sonnet"
+    assert await runner.run("t", "next task", SCHEMA) == {"a": 2}
+    assert [c.options.model for c in backend.clients if c.queried] == ["sonnet", "haiku"]
+    await runner.close()
+
+
+async def test_a_client_still_connecting_for_the_old_model_is_not_kept(tmp_path):
+    backend = Backend([init(), result('{"a": 1}')])
+    runner = runner_for(tmp_path, backend, warm=2)
+    runner.prewarm()                 # connecting with sonnet
+    runner.set_model("haiku")
+    await runner.settle()
+    assert len(runner.idle) == 2 and all(c.options.model == "haiku" for c in runner.idle)
+    assert not any(c.connected for c in backend.clients if c.options.model == "sonnet")
+    await runner.close()
+
+
+async def test_setting_the_same_model_keeps_the_idle_clients(tmp_path):
+    backend = Backend([init(), result('{"a": 1}')])
+    runner = runner_for(tmp_path, backend, warm=1)
+    runner.prewarm()
+    await runner.settle()
+    warm = runner.idle[0]
+    runner.set_model("sonnet")
+    await runner.settle()
+    assert runner.idle == [warm] and warm.connected
     await runner.close()
 
 

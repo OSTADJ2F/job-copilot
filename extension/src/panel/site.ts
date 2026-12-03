@@ -1,4 +1,4 @@
-import type { PanelCommand, PanelPush, SiteSettings } from "../shared/types";
+import { isClaudeModel, type ClaudeModel, type PanelCommand, type PanelPush, type SiteSettings } from "../shared/types";
 
 /*
  * What the panel shows for the active tab's site: the pause after Claude's usage limit, the manual Read this posting
@@ -44,6 +44,31 @@ export function siteNodes(push: PanelPush, send: (c: PanelCommand) => void): HTM
   }
   out.push(el("hr"), siteSection(push.host, push.site, send));
   return out;
+}
+
+const MODELS: [ClaudeModel, string][] = [["sonnet", "Sonnet (recommended)"], ["haiku", "Haiku"]];
+
+/** The Claude model every task uses: on every tab while the helper is connected, under the site's settings when
+ *  there are any (`belowSite`), else after a rule of its own. */
+export function modelNodes(push: PanelPush, send: (c: PanelCommand) => void, belowSite: boolean): HTMLElement[] {
+  if (!push.connected || !push.model) return [];
+  const box = modelSection(push.model, send);
+  return belowSite ? [box] : [el("hr"), box];
+}
+
+export function modelSection(model: ClaudeModel, send: (c: { kind: "model_set"; model: ClaudeModel }) => void): HTMLElement {
+  const box = el("section", "site");
+  box.append(el("h2", "", "Claude model"));
+  const select = el("select");
+  for (const [value, label] of MODELS) {
+    const o = el("option", "", label);
+    o.value = value;
+    select.append(o);
+  }
+  select.value = model;
+  select.addEventListener("change", () => { if (isClaudeModel(select.value)) send({ kind: "model_set", model: select.value }); });
+  box.append(select);
+  return box;
 }
 
 export function siteSection(host: string, site: SiteSettings,

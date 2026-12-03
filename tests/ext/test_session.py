@@ -403,6 +403,7 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
   // a reply by type; {byUrl: {...}} picks one by the request's url; {delay} holds it; {error, code} fails it
   const answer = (m) => { let r = replies[m.type]; if (r && r.byUrl) r = r.byUrl[m.url]; if (r && r.byKey) r = r.byKey[m.key];
     if (m.type === 'site_settings') r = m.get ? (r ?? {settings: {}}) : {host: m.host, auto_digest: m.auto_digest ?? true, auto_fill: m.auto_fill ?? true};
+    if (m.type === 'model' && !m.get) r = {model: m.model};
     if (r === undefined) return;
     const result = m.type === 'fill_plan' && r === 'computed' ? {items: m.fields.map((f) => ({id: f.id, action: 'fill', value: 'v', source: 'profile'})), counts: {}} : r;
     const reply = r.error ? {id: m.id, ok: false, error: r.error, code: r.code, reset_at: r.reset_at} : {id: m.id, ok: true, result};
@@ -452,7 +453,7 @@ def test_background_wiring(page_for, dom_bundle):
     p.wait_for_function("window.__toFrames.length === 1")
     types = [m["type"] for m in p.evaluate("window.__posted")]
     # linked through the tab's own digest; the job's résumé state is asked for at once (no reply here: it waits)
-    assert types == ["ping", "site_settings", "digest", "start_application", "resume_diff", "fill_plan"]
+    assert types == ["ping", "site_settings", "model", "digest", "start_application", "resume_diff", "fill_plan"]
     tab, frame, cmd = p.evaluate("window.__toFrames[0]")
     assert (tab, frame, cmd["kind"], cmd["doc"], [i["id"] for i in cmd["items"]]) == (7, 3, "fill", "d0", ["3:0", "3:1"])
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'done'")

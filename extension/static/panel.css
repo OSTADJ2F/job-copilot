@@ -45,3 +45,4 @@ section.jobs ul, section.picker ul { list-style: none; padding-left: 0; }
 li.job { margin-bottom: 12px; padding-bottom: 8px; border-bottom: 1px solid var(--muted); }
 .note-box { display: block; width: 100%; box-sizing: border-box; margin: 6px 0 0; font: inherit; }
 .toggle { display: block; margin-bottom: 4px; }
+section.site select { display: block; width: 100%; box-sizing: border-box; font: inherit; padding: 2px 4px; }

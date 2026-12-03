@@ -9,9 +9,9 @@ import {
   clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteApplyClick, noteOpener, openerPostingOf, patchState,
   postingOf, postingStarted, rememberPosting, requestKey, setState, tabIdsWithState, topCommitted,
 } from "./background/tabs";
-import type {
-  ContentMessage, DigestResult, FixRequest, FrameCommand, HelperResponse, ItemResult, PageMessage, PanelCommand, PanelPush,
-  PanelReply, PlanItem, PostingRef,
+import {
+  isClaudeModel, type ClaudeModel, type ContentMessage, type DigestResult, type FixRequest, type FrameCommand, type HelperResponse,
+  type ItemResult, type PageMessage, type PanelCommand, type PanelPush, type PanelReply, type PlanItem, type PostingRef,
 } from "./shared/types";
 
 const HOST = "com.jobcopilot.helper";
@@ -30,6 +30,7 @@ const skipped = new Map<number, PageMessage>();                       // tab -> 
 
 let port: chrome.runtime.Port | null = null;
 let connected = false;
+let model: ClaudeModel | undefined;   // the helper's model setting, once it has said
 let backoff = 2000;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -69,6 +70,7 @@ async function pushToPanels(): Promise<void> {
         host, ...(host ? { site: sites.get(host) } : {}) };
     }
     if (until !== null) msg.pausedUntil = until;
+    if (connected && model) msg.model = model;
     try { p.postMessage(msg); } catch { /* panel closed */ }
   }
   await updateBadges();
@@ -88,6 +90,15 @@ function post(m: object): void {
 
 function ask(type: string, payload: object): Promise<unknown> {
   return tracker.send(type, payload, post);
+}
+
+/** Reads ({get: true}) or sets the Claude model; the panels show what the helper replies. A failed read is tried
+ *  again at the next connect; a failed set leaves the model as it was. */
+function askModel(payload: { get: true } | { model: ClaudeModel }): void {
+  ask("model", payload).then((r) => {
+    const m = (r as { model?: unknown } | null)?.model;
+    if (isClaudeModel(m)) model = m;
+  }, () => { /* kept as it was */ }).finally(() => void pushToPanels());
 }
 
 function connect(): void {
@@ -113,7 +124,7 @@ function connect(): void {
     backoff = Math.min(backoff * 2, 30000);
   });
   ask("ping", {}).then(
-    () => { backoff = 2000; setConnected(true); void sites.ready().then(() => pushToPanels()); },
+    () => { backoff = 2000; setConnected(true); void sites.ready().then(() => pushToPanels()); askModel({ get: true }); },
     () => { /* the disconnect handler deals with it */ },
   );
 }
@@ -404,6 +415,7 @@ chrome.runtime.onConnect.addListener((p) => {
       sites.set(host, { auto_digest, auto_fill }).catch(() => { /* the panel shows what is kept */ })
         .then(() => { void pushToPanels(); void replaySkipped(); });
     }
+    else if (c?.kind === "model_set" && isClaudeModel(c.model)) askModel({ model: c.model });
     else if (c?.kind === "change_job") void apps.change(c.tabId, c.key);
     else if (c?.kind === "read_posting") void readPosting(c.tabId);
   });
