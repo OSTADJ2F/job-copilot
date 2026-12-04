@@ -177,3 +177,16 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: var(--t2) var(-
 .question-head .grow { flex: 1; }
 .q-mark { font-weight: 700; color: var(--warn-fg); width: 13px; text-align: center; }
 .options, .checks, .answer { display: flex; flex-wrap: wrap; gap: var(--s1); align-items: center; margin-top: var(--s1); padding-left: 21px; }
+.card-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; margin: var(--s1) 0; }
+.card-row .grow { flex: 1; }
+.edits { margin: var(--s2) 0; padding-left: var(--s4); }
+.edits li { margin-bottom: var(--s2); }
+.edits .old { text-decoration: line-through; color: var(--muted); }
+.edits li.reverted { opacity: .6; }
+.letter { white-space: pre-wrap; padding: var(--s2); border: 1px solid var(--border); border-radius: var(--r1); background: var(--bg);
+  max-height: 240px; overflow: auto; }
+.cover-editor textarea { width: 100%; box-sizing: border-box; font: var(--t2) var(--font); color: var(--fg); background: var(--bg);
+  border: 1px solid var(--border); border-radius: var(--r1); padding: var(--s2); }
+.applied { color: var(--ok-fg); font-weight: 600; }
+.activity { list-style: none; margin: 0; padding: 0; font-size: var(--t2); }
+.activity li { padding: var(--s1) 0; border-bottom: 1px solid var(--border); }
