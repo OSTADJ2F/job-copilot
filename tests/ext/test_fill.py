@@ -463,3 +463,20 @@ def test_a_click_into_a_text_field_is_not_an_edit(page_for):
     p.keyboard.type("a")
     assert p.evaluate("window.__act")[-1] == [email, False]
     assert p.evaluate("(id) => __jc.fill.userEdited(id)", email)
+
+
+def test_a_fill_never_writes_into_an_element_now_asking_another_question(page_for):
+    # a page that renders its next question into the same element keeps our tag on it: the value is for the old one
+    p = page_for("lever_apply.html")
+    by = fields(p)
+    email = by["Email"]["id"]
+    apply = "(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'sam@example.com', source: 'profile'}])"
+    p.evaluate("""() => document.querySelector('input[name=email]').closest('label')
+      .querySelector('.application-label').firstChild.textContent = 'Referral code'""")
+    out = p.evaluate(apply, email)
+    assert out[0]["state"] == "failed" and out[0]["error"] == "not found"
+    assert p.evaluate("document.querySelector('input[name=email]').value") == ""
+    # the same question (its label only tidied) still fills
+    p.evaluate("""() => document.querySelector('input[name=email]').closest('label')
+      .querySelector('.application-label').firstChild.textContent = 'Email address'""")
+    assert p.evaluate(apply, email)[0]["state"] == "filled"

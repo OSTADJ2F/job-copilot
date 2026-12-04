@@ -71,7 +71,7 @@ def test_content_script_wiring(browser, dom_bundle):
         assert p.evaluate(COMMAND, [fill]) == [{"id": name["id"], "state": "filled", "before": ""}]
         assert p.input_value("input[name=name]") == "Sam Rivera"
         p.click("input[name=name]")                                         # the user's activity in the form is reported
-        assert {"kind": "activity", "doc": sent["doc"], "id": name["id"]} in p.evaluate("window.__msgs")
+        assert {"kind": "activity", "doc": sent["doc"], "id": name["id"], "focus": True} in p.evaluate("window.__msgs")
         p.fill("input[name=name]", "My Own")                                # edits are tracked from page load
         assert p.evaluate(COMMAND, [fill]) == [{"id": name["id"], "state": "user"}]
         assert p.input_value("input[name=name]") == "My Own"

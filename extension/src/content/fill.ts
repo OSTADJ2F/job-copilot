@@ -4,7 +4,7 @@ import { currentValue, eventTarget, markTicked, notAnEdit, onlyFocus, ownerOf, r
 import { norm, optionLabel } from "./labels";
 import { outline, type OutlineColor } from "./mark";
 import { scopeOf } from "./scope";
-import { afterFrames, comboValue, deepActive, describedField } from "./snapshot";
+import { afterFrames, comboValue, deepActive, describedField, sameField } from "./snapshot";
 import { checkValue, list, refusal, text, truthy, type Value } from "./verify";
 import {
   CONSENT, choices, fieldElement, fold, groupMembers, inOurClick, matchText, setChecked, setCombo, setEditable, setSelect, setText,
@@ -258,7 +258,7 @@ async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | und
   stopped: () => boolean): Promise<ItemResult> {
   const { id } = item;
   if (item.action === "leave") return { id, state: "left" };
-  if (!field || !fieldElement(id)) return { id, state: "failed", error: "not found" };
+  if (!field || !fieldElement(id) || !sameField(field, fieldElement(id)!)) return { id, state: "failed", error: "not found" };
   const owner = ownerOf(field);
   if (!explicit && owner === "user") return { id, state: "user" };
   if (item.action === "ask_user") {

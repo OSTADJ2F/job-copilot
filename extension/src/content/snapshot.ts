@@ -366,6 +366,27 @@ async function describe(it: Item, frame: number, used: Set<string>, open: boolea
   return f;
 }
 
+const bare = (s: string): string => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+/** The tagged element still asks the question the snapshot described: the same kind, and a label that is the same
+ *  one give or take its wording around it ("Email" / "Email address"). A page that renders its next question into
+ *  the same element keeps our tag on it, and a value for the old question must not go in. */
+export function sameField(field: Field, el: HTMLElement): boolean {
+  let kind: FieldKind | null, raw: string;
+  if (field.kind === "radio" || field.kind === "checkbox_group") {
+    const members = deepAll(el.ownerDocument, "input[data-jc-group]")
+      .filter((m) => m.getAttribute("data-jc-group") === field.id) as HTMLInputElement[];
+    if (!members.length) return false;
+    kind = field.kind === "radio" ? kindOf(members[0]) : members.every((m) => m.type === "checkbox") ? "checkbox_group" : null;
+    raw = groupLabel(members);
+  } else {
+    kind = kindOf(el);
+    raw = singleLabel(el);
+  }
+  if (kind !== field.kind) return false;
+  const was = bare(field.label), now = bare(clean(raw));
+  return !was || !now || now.includes(was) || was.includes(now);
+}
+
 const described = new Map<string, Field>();
 const watchers: ((fields: Field[]) => void)[] = [];
 /** The field as a snapshot in this frame last described it. */
