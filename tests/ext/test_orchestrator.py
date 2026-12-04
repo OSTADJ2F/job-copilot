@@ -646,3 +646,18 @@ def test_a_click_into_a_field_pauses_but_does_not_take_it(page_for):
     assert len(sent(p, "abort")) == 1
     p.evaluate("async () => { __openFill(); await __pending; }")
     assert entries(p)["0:2"]["owner"] != "user"
+
+
+def test_a_next_step_in_manual_leaves_nothing_of_the_last_one(page_for):
+    # Manual scans nothing by itself: the last step's fields must not stay in the list (and in Fill all's targets)
+    p = harness(page_for, "manual")
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    assert sorted(entries(p)) == ["0:1", "0:2", "0:3"]
+    show(p, 0, form([fld("0:7", "Years of experience"), fld("0:8", "Salary expectations")]))
+    assert entries(p) == {}
+    cmd(p, {"action": "fill_all"})                           # nothing listed, nothing filled
+    assert filled_ids(p) == []
+    cmd(p, {"action": "scan"})
+    cmd(p, {"action": "fill_all"})
+    assert filled_ids(p) == [["0:7", "0:8"]]

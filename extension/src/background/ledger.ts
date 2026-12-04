@@ -40,6 +40,9 @@ interface Tab {
   flagsJob?: number;
   /** Entries whose skipped / unticked / owned / auto-filled state came from the flags, not from this page. */
   fromFlags: Set<string>;
+  /** Entries no longer on the page in a document still shown (setAside): the next scan of their frame takes back
+   *  what they knew, by signature. */
+  aside: Map<number, FieldEntry[]>;
 }
 
 export const isEmpty = (v: Field["value"]): boolean =>
@@ -55,7 +58,7 @@ export class Ledger {
   private tab(tabId: number): Tab {
     let t = this.tabs.get(tabId);
     if (!t) {
-      t = { entries: new Map(), frames: new Map(), flags: {}, runs: new Map(), scanned: false, fromFlags: new Set() };
+      t = { entries: new Map(), frames: new Map(), flags: {}, runs: new Map(), scanned: false, fromFlags: new Set(), aside: new Map() };
       this.tabs.set(tabId, t);
     }
     return t;
@@ -116,6 +119,8 @@ export class Ledger {
     const t = this.tab(tabId);
     t.scanned = true;
     const old = [...t.entries.values()].filter((e) => e.frame === form.frame);
+    old.push(...(t.aside.get(form.frame) ?? []).filter((a) => !old.some((e) => e.sig === a.sig)));
+    t.aside.delete(form.frame);
     const prev = t.frames.get(form.frame);
     let fields = form.fields;
     if (scope === "fresh" && prev) {
@@ -151,10 +156,21 @@ export class Ledger {
     return fresh;
   }
 
+  /** The frame's document shows none of its listed fields any more (its next step, or the form drawn again): they
+   *  leave the list, and the frame's next scan takes back what they knew by signature. */
+  setAside(tabId: number, frame: number): void {
+    const t = this.tabs.get(tabId);
+    if (!t) return;
+    const gone = [...t.entries.values()].filter((e) => e.frame === frame);
+    this.dropFrame(tabId, frame);
+    t.aside.set(frame, gone);
+  }
+
   /** Navigation: the frame's entries go (all frames when none is named); the flags stay. */
   dropFrame(tabId: number, frame?: number): void {
     const t = this.tabs.get(tabId);
     if (!t) return;
+    if (frame === undefined) t.aside.clear(); else t.aside.delete(frame);
     for (const [id, e] of t.entries) if (frame === undefined || e.frame === frame) t.entries.delete(id);
     if (frame === undefined) t.frames.clear(); else t.frames.delete(frame);
     if (!t.entries.size) t.scanned = false;

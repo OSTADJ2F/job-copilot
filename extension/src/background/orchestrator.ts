@@ -140,8 +140,10 @@ export class Orchestrator {
       const known = l.all(tabId).some((e) => e.frame === frameId);
       let ev: PolicyEvent | undefined;
       if (!had || (s.kept === 0 && s.fresh > 0)) {
-        // the next step of the form in the same document, or the form rendered again: a scan of it replaces the
-        // frame's entries, and a field rendered again keeps what the ledger knew of it (by signature)
+        // the next step of the form in the same document, or the form rendered again: none of the fields listed is
+        // on the page any more, so they leave the list (Manual scans nothing by itself); a field rendered again
+        // gets back what the ledger knew of it (by signature) when it is scanned
+        if (had && known) l.setAside(tabId, frameId);
         if (!had || known) await this.describe(tabId, t);
         ev = { kind: "form_seen", fresh: s.fresh || s.fields };
       } else if (s.fresh > 0 && s.kept > 0) {
