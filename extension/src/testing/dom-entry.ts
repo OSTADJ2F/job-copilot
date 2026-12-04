@@ -31,9 +31,10 @@ import * as policy from "../background/policy";
 import * as linking from "../background/linking";
 import * as bgSettings from "../background/settings";
 import * as contentSettings from "../content/settings";
+import * as overlay from "../content/overlay";
 
 const { isInFlight, requestKey } = tabs;
 (window as any).__jc = {
-  actions, activity, ownership, settings, sig, ledger, policy, linking, bgSettings, contentSettings, orch, bgCover, bgPause, bgRecord, bgResume, bgUtil, bgDocs, siteId, detect, fill, mark, pagetext, status, settle, watcher, scan, snapshot, submit, tabs, undo, upload, RequestTracker,
+  actions, activity, overlay, ownership, settings, sig, ledger, policy, linking, bgSettings, contentSettings, orch, bgCover, bgPause, bgRecord, bgResume, bgUtil, bgDocs, siteId, detect, fill, mark, pagetext, status, settle, watcher, scan, snapshot, submit, tabs, undo, upload, RequestTracker,
   waitForPosting, isInFlight, requestKey,
 };

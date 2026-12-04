@@ -5,6 +5,7 @@ import { jsonLd, visibleMainText } from "./pagetext";
 import { settled, watchApplyClicks } from "./settle";
 import { abortRun, applyItems, DOC, watchActivity } from "./fill";
 import { describeCommand, scanCommand } from "./scan";
+import { isOurs } from "./overlay";
 import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
 import { watchBehaviour } from "./settings";
@@ -137,7 +138,7 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
 function start(): () => void {
   knowFrame();
   const stops = [
-    watchForm(document, (s) => send({ kind: "signal", doc: DOC, ...s })),
+    watchForm(document, (s) => send({ kind: "signal", doc: DOC, ...s }), { ignore: isOurs }),
     watchActivity(document, (id) => send({ kind: "activity", doc: DOC, ...(id ? { id } : {}) })),
     watchSubmit((m) => {
       send({ kind: "submit", ...m });

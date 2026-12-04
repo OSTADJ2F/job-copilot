@@ -34,7 +34,10 @@ export function watchForm(doc: Document, report: (s: Signal) => void,
   };
   const later = (): void => { clearTimeout(timer); timer = setTimeout(check, quietMs); };
   const obs = new MutationObserver((records) => {
-    if (ignore && records.every((r) => ignore(r.target))) return;
+    // the overlay's own changes: inside its shadow root, or the host itself going in or out
+    const own = (r: MutationRecord): boolean => ignore!(r.target)
+      || (r.addedNodes.length + r.removedNodes.length > 0 && [...r.addedNodes, ...r.removedNodes].every((n) => ignore!(n)));
+    if (ignore && records.every(own)) return;
     later();
   });
   obs.observe(doc, { childList: true, subtree: true });
