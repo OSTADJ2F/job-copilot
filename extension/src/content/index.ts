@@ -1,5 +1,5 @@
 import { isPosting, postingShown, selectedHint, watchUrl } from "./detect";
-import { trackUserEdits } from "./edits";
+import { trackUserEdits } from "./ownership";
 import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
 import { settled, watchApplyClicks } from "./settle";

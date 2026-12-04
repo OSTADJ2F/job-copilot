@@ -190,10 +190,10 @@ def test_checkbox_group_validated_first_and_consent_left_alone(page_for):
     r = fill(p, group, ["Text me interview reminders", "Carrier pigeon"])
     assert r["ok"] is False and r["error"] == "option not found: Carrier pigeon"
     assert p.evaluate(state) == [True, False, True]
-    # exactly the requested set, except the consent box the user ticked, which stays ticked
-    assert fill(p, group, ["Text me interview reminders"]) == {
-        "id": group["id"], "ok": True, "got": ["Text me interview reminders", "I agree to the privacy policy"]}
-    assert p.evaluate(state) == [False, True, True]
+    # the requested option is ticked; boxes the extension did not tick (the site's, the consent box) stay as they are
+    assert fill(p, group, ["Text me interview reminders"]) == {"id": group["id"], "ok": True,
+        "got": ["Email me job alerts", "Text me interview reminders", "I agree to the privacy policy"]}
+    assert p.evaluate(state) == [True, True, True]
 
 
 def test_consent_option_refused_in_every_kind(page_for):

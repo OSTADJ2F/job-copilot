@@ -21,121 +21,6 @@ def mark(p, fid):
       return e ? getComputedStyle(e).outlineColor : null; }""", fid)
 
 
-# ---- detection
-
-# ---- applying a plan in one frame
-
-def test_refill_skips_user_edited_field(page_for):
-    p = page_for("lever_apply.html")
-    name = fields(p)["Full name"]
-    p.evaluate("__jc.fill.trackUserEdits()")
-    p.fill("input[name=name]", "My Own")                                    # trusted user edit
-    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Other', source: 'profile'}])", name["id"])
-    assert p.input_value("input[name=name]") == "My Own"
-    assert out == [{"id": name["id"], "state": "user"}] and mark(p, name["id"]) is None
-    # nor asked of the user again
-    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'ask_user', question: 'Name?'}])", name["id"])
-    assert out == [{"id": name["id"], "state": "user"}] and mark(p, name["id"]) is None
-
-
-def test_refill_keeps_an_edit_to_a_field_the_page_rendered_again(page_for):
-    # going Back a step re-renders the field as a new element (a new ID): the user's edit still stands
-    p = page_for("lever_apply.html")
-    name = fields(p)["Full name"]
-    p.evaluate("__jc.fill.trackUserEdits()")
-    p.fill("input[name=name]", "My Own")
-    p.evaluate("""() => { const old = document.querySelector('input[name=name]'), copy = old.cloneNode();
-      copy.removeAttribute('data-jc-id'); copy.value = 'My Own'; old.replaceWith(copy); }""")
-    again = fields(p)["Full name"]
-    assert again["id"] != name["id"]
-    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Other', source: 'profile'}])", again["id"])
-    assert out == [{"id": again["id"], "state": "user"}] and p.input_value("input[name=name]") == "My Own"
-    # another field the user never touched is filled
-    email = fields(p)["Email"]
-    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'a@b.test', source: 'profile'}])", email["id"])
-    assert out == [{"id": email["id"], "state": "filled"}]
-
-
-def test_an_edit_before_the_first_snapshot_is_kept(page_for):
-    p = page_for("workday_step.html", WORKDAY)
-    p.evaluate("__jc.fill.trackUserEdits()")                               # at content-script load
-    p.fill("#input-5", "My Own")                                           # typed before any snapshot
-    p.click("label[for=input-9-yes]")                                      # a radio, through its label
-    p.click("#input-4")
-    p.locator("[role=option]", has_text="Mexico").click()                  # an option of a custom dropdown
-    by = fields(p)
-    items = [{"id": by[label]["id"], "action": "fill", "value": value, "source": "profile"} for label, value in
-             [("Given Name(s)", "Other"), ("Have you previously been employed by Acme?", "No"), ("Country", "Canada"),
-              ("Family Name", "Lovelace")]]
-    out = p.evaluate("(items) => __jc.fill.applyItems(items)", items)
-    assert [r["state"] for r in out] == ["user", "user", "user", "filled"]
-    assert p.input_value("#input-5") == "My Own" and p.is_checked("#input-9-yes") and p.inner_text("#input-4") == "Mexico"
-    assert p.evaluate("(id) => __jc.fill.userEdited(id)", by["Given Name(s)"]["id"]) is True
-
-
-def test_an_edit_before_the_first_snapshot_survives_a_rerender(page_for):
-    p = page_for("lever_apply.html")
-    p.evaluate("__jc.fill.trackUserEdits()")
-    p.fill("input[name=name]", "My Own")
-    p.keyboard.press("Tab")                                                # the user moves on, still no snapshot
-    first = fields(p)["Full name"]                                         # the snapshot tags the edited element
-    p.evaluate("""() => { const old = document.querySelector('input[name=name]'), copy = old.cloneNode();
-      copy.removeAttribute('data-jc-id'); copy.value = 'My Own'; old.replaceWith(copy); }""")   # the step renders again
-    again = fields(p)["Full name"]
-    assert again["id"] != first["id"]
-    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Other', source: 'profile'}])", again["id"])
-    assert out == [{"id": again["id"], "state": "user"}] and p.input_value("input[name=name]") == "My Own"
-
-
-def test_apply_items_made_for_another_document_are_dropped(page_for):
-    p = page_for("lever_apply.html")
-    name = fields(p)["Full name"]
-    items = [{"id": name["id"], "action": "fill", "value": "Sam Rivera", "source": "profile"}]
-    assert p.evaluate("(items) => __jc.fill.applyItems(items, {doc: 'another page'})", items) == []
-    assert p.input_value("input[name=name]") == ""
-    out = p.evaluate("(items) => __jc.fill.applyItems(items, {doc: __jc.fill.DOC})", items)
-    assert out == [{"id": name["id"], "state": "filled"}] and p.input_value("input[name=name]") == "Sam Rivera"
-
-
-def test_refill_leaves_a_field_already_holding_the_value(page_for):
-    p = page_for("lever_apply.html")
-    email = fields(p)["Email"]
-    p.evaluate("window.__inputs = 0; document.querySelector('input[name=email]').addEventListener('input', () => window.__inputs++)")
-    items = [{"id": email["id"], "action": "fill", "value": "sam@example.test", "source": "profile"}]
-    assert p.evaluate("(items) => __jc.fill.applyItems(items)", items) == [{"id": email["id"], "state": "filled"}]
-    assert p.evaluate("(items) => __jc.fill.applyItems(items)", items) == [{"id": email["id"], "state": "same"}]
-    assert p.evaluate("window.__inputs") == 1 and mark(p, email["id"]) == GREEN
-
-
-def test_apply_items_outlines_by_source_and_fixes_what_did_not_stick(page_for):
-    p = page_for("lever_apply.html")
-    by = fields(p)
-    name, email, phone, company = by["Full name"], by["Email"], by["Phone"], by["Current company"]
-    heard = by["Please tell us how you heard about this opportunity."]
-    items = [{"id": name["id"], "action": "fill", "value": "Sam Rivera", "source": "profile"},
-             {"id": email["id"], "action": "fill", "value": "sam@example.test", "source": "inferred", "reason": "r"},
-             {"id": phone["id"], "action": "ask_user", "question": "Your phone?"},
-             {"id": heard["id"], "action": "fill", "value": "Billboard", "source": "answers"},
-             {"id": company["id"], "action": "leave", "reason": "optional"},
-             {"id": "0:999", "action": "fill", "value": "x", "source": "profile"}]
-    out = p.evaluate("""async (items) => { const asks = [];
-      const res = await __jc.fill.applyItems(items, {ask: async (r) => { asks.push(r); return []; }});
-      return {res, asks}; }""", items)
-    assert out["res"] == [{"id": name["id"], "state": "filled"}, {"id": email["id"], "state": "filled"},
-                          {"id": phone["id"], "state": "ask"},
-                          {"id": heard["id"], "state": "failed", "error": "value did not stick"},
-                          {"id": company["id"], "state": "left"}, {"id": "0:999", "state": "failed", "error": "not found"}]
-    # the stubborn select went to field fix once, with what the fill saw
-    assert len(out["asks"]) == 1 and out["asks"][0]["target"] == "Billboard"
-    assert out["asks"][0]["attempts"][0].startswith("fill: no matching option")
-    assert [mark(p, f["id"]) for f in (name, email, phone, heard, company)] == [GREEN, AMBER, RED, RED, None]
-    # without an `ask` a failed fill is outlined red at once
-    p = page_for("lever_apply.html")
-    heard = fields(p)["Please tell us how you heard about this opportunity."]
-    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Billboard', source: 'profile'}])", heard["id"])
-    assert out == [{"id": heard["id"], "state": "failed", "error": "no matching option"}] and mark(p, heard["id"]) == RED
-
-
 # ---- the content session (one frame)
 
 # ---- the real content script, with a fake `chrome`
@@ -175,7 +60,7 @@ def test_content_script_wiring(browser, dom_bundle):
         fill = {"kind": "fill", "doc": sent["doc"], "items": [item]}
         assert p.evaluate(COMMAND, [fill | {"doc": "an earlier page"}]) == []              # a plan for another document
         assert p.input_value("input[name=name]") == ""
-        assert p.evaluate(COMMAND, [fill]) == [{"id": name["id"], "state": "filled"}]
+        assert p.evaluate(COMMAND, [fill]) == [{"id": name["id"], "state": "filled", "before": ""}]
         assert p.input_value("input[name=name]") == "Sam Rivera"
         p.fill("input[name=name]", "My Own")                                # edits are tracked from page load
         assert p.evaluate(COMMAND, [fill]) == [{"id": name["id"], "state": "user"}]

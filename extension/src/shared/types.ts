@@ -4,7 +4,8 @@ export interface Field { id: string; frame: number; kind: FieldKind; label: stri
   required: boolean; value: string | string[] | boolean | null; maxlength?: number; options?: string[]; accept?: string; }
 export type Source = "profile"|"answers"|"resume"|"inferred"|"drafted";
 export interface PlanItem { id: string; action: "fill"|"ask_user"|"leave"; value?: string|string[]|boolean;
-  source?: Source; reason?: string; question?: string; /** The user edited the value in the panel. */ edited?: boolean; }
+  source?: Source; reason?: string; question?: string; /** The user edited the value in the panel. */ edited?: boolean;
+  /** A bulk fill may replace a value the site prefilled into this field. */ replaceSite?: boolean; }
 export interface FillResult { id: string; ok: boolean; got?: unknown; error?: string; }
 export interface FixAction { do: "click"|"type"|"key"|"wait_for"|"choose"; selector: string; text?: string; key?: string; timeout_ms?: number; }
 export interface FixRequest { field: Field; html: string; target: string | string[] | boolean; attempts: string[]; }

@@ -1,6 +1,6 @@
 import type { AttachCommand, AttachReply, FilePart, FileReply, FileRequest, FillResult, FrameCommand } from "../shared/types";
-import { userEdited } from "./edits";
-import { DOC, fillField, valuesSet } from "./fill";
+import { DOC, fillField } from "./fill";
+import { ownerOf, userEdited, valuesSet } from "./ownership";
 import { outline } from "./mark";
 import { CAP_MS, settled, watchSettle, type SettleOptions } from "./settle";
 import { describedField, snapshotFields } from "./snapshot";
@@ -116,15 +116,27 @@ export async function attachFile(fieldId: string, name: string, mime: string, b6
   return got === name ? { id, ok: true, got } : { id, ok: false, got, error: REMOVED };
 }
 
+/** The fields holding the extension's own value right now: the only ones a restore may put back. */
+export function ownedNow(): Set<string> {
+  const out = new Set<string>();
+  for (const id of valuesSet().keys()) {
+    const field = describedField(id);
+    if (field && ownerOf(field) === "extension") out.add(id);
+  }
+  return out;
+}
+
 /** Each value this frame's plans set in this document that the page now shows differently (read the way a fill
  *  reads it back), set again: outlined amber once back, red when it would not go back. A field the user edited, or
- *  one this frame never set, is left alone. `done` (per attach) keeps what was put back: a field set back to the
+ *  one this frame never set, or (`ours` given) one that was not the extension's when the attach started, is left
+ *  alone. `done` (per attach) keeps what was put back: a field set back to the
  *  same value again is not outlined or reported again. */
-export async function restoreFilled(done = new Map<string, { key: string; ok: boolean }>()): Promise<Restored[]> {
+export async function restoreFilled(done = new Map<string, { key: string; ok: boolean }>(), ours?: ReadonlySet<string>): Promise<Restored[]> {
   const out: Restored[] = [];
   for (const [id, set] of valuesSet()) {
     const field = describedField(id), el = fieldElement(id);
     if (set.doc !== DOC || !field || !el || userEdited(id) || checkValue(field, el, set.value).ok) continue;
+    if (ours && !ours.has(id)) continue;   // not the extension's when the attach started: the user's or the site's
     const r = await fillField(field, set.value);
     const key = JSON.stringify(set.value), was = done.get(id);
     done.set(id, { key, ok: r.ok });
@@ -137,13 +149,13 @@ export async function restoreFilled(done = new Map<string, { key: string; ok: bo
 
 /** After the first restore: restores again after each later burst of changes (attributes and text too, but not
  *  the restore's own) until `until`, and once at `until`; what comes back goes to `later.report`. */
-function watchLater(until: number, done: Map<string, { key: string; ok: boolean }>, later: Later): void {
+function watchLater(until: number, done: Map<string, { key: string; ok: boolean }>, later: Later, ours: ReadonlySet<string>): void {
   let chain: Promise<unknown> = Promise.resolve();
   let running = false;
   const again = (): void => {
     chain = chain.then(() => later.run(async () => {
       running = true;
-      try { return await restoreFilled(done); } finally { running = false; }
+      try { return await restoreFilled(done, ours); } finally { running = false; }
     })).then((r) => { if (r.length) later.report(r); }, () => {});
   };
   const stop = watchSettle(document, again, () => running, { quietMs: BURST_MS, capMs: 4 * BURST_MS, all: true });
@@ -155,14 +167,15 @@ type Outcome = Omit<AttachReply, "fields">;
 async function attachAndSettle(id: string, file: { name: string; mime: string; b64: string }, opts: AttachOptions,
   restore: boolean): Promise<Outcome> {
   const until = Date.now() + (opts.capMs ?? CAP_MS);
+  const ours = ownedNow();   // decided before the parser runs: what it overwrites is put back only where it was ours
   const r = await attachFile(id, file.name, file.mime, file.b64);
   const field = describedField(id);
   if (field) outline(field, r.ok ? "green" : "red");
   if (!r.ok && r.error !== REMOVED) return { ok: false, error: r.error, restored: [] };
   await settled(document, { quietMs: opts.quietMs, capMs: opts.capMs });   // a site that took the file out read it too
   const done = new Map<string, { key: string; ok: boolean }>();
-  const restored = restore ? await restoreFilled(done) : [];
-  if (restore) watchLater(until, done, opts.later ?? NOW);
+  const restored = restore ? await restoreFilled(done, ours) : [];
+  if (restore) watchLater(until, done, opts.later ?? NOW, ours);
   return r.ok ? { ok: true, name: file.name, restored } : { ok: false, removed: true, error: REMOVED, restored };
 }
 

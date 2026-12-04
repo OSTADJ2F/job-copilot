@@ -1,8 +1,11 @@
-import type { Field } from "../shared/types";
-import { deepAll, describedField, listboxOf, onDescribed } from "./snapshot";
+import type { Field, Owner, Source } from "../shared/types";
+import { deepAll, describedField, listboxOf, onDescribed, readValue } from "./snapshot";
+import { checkValue, type Value } from "./verify";
 import { fieldElement, groupMembers, inOurClick } from "./widgets";
 
 /*
+ * Who a field's value belongs to (spec §5.3): the user's value always wins.
+ *
  * The user's own edits, so a fill or refill leaves them alone. trackUserEdits (started at content-script load)
  * records trusted input, change, click and keydown events: by field ID once a snapshot tagged the field, and by
  * element whenever, so an edit made before the first snapshot counts too (and its ID joins the edited ones when a
@@ -80,4 +83,47 @@ export function userOwns(field: Field): boolean {
     if (was && was.kind === field.kind && was.label === field.label && was.section === field.section && !fieldElement(id)) return true;
   }
   return false;
+}
+
+// ---- what the extension wrote, and whose a value is
+
+/** Each value a fill put in a field (or found there already), with its document: what the résumé upload puts back
+ *  when a site's résumé parser overwrites it (upload.ts), and how a value is known to be ours. */
+const setByUs = new Map<string, { value: Value; doc: string; source?: Source }>();
+export const valuesSet = (): ReadonlyMap<string, { value: Value; doc: string; source?: Source }> => setByUs;
+export function recordSet(id: string, value: Value, doc: string, source?: Source): void {
+  setByUs.set(id, { value, doc, ...(source ? { source } : {}) });
+}
+
+/** Option labels the extension ticked in each checkbox group: the only ones it ever unticks. */
+const ticked = new Map<string, Set<string>>();
+export const tickedByUs = (id: string): ReadonlySet<string> => ticked.get(id) ?? new Set();
+export function markTicked(id: string, label: string, on: boolean): void {
+  let s = ticked.get(id);
+  if (!s) ticked.set(id, (s = new Set()));
+  if (on) s.add(label); else s.delete(label);
+}
+
+const empty = (v: Field["value"]): boolean =>
+  v === null || v === undefined || v === "" || v === false || (Array.isArray(v) && v.length === 0);
+
+/** What the field holds now, read without opening anything. */
+export function currentValue(field: Field, el: HTMLElement | null = fieldElement(field.id)): Field["value"] {
+  if (!el) return null;
+  const members = field.kind === "radio" || field.kind === "checkbox_group" ? groupMembers(el, field.id) : undefined;
+  return readValue(field.kind, el, members);
+}
+
+/**
+ * Whose the field's value is, decided just before a write: "extension" while it holds exactly what the extension
+ * last wrote; "user" when a trusted edit was seen on it (whatever it holds now, empty included); "site" when it holds
+ * something nobody here wrote or typed (a prefill, a résumé parser, the browser's autofill); "none" when empty.
+ */
+export function ownerOf(field: Field): Owner {
+  const el = fieldElement(field.id);
+  if (!el) return userOwns(field) ? "user" : "none";
+  const set = setByUs.get(field.id);
+  if (set && checkValue(field, el, set.value).ok) return "extension";
+  if (userOwns(field)) return "user";
+  return empty(currentValue(field, el)) ? "none" : "site";
 }
