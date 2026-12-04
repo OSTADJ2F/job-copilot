@@ -1,9 +1,9 @@
 import type {
-  AppJob, AppView, AttachCommand, AttachReply, Field, FilePart, FileReply, FileRequest, FormMessage, FrameCommand,
-  RestoredMessage, ResumeEdit, ResumeView,
+  AppJob, AppView, AttachCommand, AttachReply, Field, FilePart, FileReply, FileRequest, FrameCommand, FrameForm,
+  ParserChange, RestoredMessage, ResumeEdit, ResumeView,
 } from "../shared/types";
 import { markRestored, resumeFieldOf } from "./resume-fields";
-import { toTabError, unionFields } from "./session";
+import { toTabError, unionFields } from "./util";
 
 export { markRestored, RESTORED, resumeFieldOf } from "./resume-fields";
 
@@ -38,11 +38,18 @@ export interface ResumeDeps {
   send(tabId: number, frameId: number, cmd: FrameCommand): Promise<unknown>;
   /** The tab's job and each of its frames' forms (AppSessions). */
   job(tabId: number): AppJob | undefined;
-  frames(tabId: number): Map<number, FormMessage> | undefined;
-  /** Changes the tab's application view (AppSessions.amend). */
+  frames(tabId: number): Map<number, FrameForm> | undefined;
+  /** Changes the tab's application view (Orchestrator.amend). */
   amend(tabId: number, fn: (view: AppView) => AppView): void;
   /** Some tab's view changed. */
   changed(): void;
+  /** The résumé is ready for this tab: the orchestrator's policy decides whether it goes in by itself (attachNow). */
+  ready?(tabId: number): void;
+  /** After a site's résumé parser: put back what it overwrote (always), leave it (never), or let the user decide (ask).
+   *  Absent: always. */
+  restoreMode?(tabId: number): "ask" | "always" | "never";
+  /** Keep the site's: these fields are the site's now (bulk and automatic fills leave them). */
+  keepSites?(tabId: number, ids: string[]): void;
 }
 
 type JobPart = Pick<ResumeView, "state" | "changes" | "error" | "code" | "reset_at" | "edits" | "reverting" | "revertError">;
@@ -58,6 +65,8 @@ interface TabPart {
   original?: boolean;
   attachError?: string;
   removed?: boolean;
+  /** What the site's parser changed in "<frame>:<doc>" after the last attach (restore "ask"), until the user decides. */
+  parser?: { frame: number; doc: string; changes: Map<string, ParserChange> };
 }
 type AttachOptions = Pick<AttachCommand, "original" | "restore" | "snapshot" | "force" | "which">;
 
@@ -93,7 +102,55 @@ export class Resumes {
       && tab.attachedIn.at === `${field.frame}:${frames.get(field.frame)?.doc}` && !tab.attaching;
     return { ...view, resume: defined<ResumeView>({ ...job, attaching: mine.attaching || undefined, attached: mine.attached,
       original: mine.original || undefined, attachError: mine.attachError, removed: mine.removed || undefined,
-      otherJob: other || undefined, autofillStep: autofill || undefined }) };
+      otherJob: other || undefined, autofillStep: autofill || undefined, parserChanged: this.parserChanged(tabId) }) };
+  }
+
+  /** The fields the parser changed that the frame still shows in the same document: for the panel's banner. */
+  private parserChanged(tabId: number): { id: string; label: string }[] | undefined {
+    const p = this.tabs.get(tabId)?.parser;
+    const form = p && this.deps.frames(tabId)?.get(p.frame);
+    if (!p || !form || form.doc !== p.doc) return undefined;
+    const out = [...p.changes.keys()].map((id) => form.fields.find((f) => f.id === id)).filter((f): f is Field => !!f)
+      .map((f) => ({ id: f.id, label: f.label }));
+    return out.length ? out : undefined;
+  }
+
+  /** What the parser changed, kept (with what was kept before for the same document) until Restore mine / Keep the site's. */
+  private noteChanges(tabId: number, frame: number, doc: string, changes: ParserChange[] | undefined): void {
+    if (!Array.isArray(changes) || !changes.length) return;
+    const tab = this.tab(tabId);
+    if (!tab.parser || tab.parser.frame !== frame || tab.parser.doc !== doc) tab.parser = { frame, doc, changes: new Map() };
+    for (const c of changes) if (c && typeof c.id === "string") tab.parser.changes.set(c.id, c);
+  }
+
+  /** The panel's Restore mine: the extension's values go back where the parser changed them (never where the user
+   *  has edited since: the frame checks). */
+  async restoreMine(tabId: number): Promise<void> {
+    const p = this.tabs.get(tabId)?.parser;
+    if (!p) return;
+    this.tab(tabId).parser = undefined;
+    this.deps.changed();
+    const back = await this.deps.send(tabId, p.frame, { kind: "restore", doc: p.doc, ids: [...p.changes.keys()] }).catch(() => null);
+    if (!Array.isArray(back) || !back.length) return;
+    const frames = this.deps.frames(tabId);
+    if (frames?.get(p.frame)?.doc !== p.doc) return;
+    this.deps.amend(tabId, (v) => markRestored(v, p.frame, back as AttachReply["restored"], unionFields(frames)));
+    this.deps.changed();
+  }
+
+  /** The panel's Keep the site's: the parser's values stay, and those fields are the site's from now on. */
+  keepSites(tabId: number): void {
+    const p = this.tabs.get(tabId)?.parser;
+    if (!p) return;
+    this.tab(tabId).parser = undefined;
+    this.deps.keepSites?.(tabId, [...p.changes.keys()]);
+    this.deps.changed();
+  }
+
+  /** What the attach command's restore is, from the restoreAfterParser setting. */
+  private restore(tabId: number): AttachCommand["restore"] {
+    const mode = this.deps.restoreMode?.(tabId) ?? "always";
+    return mode === "ask" ? "ask" : mode === "always";
   }
 
   remove(tabId: number): void {
@@ -115,7 +172,12 @@ export class Resumes {
   /** Fields a frame put back after the attach command had replied (a slow parser), for the document it still shows. */
   restored(tabId: number, frameId: number, m: RestoredMessage): void {
     const frames = this.deps.frames(tabId);
-    if (frames?.get(frameId)?.doc !== m.doc || !Array.isArray(m.restored) || !m.restored.length) return;
+    if (frames?.get(frameId)?.doc !== m.doc) return;
+    if (Array.isArray(m.changed) && m.changed.length) {   // a slower parser, with restore "ask": asked about too
+      this.noteChanges(tabId, frameId, m.doc, m.changed);
+      this.deps.changed();
+    }
+    if (!Array.isArray(m.restored) || !m.restored.length) return;
     this.deps.amend(tabId, (v) => markRestored(v, frameId, m.restored, unionFields(frames)));
   }
 
@@ -134,7 +196,7 @@ export class Resumes {
   /** Before the tab's plan: attaches the résumé when it is ready and the résumé field has no file yet (or only the
    *  one attached here for another job), and gives the plan that frame's fields as they are afterwards; an empty
    *  field waiting for it is outlined red. Never throws. */
-  async beforePlan(tabId: number, job: AppJob, frames: Map<number, FormMessage>): Promise<void> {
+  async beforePlan(tabId: number, job: AppJob, frames: Map<number, FrameForm>, attach = true): Promise<void> {
     try {
       const tab = this.tab(tabId);
       tab.armed = job.job_id;
@@ -146,6 +208,7 @@ export class Resumes {
       const here = tab.attachedIn?.at === `${field.frame}:${doc}`;   // a file went in here (perhaps for another job)
       if (here && tab.attachedIn?.job === job.job_id) return;
       if (field.value && !here) return;                               // the user's own file
+      if (state === "ready" && !attach) return;   // the user attaches it (attachResume is manual)
       if (state !== "ready") {   // empty, or holding another job's résumé: red until this job's goes in
         if (!field.value || here) void this.deps.send(tabId, field.frame, { kind: "outline", doc, id: field.id, color: "red" });
         return;
@@ -214,7 +277,7 @@ export class Resumes {
 
   /** The panel's Use original résumé: the master résumé goes in the résumé field, even over the user's own file. */
   async useOriginal(tabId: number): Promise<void> {
-    if (!await this.attachTab(tabId, { original: true, restore: true, snapshot: false, force: true })) {
+    if (!await this.attachTab(tabId, { original: true, restore: this.restore(tabId), snapshot: false, force: true })) {
       Object.assign(this.tab(tabId), { for: this.deps.job(tabId)?.job_id, attachError: "no résumé field found on this page",
         removed: undefined });
       this.deps.changed();
@@ -277,12 +340,31 @@ export class Resumes {
   }
 
   /** Each tab applying for the job gets its résumé field filled again (the new file), restoring after it. */
+  /** The résumé of a job became ready: each tab applying for it with a résumé field asks the policy (deps.ready),
+   *  or without one attaches it at once. */
   private ready(jobId: number): void {
     for (const [tabId, t] of this.tabs) {
       if (t.armed === jobId && this.deps.job(tabId)?.job_id === jobId) {
-        void this.attachTab(tabId, { original: false, restore: true, snapshot: false, force: false });
+        if (this.deps.ready) this.deps.ready(tabId);
+        else void this.attachNow(tabId);
       }
     }
+  }
+
+  /** The dock's Attach: the tailored résumé (or the master, `original`) into the tab's résumé field. It replaces a file
+   *  there only when that file is one the extension attached in this document; the user's own is kept. Null: the
+   *  page has no résumé field. */
+  attachDoc(tabId: number, original: boolean): Promise<AttachReply | null> {
+    const frames = this.deps.frames(tabId);
+    const field = frames && resumeFieldOf(unionFields(frames));
+    const doc = field && frames?.get(field.frame)?.doc;
+    const mine = !!field && doc !== undefined && this.tabs.get(tabId)?.attachedIn?.at === `${field.frame}:${doc}`;
+    return this.attachTab(tabId, { original, restore: this.restore(tabId), snapshot: false, force: mine });
+  }
+
+  /** Attaches the job's tailored résumé to the tab's résumé field now, putting back what a parser overwrote. */
+  async attachNow(tabId: number): Promise<void> {
+    await this.attachTab(tabId, { original: false, restore: this.restore(tabId), snapshot: false, force: false });
   }
 
   /** Attaches to the tab's résumé field in the document its frame shows now. Null: the page has no résumé field. */
@@ -313,6 +395,8 @@ export class Resumes {
       tab.attachedIn = { job: jobId, at: `${field.frame}:${doc}` };
       Object.assign(tab, reply.ok ? { attached: reply.name, original: o.original, attachError: undefined, removed: undefined }
         : { attached: undefined, original: undefined, attachError: undefined, removed: true });
+      tab.parser = undefined;   // a new attach: what an earlier parser changed is no longer the question
+      this.noteChanges(tabId, field.frame, doc, reply.changed);
       const back = reply.restored ?? [];
       if (back.length) {
         this.deps.amend(tabId, (v) => markRestored(v, field.frame, back, unionFields(this.deps.frames(tabId) ?? new Map())));

@@ -77,3 +77,57 @@ async def answer(ctx: Ctx, msg: dict) -> dict:
         kind, scope = "freetext", f"company:{pipeline.norm_company(company or '')}"
     save_answer(ctx.home, q, a, kind, "user", options, scope)
     return {"ok": True}
+
+
+# ---- the panel's Answers view. Each write is a synchronous load-modify-save, like save_answer: keep it that way.
+
+def _row(a: config.Answer) -> dict:
+    return {"q": a.q, "answer": a.answer, "kind": a.kind, "scope": a.scope, "source": a.source,
+            "options_seen": list(a.options_seen)}
+
+
+def _key(msg: dict) -> tuple[str, str]:
+    q, scope = msg.get("q"), msg.get("scope")
+    if not isinstance(q, str) or not isinstance(scope, str):
+        raise HelperError("needs the answer's q and scope", "bad_request")
+    return q, scope
+
+
+def _path(ctx: Ctx) -> Path:
+    return Path(ctx.home) / "data" / "answers.yaml"
+
+
+@handler("answers_list")
+async def answers_list(ctx: Ctx, msg: dict) -> dict:
+    # a secret never reaches the panel, even one written into the file by hand
+    return {"answers": [_row(a) for a in config.load_answers(_path(ctx)) if not config.SECRET.search(a.q)]}
+
+
+@handler("answer_update")
+async def answer_update(ctx: Ctx, msg: dict) -> dict:
+    q, scope = _key(msg)
+    a = msg.get("answer")
+    if not (isinstance(a, (str, bool)) or (isinstance(a, list) and all(isinstance(x, str) for x in a))):
+        raise HelperError("answer must be text, a list of texts, or yes/no", "bad_request")
+    if _blank(a):
+        raise HelperError("answer is empty", "bad_request")
+    path = _path(ctx)
+    rows = config.load_answers(path)
+    row = next((r for r in rows if r.q == q and r.scope == scope and not config.SECRET.search(r.q)), None)
+    if row is None:
+        raise HelperError("no saved answer for that question", "bad_request")
+    row.answer, row.source = a, "user"
+    config.save_answers(path, rows)
+    return _row(row)
+
+
+@handler("answer_delete")
+async def answer_delete(ctx: Ctx, msg: dict) -> dict:
+    q, scope = _key(msg)
+    path = _path(ctx)
+    rows = config.load_answers(path)
+    keep = [r for r in rows if not (r.q == q and r.scope == scope)]
+    if len(keep) == len(rows):
+        raise HelperError("no saved answer for that question", "bad_request")
+    config.save_answers(path, keep)
+    return {"deleted": True}

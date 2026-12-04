@@ -2,7 +2,8 @@
 import asyncio
 import logging
 import sqlite3
-from dataclasses import dataclass
+import subprocess
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
@@ -23,6 +24,8 @@ class Ctx:
     conn: sqlite3.Connection
     emit: Callable[[dict], None]
     home: Path
+    # starts a program and does not wait for it (reveal opens Explorer); replaced in tests
+    launch: Callable[[list[str]], Any] = field(default=subprocess.Popen)
 
 
 class HelperError(Exception):

@@ -66,6 +66,7 @@ interview, rejected, offer, ghosted, closed.
 - The extension never clicks Submit, Next or Continue, ticks a consent box, touches a password field
   or CAPTCHA, or treats a page with a password field as an application form. Never do any of these
   yourself either. The user submits every application.
+- The extension writes to a page only on the user's command, unless the site is in Auto.
 - The extension reads only pages the user opens. Nothing crawls or fetches LinkedIn, Indeed or
   Glassdoor.
 - Claude runs only through the Claude Agent SDK on the installed Claude Code login: no API key, tools

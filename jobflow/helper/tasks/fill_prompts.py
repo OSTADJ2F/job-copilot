@@ -2,6 +2,8 @@
 
 ACTIONS = ("fill", "ask_user", "leave")
 SOURCES = ("profile", "answers", "resume", "inferred", "drafted")
+# What a field asks about (the extension's Category, shared/settings.ts): the user may skip a whole category.
+CATEGORIES = ("contact", "work_auth", "experience", "education", "question", "eeo", "salary", "document", "consent", "other")
 
 _STR = {"type": "string"}
 _STR_OR_NULL = {"type": ["string", "null"]}
@@ -21,6 +23,7 @@ FILL_SCHEMA = {
                     "source": {"enum": [*SOURCES, None]},
                     "reason": _STR_OR_NULL,
                     "question": _STR_OR_NULL,
+                    "category": {"enum": [*CATEGORIES, None]},
                 },
                 "required": ["id", "action"],
             },
@@ -56,7 +59,11 @@ consistency only: it is not a source of facts about the user (the user may have 
 checked the edit). Never take a value, a source or a fact from it.
 
 Reply with exactly one item per field id, covering every field, each with one action. Omit keys \
-that don't apply to the action. Reasons and questions: at most 12 words.
+that don't apply to the action. Reasons and questions: at most 12 words. Give every item the category \
+of what its field asks about: contact (name, email, phone, address, links), work_auth (work \
+authorization, sponsorship, citizenship), experience (jobs, years, skills), education, question (any \
+other question to answer), eeo, salary (pay expectations), document (résumé, cover letter, other \
+uploads), consent, or other.
 - fill: give the value and its source.
   - source profile, answers or resume: the value is stated outright in that source.
   - source inferred: you worked the value out from the sources; give a one-line reason.

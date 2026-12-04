@@ -196,8 +196,10 @@ async def _original(ctx: Ctx) -> Path:
     return await task
 
 
-async def _source(ctx: Ctx, job_id: int, which: str, fmt: str, original: bool) -> Path:
+async def _source(ctx: Ctx, job_id: int | None, which: str, fmt: str, original: bool) -> Path:
     """The file to send. The job folder is looked up here, on the event loop."""
+    if which == "base":
+        which, original = "resume", True
     if which == "cover":
         path = store.job_folder(ctx.conn, job_id) / COVER_PDF
         if not path.is_file():
@@ -253,16 +255,17 @@ async def _encoded(key: tuple, path: Path) -> tuple[str, str]:
 
 @handler("file")
 async def file_handler(ctx: Ctx, msg: dict) -> dict:
-    """One part of a file to upload: {job_id, which: "resume"|"cover", part, format?: "pdf"|"docx", original?}
+    """One part of a file to upload: {job_id, which: "resume"|"cover"|"base", part, format?: "pdf"|"docx", original?}
     -> {name, mime, part, parts, version, b64}, each part at most PART_CHARS base64 characters, cut from the
     file version named by `version`, so parts of two versions are never joined. "resume" is the job's tailored
     résumé, once tailor.json says ready; with original, the master résumé (as a PDF rendered once and cached, or
-    the .docx itself). "cover" is the job's cover-letter.pdf."""
-    job_id = _job_id(ctx, msg, "file")
+    the .docx itself). "cover" is the job's cover-letter.pdf. "base" is the master résumé as with original, and needs
+    no job."""
     which, part = msg.get("which"), msg.get("part")
+    if which not in ("resume", "cover", "base"):
+        raise HelperError('file needs which: "resume", "cover" or "base"', "bad_request")
+    job_id = None if which == "base" and msg.get("job_id") is None else _job_id(ctx, msg, "file")
     fmt, original = msg.get("format") or "pdf", msg.get("original", False)
-    if which not in ("resume", "cover"):
-        raise HelperError('file needs which: "resume" or "cover"', "bad_request")
     if not isinstance(part, int) or isinstance(part, bool) or part < 0:
         raise HelperError("file needs part: a number from 0", "bad_request")
     if fmt not in MIME or not isinstance(original, bool):
@@ -274,5 +277,5 @@ async def file_handler(ctx: Ctx, msg: dict) -> dict:
     parts = max(1, -(-len(b64) // PART_CHARS))
     if part >= parts:
         raise HelperError(f"part {part} is past the last part ({parts - 1})", "bad_request")
-    return {"name": file_name(ctx.home, which, fmt), "mime": MIME[fmt], "part": part, "parts": parts,
+    return {"name": file_name(ctx.home, "resume" if which == "base" else which, fmt), "mime": MIME[fmt], "part": part, "parts": parts,
             "version": version, "b64": b64[part * PART_CHARS:(part + 1) * PART_CHARS]}

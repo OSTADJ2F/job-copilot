@@ -12,7 +12,7 @@ def field(fid, kind="text", label="x"):
 
 
 def workday_country(page):
-    return next(f for f in page.evaluate("__jc.snapshot.snapshotFields(document, 0)") if f["label"] == "Country")
+    return next(f for f in page.evaluate("__jc.snapshot.snapshotFields(document, 0, {probe: true})") if f["label"] == "Country")
 
 
 class Asker:

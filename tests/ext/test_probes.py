@@ -516,7 +516,7 @@ FIX4 = """async ([f, t, replies]) => { const asks = [];
 def test_ashby_yes_no_is_fixed_through_its_yes_button(browser, dom_bundle):
     ctx, page = open_page(browser, dom_bundle, ASHBY)
     try:
-        first, _ = page.evaluate("__jc.snapshot.snapshotFields(document, 0)")
+        first, _ = page.evaluate("__jc.snapshot.snapshotFields(document, 0, {probe: true})")
         assert first["kind"] == "checkbox" and first["value"] is False
         acts = [{"do": "click", "selector": "[data-field-path=b] button[data-option=yes]"},
                 {"do": "click", "selector": "[data-field-path=a] button[data-option=yes]"}]

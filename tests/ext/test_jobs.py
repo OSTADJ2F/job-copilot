@@ -95,59 +95,23 @@ def test_the_tracker_reports_every_failed_reply(page_for):
 
 # ---- the site settings
 
-def test_site_settings_load_once_default_on_and_keep_what_a_set_replies(page_for):
-    r = page_for("plain_article.html").evaluate("""async () => {
-      const asked = []; let fail = true;
-      const sites = new __jc.bgSites.Sites(async (type, payload) => { asked.push([type, payload]);
-        if (payload.get) { if (fail) throw new Error('helper_disconnected');
-          return {settings: {'a.test': {auto_digest: false, auto_fill: true}, 'junk.test': 5}}; }
-        return {host: payload.host, auto_digest: payload.auto_digest ?? true, auto_fill: payload.auto_fill ?? true}; });
-      const out = [sites.get('a.test')];
-      await sites.ready(); fail = false;               // the first load failed: the defaults stand, and it is tried again
-      out.push(sites.get('a.test'));
-      await sites.ready(); await sites.ready();
-      out.push(sites.get('a.test'), sites.get('junk.test'), sites.get('other.test'));
-      out.push(await sites.set('b.test', {auto_fill: false, auto_digest: undefined}), sites.get('b.test'));
-      out.push(asked.filter((a) => a[1].get).length, asked.at(-1)[1]);
-      return out }""")
-    on = {"auto_digest": True, "auto_fill": True}
-    assert r == [on, on, {"auto_digest": False, "auto_fill": True}, on, on, {"auto_digest": True, "auto_fill": False},
-                 {"auto_digest": True, "auto_fill": False}, 2, {"host": "b.test", "auto_fill": False}]
+def test_the_old_site_settings_move_over_once_the_helper_answers(page_for, dom_bundle):
+    # the helper's per-site settings ({settings: {host: {auto_digest, auto_fill}}}) become per-site switches, once
+    p = background(page_for, dom_bundle, {"__unmigrated": True,
+        "site_settings": {"settings": {"jobs.example.test": {"auto_digest": False, "auto_fill": True}}}})
+    p.wait_for_function("window.__local.settings.migrated === true")
+    s = p.evaluate("window.__local.settings")
+    assert s["sites"] == {"jobs.example.test": {"postings": "manual"}}
+    p.evaluate("() => window.__on.updated[0](7, {url: 'https://jobs.example.test/p/1'})")
+    p.wait_for_function("window.__pushes.at(-1).behaviour && window.__pushes.at(-1).host === 'jobs.example.test'")
+    assert p.evaluate("window.__pushes.at(-1).behaviour.postings") == "manual"
+    assert [m.get("get") for m in p.evaluate("window.__posted") if m["type"] == "site_settings"] == [True]
 
 
 def test_host_of(page_for):
     r = page_for("plain_article.html").evaluate("""() => ['https://Jobs.Example.TEST/a?b', 'http://site.test/', 'chrome://newtab/',
-      'chrome-extension://abc/panel.html', 'file:///C:/x.html', '', undefined].map((u) => __jc.bgSites.hostOf(u))""")
+      'chrome-extension://abc/panel.html', 'file:///C:/x.html', '', undefined].map((u) => __jc.bgUtil.hostOf(u))""")
     assert r == ["jobs.example.test", "site.test", "", "", "", "", ""]   # a web page's host only
-
-
-def test_the_site_part_of_the_panel_is_for_web_pages_only(page_for):
-    r = page_for("plain_article.html").evaluate("""() => {
-      const S = __jc.panelSite, sent = [], on = {auto_digest: true, auto_fill: true};
-      const texts = (push) => S.siteNodes(push, (c) => sent.push(c)).map((e) => e.textContent);
-      const paused = Date.now() + 3600000;
-      return [texts({state: null, connected: true, tabId: 7, host: '', pausedUntil: paused}),          // chrome://newtab
-              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', site: on, pausedUntil: paused}),
-              texts({state: null, connected: false, tabId: 7, host: 'jobs.example.test', site: on, pausedUntil: paused}),
-              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', site: on})] }""")
-    settings = "Settings for jobs.example.test Read postings automatically Fill forms automatically"
-    assert r == [[], ["Read this posting", "", settings], ["", settings], ["Read this posting", "", settings]]
-
-
-def test_the_model_part_of_the_panel(page_for):
-    r = page_for("plain_article.html").evaluate("""() => {
-      const S = __jc.panelSite, sent = [];
-      const box = S.modelSection('sonnet', (c) => sent.push(c));
-      const sel = box.querySelector('select');
-      const shown = [box.querySelector('h2').textContent, [...sel.options].map((o) => [o.value, o.textContent]), sel.value];
-      sel.value = 'haiku'; sel.dispatchEvent(new Event('change'));
-      const texts = (push, belowSite) => S.modelNodes(push, () => {}, belowSite).map((e) => e.tagName);
-      return [shown, sent, texts({state: null, connected: true, model: 'haiku'}, false),
-              texts({state: null, connected: true, model: 'haiku'}, true),
-              texts({state: null, connected: false, model: 'haiku'}, false), texts({state: null, connected: true}, false)] }""")
-    assert r == [["Claude model", [["sonnet", "Sonnet (recommended)"], ["haiku", "Haiku"]], "sonnet"],
-                 [{"kind": "model_set", "model": "haiku"}],
-                 ["HR", "SECTION"], ["SECTION"], [], []]   # every tab while connected; under the site's settings
 
 
 def test_the_model_is_read_from_the_helper_shown_and_set(page_for, dom_bundle):
@@ -167,7 +131,7 @@ def test_a_tab_without_a_web_page_has_no_site_settings(page_for, dom_bundle):
     p.evaluate("() => window.__on.updated[0](7, {url: 'chrome://newtab/'})")
     p.wait_for_function("window.__pushes.length > 0 && !window.__pushes.at(-1).kind")
     push = p.evaluate("window.__pushes.at(-1)")
-    assert push["host"] == "" and "site" not in push
+    assert push["host"] == "" and "behaviour" not in push
 
 
 def test_the_badge_is_for_a_posting_found(page_for):
@@ -178,109 +142,12 @@ def test_the_badge_is_for_a_posting_found(page_for):
     assert r == [False, True]
 
 
-# ---- the panel's views
+# ---- the outcome moves
 
 def test_the_outcome_moves_are_the_helpers(page_for):
     moves = page_for("plain_article.html").evaluate("__jc.status.OUTCOME_MOVES")
     for status, allowed in db.ALLOWED.items():
         assert set(moves.get(status, [])) == allowed & db.OUTCOMES, status
-
-
-def test_my_jobs_rows_buttons_notes_and_text_safety(page_for):
-    rows = [row(id=1, status="applying"), row(id=2, status="applied", applied_at="2026-12-01T10:00:00+00:00"),
-            row(id=3, status="interview", company="<img src=x onerror=window.__pwned=1>", title="<b>T</b>", url="javascript:alert(1)"),
-            row(id=4, status="offer")]
-    r = page_for("plain_article.html").evaluate("""(rows) => {
-      const sent = [], s = __jc.panelJobs.newJobsState(); s.rows = rows;
-      const act = {update: (id, c) => sent.push([id, c]), reload: () => sent.push('reload'), markApplied: (id, key) => sent.push(['mark', id, key])};
-      const draw = () => __jc.panelJobs.jobsSection(s, act);
-      let el = draw(); document.body.append(el);
-      const items = [...el.querySelectorAll('li.job')];
-      const buttons = items.map((li) => [...li.querySelectorAll('.actions button')].map((b) => b.textContent));
-      const links = items.map((li) => { const a = li.querySelector('a'); return a && a.href });
-      items[1].querySelector('.actions button').click();                          // Interview, for the applied job
-      const note = items[1].querySelector('textarea'); note.value = '  Phone screen  '; note.dispatchEvent(new Event('input'));
-      items[1].querySelector('textarea + button').click();
-      items[0].querySelector('textarea + button').click();                           // an empty note: nothing
-      el.remove(); el = draw();                                                    // a redraw keeps the draft
-      const draft = el.querySelectorAll('textarea')[1].value;
-      s.busy.add(2); s.failed.set(2, 'not allowed: applied -> offer'); el = draw();
-      const busy = [...el.querySelectorAll('li.job')[1].querySelectorAll('button, textarea')].every((b) => b.disabled);
-      const why = el.querySelectorAll('li.job')[1].querySelector('.error').textContent;
-      return [buttons, links, sent, draft, busy, why, el.querySelectorAll('li.job')[2].querySelector('b').textContent,
-              el.querySelector('img'), window.__pwned || null, items[1].querySelector('.meta').textContent.startsWith('applied · applied')] }""", rows)
-    buttons, links, sent, draft, busy, why, name, img, pwned, meta = r
-    assert buttons == [["Mark applied"], ["Interview", "Rejected", "Offer", "Ghosted"], ["Offer", "Rejected", "Ghosted"], []]
-    assert links == ["https://a.example.test/1"] * 2 + [None, "https://a.example.test/1"]
-    assert sent == [[2, {"status": "interview"}], [2, {"note": "Phone screen"}]]
-    assert draft == "  Phone screen  " and busy is True and why == "not allowed: applied -> offer"
-    assert name == "<img src=x onerror=window.__pwned=1> — <b>T</b>"   # shown as text
-    assert img is None and pwned is None and meta is True
-
-
-def test_my_jobs_offers_mark_applied_for_saved_and_applying_jobs(page_for):
-    rows = [row(id=1, key="url:a", status="saved"), row(id=2, key="url:b", status="applying"),
-            row(id=3, key="url:c", status="applied"), row(id=4, key="url:d", status="closed")]
-    r = page_for("plain_article.html").evaluate("""(rows) => {
-      const sent = [], s = __jc.panelJobs.newJobsState(); s.rows = rows;
-      const act = {update: (id, c) => sent.push(['update', id, c]), reload: () => {}, markApplied: (id, key) => sent.push(['mark', id, key])};
-      const el = __jc.panelJobs.jobsSection(s, act);
-      const marks = [...el.querySelectorAll('li.job')].map((li) => [...li.querySelectorAll('button')].some((b) => b.textContent === 'Mark applied'));
-      for (const b of el.querySelectorAll('button')) if (b.textContent === 'Mark applied') b.click();
-      s.busy.add(2);
-      const busy = [...__jc.panelJobs.jobsSection(s, act).querySelectorAll('li.job')[1].querySelectorAll('button')]
-        .find((b) => b.textContent === 'Mark applied').disabled;
-      return [marks, sent, busy] }""", rows)
-    assert r == [[True, True, False, False], [["mark", 1, "url:a"], ["mark", 2, "url:b"]], True]
-
-
-def test_my_jobs_empty_loading_and_error(page_for):
-    r = page_for("plain_article.html").evaluate("""() => {
-      const s = __jc.panelJobs.newJobsState(), sent = [], act = {update: () => {}, reload: () => sent.push('reload')};
-      const text = () => __jc.panelJobs.jobsSection(s, act).textContent;
-      const out = [text()]; s.rows = []; out.push(text()); s.error = 'helper_disconnected';
-      const el = __jc.panelJobs.jobsSection(s, act); el.querySelector('button').click(); out.push(el.textContent, sent);
-      return out }""")
-    assert r == ["My jobsLoading…", "My jobsNo saved or applied jobs yet.",
-                 "My jobsCouldn't load your jobs: helper_disconnectedTry again", ["reload"]]
-
-
-def test_the_change_picker_offers_saved_and_applying_jobs_only(page_for):
-    rows = [row(id=1, key="url:a", status="applying", company="Acme"), row(id=2, key="url:b", status="saved", company="Beta"),
-            row(id=3, key="url:c", status="applied", company="Gamma"), row(id=4, key="url:d", status="saved", company="Delta")]
-    r = page_for("plain_article.html").evaluate("""(rows) => {
-      const sent = [], pick = (k) => sent.push(k), cancel = () => sent.push('cancel');
-      const el = __jc.panelJobs.changePicker(rows, undefined, 'url:a', pick, cancel);
-      const names = [...el.querySelectorAll('li')].map((li) => li.textContent);
-      el.querySelectorAll('li button')[1].click(); [...el.querySelectorAll('button')].at(-1).click();
-      const text = (rows, err) => __jc.panelJobs.changePicker(rows, err, 'url:a', pick, cancel).textContent;
-      return [names, sent, text(undefined), text(rows.slice(2, 3)), text(undefined, 'boom')] }""", rows)
-    assert r == [["Beta — Dev (saved)", "Delta — Dev (saved)"], ["url:d", "cancel"],
-                 "Apply for a different jobLoading…Cancel", "Apply for a different jobNo other saved jobs.Cancel",
-                 "Apply for a different jobCouldn't load your jobs: boomCancel"]
-
-
-def test_site_section_pause_text_and_the_read_button(page_for):
-    r = page_for("plain_article.html").evaluate("""() => {
-      const sent = [], S = __jc.panelSite;
-      const el = S.siteSection('jobs.example.test', {auto_digest: true, auto_fill: false}, (c) => sent.push(c));
-      const boxes = [...el.querySelectorAll('input')]; const states = boxes.map((b) => b.checked);
-      boxes[0].checked = false; boxes[0].dispatchEvent(new Event('change'));
-      boxes[1].checked = true; boxes[1].dispatchEvent(new Event('change'));
-      const until = Date.now() + 3 * 3600 * 1000;
-      const read = []; S.readButton(5, (c) => read.push(c)).click();
-      const st = (status, found) => ({status, result: found === undefined ? undefined : {found}});
-      return [el.querySelector('h2').textContent, states, sent, S.pauseText(until).startsWith('Claude usage limit reached — automatic reading paused until '),
-        S.pauseText(until).endsWith(new Date(until).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})) || 'other day',
-        read, [S.offersRead(null), S.offersRead(st('error')), S.offersRead(st('reading')), S.offersRead(st('ready', true)),
-          S.offersRead(st('ready', false))]] }""")
-    head, states, sent, starts, ends, read, offers = r
-    assert head == "Settings for jobs.example.test" and states == [True, False]
-    assert sent == [{"kind": "settings_set", "host": "jobs.example.test", "auto_digest": False},
-                    {"kind": "settings_set", "host": "jobs.example.test", "auto_fill": True}]
-    assert starts is True and ends in (True, "other day") and read == [{"kind": "read_posting", "tabId": 5}]
-    # offered on any page with nothing read or shown, whatever the site's setting: detection can miss a posting
-    assert offers == [True, True, False, False, True]
 
 
 # ---- Change: the tab applies for another job
@@ -289,15 +156,17 @@ OTHER = {"job_id": 77, "title": "Platform Engineer", "company": "Beta", "status"
 
 
 def test_change_starts_the_chosen_job_and_plans_the_form_for_it(page_for):
+    # what was filled stays; what was left or asked is asked again for the chosen job
+    left = {"id": "0:1", "action": "leave", "reason": "unsure"}
     p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": [STARTED, OTHER],
-                                                              "fill_plan": [plan(fill_item("0:0")), plan(fill_item("0:0"))]}})
-    on_form(p, 7, 0, form(0, [fld("0:0")]))
+                                                              "fill_plan": [plan(fill_item("0:0"), left), plan(fill_item("0:1"))]}})
+    on_form(p, 7, 0, form(0, [fld("0:0"), fld("0:1")]))
     assert p.evaluate("window.__apps.view(7).job.job_id") == 42
     assert p.evaluate("window.__apps.change(7, 'url:other')") == "linked"
-    p.wait_for_function("window.__apps.view(7).status === 'done'")
     got = [a for a in p.evaluate("window.__log.asks") if a[0] in ("start_application", "fill_plan")]
     assert [(a[0], a[1].get("key") or a[1]["job_id"]) for a in got] == [
         ("start_application", "url:own"), ("fill_plan", 42), ("start_application", "url:other"), ("fill_plan", 77)]
+    assert got[-1][1]["targets"] == ["0:1"]
     view = p.evaluate("window.__apps.view(7)")
     assert view["job"] == {"job_id": 77, "key": "url:other", "title": "Platform Engineer", "company": "Beta", "status": "applying"}
 
@@ -308,7 +177,7 @@ def test_change_that_fails_keeps_the_tabs_job(page_for):
     on_form(p, 7, 0, form(0, [fld("0:0")]))
     assert p.evaluate("window.__apps.change(7, 'url:gone')") == "failed"
     view = p.evaluate("window.__apps.view(7)")
-    assert view["job"]["job_id"] == 42 and view["status"] == "error" and view["error"]["message"] == "no such job"
+    assert view["job"]["job_id"] == 42 and view["status"] == "error" and view["error"]["message"].endswith("no such job")
     assert p.evaluate("window.__apps.change(99, 'url:x')") == "dropped"     # a tab with no application
 
 
@@ -323,7 +192,7 @@ def test_a_change_in_flight_is_dropped_by_a_relink(page_for):
       await window.__apps.relink(7);                  // the tab started reading another posting: its own link decides
       open();
       const end = await changed;
-      await window.__until(() => window.__apps.view(7).status === 'idle');   // linked to its own job; planned already
+      await window.__until(() => window.__linking.job(7)?.job_id === 42);   // linked to its own job again; filled already
       return [end, window.__apps.view(7).job.job_id] }""")
     assert r == ["dropped", 42]
     assert [a[1]["job_id"] for a in p.evaluate("window.__log.asks") if a[0] == "fill_plan"] == [42]   # never planned for 77
@@ -347,10 +216,9 @@ def digests(p):
     return [m for m in p.evaluate("window.__posted") if m["type"] == "digest"]
 
 
-def test_auto_digest_off_for_a_site_waits_for_read_this_posting(page_for, dom_bundle):
+def test_a_site_that_reads_postings_only_when_asked_waits_for_read_this_posting(page_for, dom_bundle):
     off = "https://jobs.example.test/p/1"
-    p = background(page_for, dom_bundle, {
-        "site_settings": {"settings": {"jobs.example.test": {"auto_digest": False, "auto_fill": True}}},
+    p = background(page_for, dom_bundle, {"__sitePatch": {"jobs.example.test": {"postings": "manual"}},
         "digest": digest_of("url:x")})
     p.evaluate(SAY, [PAGE | {"url": off}, 0])
     p.evaluate(SAY, [PAGE | {"url": "https://other.example.test/p/2"}, 0])      # another site: read at once
@@ -358,7 +226,7 @@ def test_auto_digest_off_for_a_site_waits_for_read_this_posting(page_for, dom_bu
     p.wait_for_timeout(150)
     assert [m["url"] for m in digests(p)] == ["https://other.example.test/p/2"]
     push = p.evaluate("window.__pushes.at(-1)")
-    assert push["host"] == "other.example.test" and push["site"] == {"auto_digest": True, "auto_fill": True}
+    assert push["host"] == "other.example.test" and push["behaviour"]["postings"] == "auto"
     # Read this posting: the tab's top frame is asked for its page, which is digested as usual (a manual read)
     p.evaluate("(m) => { window.__readPage = m; }", PAGE | {"url": off, "text": "From the tab"})
     p.evaluate("() => window.__panelSays({kind: 'read_posting', tabId: 7})")
@@ -395,23 +263,21 @@ def test_a_limit_without_a_reset_time_pauses_for_an_hour(page_for, dom_bundle):
     assert 3600 * 1000 <= until - before <= 3600 * 1000 + 5000
 
 
-def test_auto_fill_off_for_a_site_shows_the_fill_button_and_fills_when_asked(page_for, dom_bundle):
+def test_manual_mode_for_a_site_waits_for_scan_and_fill_all(page_for, dom_bundle):
     url = "https://acme.example.test/apply"
-    p = background(page_for, dom_bundle, {
-        "site_settings": {"settings": {"acme.example.test": {"auto_digest": True, "auto_fill": False}}},
+    p = background(page_for, dom_bundle, {"__sites": {"acme.example.test": "manual"},
         "start_application": STARTED, "fill_plan": "computed", "link": {"found": True, "key": "url:acme"}})
     p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": url}, 0])
+    p.wait_for_function("window.__pushes.at(-1).form && window.__pushes.at(-1).form.found")
+    p.wait_for_timeout(100)
+    assert not [m for m in p.evaluate("window.__posted") if m["type"] in ("fill_plan", "start_application")]
+    assert not [c for _, _, c in p.evaluate("window.__toFrames") if c["kind"] == "fill"]
+    p.evaluate("() => window.__panelSays({kind: 'cmd', tabId: 7, action: 'scan'})")       # Scan: read and suggest
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'ready'")
-    push = p.evaluate("window.__pushes.at(-1)")
-    assert push["app"]["autoFill"] is False and push["site"] == {"auto_digest": True, "auto_fill": False}
-    assert not [m for m in p.evaluate("window.__posted") if m["type"] == "fill_plan"]
-    # the user turns auto-fill on for the site (a set, and the cache follows the helper's reply)
-    p.evaluate("() => window.__panelSays({kind: 'settings_set', host: 'acme.example.test', auto_fill: true})")
-    p.wait_for_function("window.__pushes.at(-1).site && window.__pushes.at(-1).site.auto_fill === true")
-    assert [m for m in p.evaluate("window.__posted") if m["type"] == "site_settings"][-1]["host"] == "acme.example.test"
-    p.evaluate("() => window.__panelSays({kind: 'fill', tabId: 7})")
+    assert not [c for _, _, c in p.evaluate("window.__toFrames") if c["kind"] == "fill"]
+    p.evaluate("() => window.__panelSays({kind: 'cmd', tabId: 7, action: 'fill_all'})")   # Fill all
     p.wait_for_function("window.__pushes.at(-1).app.status === 'done'")
-    assert p.evaluate("window.__pushes.at(-1).app.autoFill") is True
+    assert [c["kind"] for _, _, c in p.evaluate("window.__toFrames")] == ["fill"]
 
 
 def test_only_the_extensions_own_panel_page_gets_the_panel_port(page_for, dom_bundle):
@@ -432,12 +298,12 @@ def test_only_the_extensions_own_panel_page_gets_the_panel_port(page_for, dom_bu
 
 def test_an_iframe_only_form_follows_its_tabs_site_settings(page_for, dom_bundle):
     # after a worker restart only the form's iframe reports: the tab's URL (the company's page) still names the site
-    p = background(page_for, dom_bundle, {
-        "site_settings": {"settings": {"careers.acme.example.test": {"auto_digest": True, "auto_fill": False}}},
+    p = background(page_for, dom_bundle, {"__sites": {"careers.acme.example.test": "manual"},
         "start_application": STARTED, "fill_plan": "computed", "link": {"found": True, "key": "url:acme"}})
     frame_form = form(3, [fld("3:0")]) | {"url": "https://boards.greenhouse.io/embed/job_app?for=acme"}
-    p.evaluate("""([m, url]) => new Promise((reply) => {
-      const r = window.__on.message[0](m, {tab: {id: 7, url}, frameId: 3}, reply); if (r !== true) setTimeout(() => reply(null), 50); })""",
+    p.evaluate("""([m, url]) => new Promise((reply) => { window.__pageForms[3] = m;
+      const s = {kind: 'signal', doc: m.doc, url: m.url, form: true, fields: m.fields.length, fresh: m.fields.length, kept: 0};
+      const r = window.__on.message[0](s, {tab: {id: 7, url}, frameId: 3}, reply); if (r !== true) setTimeout(() => reply(null), 50); })""",
                [frame_form, "https://careers.acme.example.test/jobs/1"])
     p.wait_for_function("window.__pushes.at(-1).app && ['ready', 'done'].includes(window.__pushes.at(-1).app.status)")
     assert p.evaluate("window.__pushes.at(-1).app.status") == "ready"
@@ -450,7 +316,7 @@ def test_the_panels_jobs_requests_are_answered_with_their_rid_and_change_relinks
     p = background(page_for, dom_bundle, {
         "jobs_list": jobs, "job_update": row(status="applied"),
         "start_application": {"byKey": {"url:own": STARTED, "url:other": OTHER}},
-        "fill_plan": "computed", "link": {"found": True, "key": "url:own"}})
+        "resume_diff": {"state": "running", "changes": 0}, "fill_plan": "computed", "link": {"found": True, "key": "url:own"}})
     p.evaluate("() => window.__panelSays({kind: 'jobs_load', rid: 5})")
     p.wait_for_function("window.__pushes.some((m) => m.kind === 'reply')")
     assert p.evaluate("window.__pushes.find((m) => m.kind === 'reply')") == {"kind": "reply", "rid": 5, "ok": True, "result": jobs}
@@ -459,7 +325,7 @@ def test_the_panels_jobs_requests_are_answered_with_their_rid_and_change_relinks
     sent = [m for m in p.evaluate("window.__posted") if m["type"] == "job_update"]
     assert len(sent) == 1 and (sent[0]["job_id"], sent[0]["status"], "note" in sent[0]) == (1, "interview", False)
     # Change: the chosen job starts, the résumé follows it, and the form is planned for it
-    p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": url}, 0])
+    p.evaluate(SAY, [form(0, [fld("0:0"), fld("0:1", "Résumé", "file")]) | {"url": url}, 0])   # the plan leaves the file
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'done'")
     p.evaluate("() => window.__panelSays({kind: 'change_job', tabId: 7, key: 'url:other'})")
     p.wait_for_function("window.__pushes.at(-1).app.job && window.__pushes.at(-1).app.job.job_id === 77")

@@ -11,7 +11,8 @@ import { deepActive, deepAll, dismiss, listboxOf, press, restoreFocus, settleClo
 export type TextControl = HTMLInputElement | HTMLTextAreaElement;
 
 /** An option or box the extension never chooses: consent is the user's alone. */
-export const CONSENT = /agree|consent|terms|privacy|acknowledge|certify/i;
+export { CONSENT } from "../shared/sig";
+import { CONSENT } from "../shared/sig";
 /** A question that asks for consent, whatever its kind: the answer is the user's alone. Keep in step with
  *  CONSENT_QUESTION in jobflow/helper/tasks/fill_plan.py. */
 export const CONSENT_QUESTION = new RegExp([

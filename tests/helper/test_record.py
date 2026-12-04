@@ -354,27 +354,17 @@ async def test_job_update_sets_only_outcomes(ctx):
     assert ctx.conn.execute("SELECT COUNT(*) FROM notes").fetchone()[0] == 0
 
 
-async def test_site_settings_default_true_and_persist(ctx):
-    assert (await call(ctx, "site_settings", get=True))["result"] == {"settings": {}}
-    r = await call(ctx, "site_settings", host="Jobs.Example.TEST", auto_fill=False)
-    assert r["result"] == {"host": "jobs.example.test", "auto_digest": True, "auto_fill": False}
-    r = await call(ctx, "site_settings", host="jobs.example.test", auto_digest=False)
-    assert r["result"] == {"host": "jobs.example.test", "auto_digest": False, "auto_fill": False}   # merged
-    await call(ctx, "site_settings", host="other.test", auto_digest=False)
+async def test_site_settings_is_read_only(ctx):
+    """For one release the old per-site settings are only read (the extension moves them into its own storage)."""
     path = ctx.home / "data" / "site-settings.json"
-    assert json.loads(path.read_text(encoding="utf-8")) == {
-        "jobs.example.test": {"auto_digest": False, "auto_fill": False}, "other.test": {"auto_digest": False, "auto_fill": True}}
-    assert (await call(ctx, "site_settings", get=True))["result"]["settings"]["other.test"] == {"auto_digest": False, "auto_fill": True}
-    assert not list(path.parent.glob(".site-settings*"))   # no temp file left
-
-
-async def test_site_settings_bad_input_and_corrupt_file(ctx):
-    for msg in ({"host": ""}, {"host": "  "}, {"host": "a" * 254}, {"host": 3}, {}, {"host": "a.test", "auto_fill": "no"},
-                {"host": "a.test", "auto_digest": 1}):
+    assert (await call(ctx, "site_settings", get=True))["result"] == {"settings": {}}
+    path.write_text(json.dumps({"jobs.example.test": {"auto_fill": False}, "other.test": {"auto_digest": False}}), encoding="utf-8")
+    assert (await call(ctx, "site_settings", get=True))["result"] == {"settings": {
+        "jobs.example.test": {"auto_digest": True, "auto_fill": False}, "other.test": {"auto_digest": False, "auto_fill": True}}}
+    before = path.read_text(encoding="utf-8")
+    for msg in ({"host": "a.test", "auto_fill": False}, {"host": "jobs.example.test", "auto_digest": True}, {}):
         out = await call(ctx, "site_settings", **msg)
         assert not out["ok"] and out["code"] == "bad_request", msg
-    path = ctx.home / "data" / "site-settings.json"
+    assert path.read_text(encoding="utf-8") == before
     path.write_text("{not json", encoding="utf-8")
     assert (await call(ctx, "site_settings", get=True))["result"] == {"settings": {}}
-    assert (await call(ctx, "site_settings", host="a.test", auto_fill=False))["ok"]
-    assert json.loads(path.read_text(encoding="utf-8")) == {"a.test": {"auto_digest": True, "auto_fill": False}}

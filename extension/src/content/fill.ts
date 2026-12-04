@@ -1,16 +1,16 @@
 import type { Field, FillResult, FixAction, FixRequest, ItemResult, PlanItem, Source } from "../shared/types";
 import { ROUND_MS, runActions } from "./actions";
-import { userOwns } from "./edits";
+import { currentValue, eventTarget, markTicked, notAnEdit, onlyFocus, ownerOf, recordSet, tickedByUs, userOwns } from "./ownership";
 import { norm, optionLabel } from "./labels";
 import { outline, type OutlineColor } from "./mark";
 import { scopeOf } from "./scope";
-import { afterFrames, comboValue, describedField } from "./snapshot";
+import { afterFrames, comboValue, deepActive, describedField, sameField } from "./snapshot";
 import { checkValue, list, refusal, text, truthy, type Value } from "./verify";
 import {
-  CONSENT, choices, fieldElement, fold, groupMembers, matchText, setChecked, setCombo, setEditable, setSelect, setText,
+  CONSENT, choices, fieldElement, fold, groupMembers, inOurClick, matchText, setChecked, setCombo, setEditable, setSelect, setText,
 } from "./widgets";
 
-export { trackUserEdits, userEdited } from "./edits";
+export { ownerOf, tickedByUs, trackUserEdits, userEdited, valuesSet } from "./ownership";
 
 /*
  * fillField writes one planned value into its field, waits for the page to settle, and reads the value
@@ -95,8 +95,9 @@ async function byKind(field: Field, el: HTMLElement, value: Value): Promise<Fill
   return { id, ok: false, error: `cannot fill a ${kind} field here` };
 }
 
-/** Ticks exactly the wanted options, after checking every one exists (else nothing changes). A consent
- *  option is the user's alone: never ticked or unticked, and asking for it is refused. */
+/** Ticks the wanted options, after checking every one exists (else nothing changes), and unticks only options the
+ *  extension ticked itself: a box the user or the site ticked stays ticked. A consent option is the user's alone:
+ *  never ticked or unticked, and asking for it is refused. */
 async function fillGroup(field: Field, el: HTMLElement, wanted: string[], settle: () => Promise<void>): Promise<FillResult> {
   const { id } = field;
   const members = groupMembers(el, id);
@@ -105,9 +106,21 @@ async function fillGroup(field: Field, el: HTMLElement, wanted: string[], settle
   if (missing !== undefined) return { id, ok: false, got: checkValue(field, el, wanted).got, error: `option not found: ${missing}` };
   const asked = new Set(wanted.map((w) => matchText(labels, w)));
   const consent = labels.map((l) => CONSENT.test(l));
-  members.forEach((m, j) => { if (!consent[j]) setChecked(m, asked.has(j)); });
+  const ours = tickedByUs(id);
+  members.forEach((m, j) => {
+    if (consent[j]) return;
+    if (asked.has(j)) {
+      if (!m.checked) markTicked(id, labels[j], true);
+      setChecked(m, true);
+    } else if (ours.has(labels[j])) {
+      setChecked(m, false);
+      markTicked(id, labels[j], false);
+    }
+  });
   await settle();
-  const r = checkValue(field, el, wanted);
+  // what should show: the wanted options, plus what others ticked and we leave alone
+  const expect = [...wanted, ...members.map((m, j) => (m.checked && !asked.has(j) ? labels[j] : null)).filter((x): x is string => x !== null)];
+  const r = checkValue(field, el, expect);
   if (consent.some((c, j) => c && asked.has(j))) return { id, ok: false, got: r.got, error: "refused" };
   return readBack(id, r.got, r.ok);
 }
@@ -152,13 +165,14 @@ function answerWords(field: Field, target: Target): string[] {
  * fillField: password inputs, submit buttons, consent choices, an empty value.
  */
 export function fixField(field: Field, target: Target, ask: Ask,
-  opts: { attempts?: string[]; onOk?: OutlineColor } = {}): Promise<FillResult> {
+  opts: { attempts?: string[]; onOk?: OutlineColor; stopped?: () => boolean } = {}): Promise<FillResult> {
   const run = queue.then(() => fixOne(field, target, ask, opts));
   queue = run.catch(() => undefined);
   return run;
 }
 
-async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?: string[]; onOk?: OutlineColor }): Promise<FillResult> {
+async function fixOne(field: Field, target: Target, ask: Ask,
+  opts: { attempts?: string[]; onOk?: OutlineColor; stopped?: () => boolean }): Promise<FillResult> {
   const { id } = field;
   const attempts = [...(opts.attempts ?? [])];
   let got: unknown;
@@ -170,8 +184,10 @@ async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?:
     const scope = scopeOf(field, el);
     const members = field.kind === "radio" || field.kind === "checkbox_group" ? groupMembers(el, id) : [];
     for (let round = 1; round <= FIX_ROUNDS; round++) {
+      if (opts.stopped?.()) return { id, ok: false, got, error: "stopped" };
       const actions = await ask({ field, html: scope.html, target, attempts: [...attempts] });
       if (!actions.length) { attempts.push(`round ${round}: no actions`); break; }
+      if (opts.stopped?.()) return { id, ok: false, got, error: "stopped" };
       const { skipped } = await runActions(scope.lookup, actions, el, ROUND_MS, { answers: answerWords(field, target), members, question: field.label });
       await afterFrames(el.ownerDocument.defaultView ?? window);
       const r = checkValue(field, el, target);
@@ -199,57 +215,96 @@ const NO_FIX = new Set(["refused", "not found", "no value"]);
 /** This document's name. Field IDs restart in every document, so a plan names the document it was made for. */
 export const DOC = [...crypto.getRandomValues(new Uint32Array(2))].map((n) => n.toString(36).padStart(7, "0")).join("");
 
-/** Each value a plan put in a field (or found there already), with its document: what the résumé upload puts back
- *  when a site's résumé parser overwrites it (upload.ts). */
-const setByUs = new Map<string, { value: Value; doc: string; source?: Source }>();
-export const valuesSet = (): ReadonlyMap<string, { value: Value; doc: string; source?: Source }> => setByUs;
 
 /**
  * Carries out a fill plan's items in this frame (`fields`: the snapshot's descriptions; default: the latest
- * snapshot's). A plan made for another document (`doc` given and not DOC) is dropped whole. A field the user
- * edited is never written, outlined or asked about again; a field already showing the value is not written
- * again. Filled fields are outlined green (stated) or amber (inferred, drafted). A fill that did not stick goes
- * to fixField when `ask` is given (at most its two rounds), else it is outlined red, as is every ask_user
- * field. Refused fields are outlined red; leave items are untouched.
+ * snapshot's). A plan made for another document (`doc` given and not DOC) is dropped whole. Without `explicit` (Fill
+ * all, Fill selected, automatic fills), a field whose value is the user's is never written, outlined or asked about
+ * ({state: "user"}), and one the site prefilled is kept ({state: "site"}) unless its item carries `replaceSite`.
+ * With `explicit` (the user clicked that field's own Fill) both are written. A field already showing the value is
+ * not written again. Every written field's result carries `before`, what it held just before. Filled fields are
+ * outlined green (stated) or amber (inferred, drafted). A fill that did not stick goes to fixField when `ask` is
+ * given (at most its two rounds), else it is outlined red, as is every ask_user field. Refused fields are outlined
+ * red; leave items are untouched.
  */
-export async function applyItems(items: PlanItem[], opts: { ask?: Ask; fields?: Field[]; doc?: string } = {}): Promise<ItemResult[]> {
+export async function applyItems(items: PlanItem[],
+  opts: { ask?: Ask; fields?: Field[]; doc?: string; explicit?: boolean; run?: number } = {}): Promise<ItemResult[]> {
   if (opts.doc !== undefined && opts.doc !== DOC) return [];
   const given = new Map((opts.fields ?? []).map((f) => [f.id, f]));
+  const stopped = (): boolean => opts.run !== undefined && aborted.has(opts.run);
   const out: ItemResult[] = [];
-  for (const item of items) out.push(await applyOne(item, given.get(item.id) ?? describedField(item.id), opts.ask));
+  for (const item of items) {
+    if (stopped()) { out.push({ id: item.id, state: "stopped" }); continue; }
+    out.push(await applyOne(item, given.get(item.id) ?? describedField(item.id), opts.ask, !!opts.explicit, stopped));
+  }
   return out;
 }
 
-async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | undefined): Promise<ItemResult> {
+const aborted = new Set<number>();
+/** Stops run `run`: items not yet started come back {state: "stopped"}; the one in progress finishes (a field fix
+ *  stops between its rounds). */
+export function abortRun(run: number): void { aborted.add(run); }
+
+const FOCUS_KINDS = new Set(["combobox", "contenteditable"]);
+const CONTROL = "input, select, textarea, [contenteditable]:not([contenteditable=false]), [role=combobox], [role=textbox]";
+/** The user's focus is in another form control: a fill that needs focus would take it from them. */
+function userIsElsewhere(el: HTMLElement): boolean {
+  const a = deepActive(el.ownerDocument);
+  if (!a || a === el.ownerDocument.body || !a.matches(CONTROL)) return false;
+  return !(a === el || el.contains(a) || a.contains(el) || a.closest("[role=combobox]")?.contains(el));
+}
+
+async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | undefined, explicit: boolean,
+  stopped: () => boolean): Promise<ItemResult> {
   const { id } = item;
   if (item.action === "leave") return { id, state: "left" };
-  if (!field || !fieldElement(id)) return { id, state: "failed", error: "not found" };
-  if (userOwns(field)) return { id, state: "user" };
+  if (!field || !fieldElement(id) || !sameField(field, fieldElement(id)!)) return { id, state: "failed", error: "not found" };
+  const owner = ownerOf(field);
+  if (!explicit && owner === "user") return { id, state: "user" };
   if (item.action === "ask_user") {
     outline(field, "red");
     return { id, state: "ask" };
   }
   const value = item.value, color: OutlineColor = STATED.has(item.source) ? "green" : "amber";
   const el = fieldElement(id)!;
-  const remember = (): void => { setByUs.set(id, { value, doc: DOC, source: item.source }); };
+  const before = currentValue(field, el);
+  const remember = (): void => { recordSet(id, value!, DOC, item.source, item.edited); };
   if (!refusal(field, el, value) && checkValue(field, el, value).ok) {
     outline(field, color);
     remember();
-    return { id, state: "same" };
+    return { id, state: "same", before };
   }
+  if (!explicit && owner === "site" && !item.replaceSite) return { id, state: "site" };
+  if (FOCUS_KINDS.has(field.kind) && userIsElsewhere(el)) return { id, state: "stopped" };   // tried again on resume
   const r = await fillField(field, value);
   if (r.ok) {
     outline(field, color);
     remember();
-    return { id, state: "filled" };
+    return { id, state: "filled", before };
   }
   if (r.error === "no value") return { id, state: "left" };
-  if (ask && !NO_FIX.has(r.error ?? "") && !userOwns(field)) {
+  if (ask && !NO_FIX.has(r.error ?? "") && (explicit || !userOwns(field))) {
     const shown = r.got === undefined ? "" : `; the field shows ${JSON.stringify(r.got)}`;
-    const fixed = await fixField(field, value!, ask, { onOk: color, attempts: [`fill: ${r.error}${shown}`] });
+    const fixed = await fixField(field, value!, ask, { onOk: color, attempts: [`fill: ${r.error}${shown}`], stopped });
     if (fixed.ok) remember();
-    return fixed.ok ? { id, state: "filled" } : { id, state: "failed", error: fixed.error ?? "value did not stick" };
+    return fixed.ok ? { id, state: "filled", before } : { id, state: "failed", error: fixed.error ?? "value did not stick", before };
   }
   if (r.error !== "not found") outline(field, "red");
-  return { id, state: "failed", error: r.error ?? "value did not stick" };
+  return { id, state: "failed", error: r.error ?? "value did not stick", before };
+}
+
+/** Reports the user's trusted keydown or pointerdown in a form control or a tagged field (with its ID when it has
+ *  one): pause-when-typing and ownership. Never our own clicks; Tab, modifier keys and Escape are moving around.
+ *  Returns stop. */
+export function watchActivity(doc: Document, report: (id?: string, focus?: boolean) => void): () => void {
+  const on = (e: Event): void => {
+    if (!e.isTrusted || inOurClick() || notAnEdit(e)) return;
+    const { id, el } = eventTarget(e);
+    const focus = onlyFocus(e);   // a click into a text field: a fill pauses, the field stays the extension's
+    if (id) report(id, focus);
+    else if (el) report(undefined, focus);
+  };
+  doc.addEventListener("keydown", on, true);
+  doc.addEventListener("pointerdown", on, true);
+  return () => { doc.removeEventListener("keydown", on, true); doc.removeEventListener("pointerdown", on, true); };
 }

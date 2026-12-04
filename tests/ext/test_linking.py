@@ -53,7 +53,7 @@ def test_a_top_frame_navigation_on_a_shared_host_relinks_only_for_another_compan
 # ---- a posting skipped while automatic reading is off or paused (R48 a)
 
 URL1, URL2 = "https://jobs.example.test/view/1", "https://jobs.example.test/view/2"
-OFF = {"site_settings": {"settings": {"jobs.example.test": {"auto_digest": False, "auto_fill": True}}}}
+OFF = {"__sitePatch": {"jobs.example.test": {"postings": "manual"}}}   # the site's postings are read only when asked
 
 
 def background(page_for, dom_bundle, replies):
@@ -83,7 +83,7 @@ def pause_for(p, seconds):
     p.wait_for_function("window.__pushes.at(-1).pausedUntil")
 
 
-def test_a_posting_skipped_with_auto_digest_off_forgets_the_tabs_old_one(page_for, dom_bundle):
+def test_a_posting_skipped_while_the_site_reads_postings_only_when_asked_forgets_the_tabs_old_one(page_for, dom_bundle):
     # a job board's search page, read by hand for job 1 and applied to; then the user selects job 2 (an SPA URL change)
     p = background(page_for, dom_bundle, OFF | {
         "digest": {"byUrl": {URL1: digest_of("url:1")}}, "link": {"found": True, "key": "url:2"},
@@ -94,7 +94,7 @@ def test_a_posting_skipped_with_auto_digest_off_forgets_the_tabs_old_one(page_fo
     p.evaluate(SAY, [form(0, [fld("0:0", "Name")]) | {"url": URL1}, 0])     # Easy Apply for job 1
     p.wait_for_function("window.__posted.some((m) => m.type === 'fill_plan')")
     p.evaluate(SAY, [form(0, []) | {"url": URL1}, 0])                       # the dialog closes
-    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (auto-digest off)
+    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (postings only when asked)
     p.evaluate(SAY, [form(0, [fld("0:5", "Phone")]) | {"url": URL2}, 0])     # Easy Apply for job 2
     p.wait_for_function("window.__posted.filter((m) => m.type === 'fill_plan').length === 2")
     assert [m["url"] for m in posted(p, "digest")] == [URL1]
@@ -120,12 +120,12 @@ def test_a_posting_skipped_while_paused_links_nothing_rather_than_the_old_job(pa
     assert len(posted(p, "fill_plan")) == 1                                 # never planned for job 1's job
 
 
-def test_a_skipped_posting_is_read_once_auto_digest_is_turned_on(page_for, dom_bundle):
+def test_a_skipped_posting_is_read_once_the_site_reads_postings_by_itself(page_for, dom_bundle):
     p = background(page_for, dom_bundle, OFF | {"digest": digest_of("url:1")})
     p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
     p.wait_for_timeout(150)
     assert posted(p, "digest") == []
-    p.evaluate("() => window.__panelSays({kind: 'settings_set', host: 'jobs.example.test', auto_digest: true})")
+    p.evaluate("() => window.__panelSays({kind: 'settings_patch', patch: {scope: 'site', host: 'jobs.example.test', patch: {postings: 'auto'}}})")
     p.wait_for_function("window.__posted.some((m) => m.type === 'digest')", timeout=3000)
     assert [m["url"] for m in posted(p, "digest")] == [URL1]
 
@@ -134,7 +134,7 @@ def test_a_skipped_posting_is_not_read_after_the_tab_moved_on(page_for, dom_bund
     p = background(page_for, dom_bundle, OFF | {"digest": digest_of("url:1")})
     p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
     p.evaluate("() => window.__on.updated[0](7, {url: 'https://jobs.example.test/view/3'})")
-    p.evaluate("() => window.__panelSays({kind: 'settings_set', host: 'jobs.example.test', auto_digest: true})")
+    p.evaluate("() => window.__panelSays({kind: 'settings_patch', patch: {scope: 'site', host: 'jobs.example.test', patch: {postings: 'auto'}}})")
     p.wait_for_timeout(300)
     assert posted(p, "digest") == []
 
@@ -249,7 +249,7 @@ def test_a_digest_in_flight_when_another_posting_is_skipped_is_not_remembered(pa
     p.evaluate("() => window.__panelSays({kind: 'read_posting', tabId: 7})")   # Read this posting (auto-digest off)
     p.wait_for_function("window.__posted.some((m) => m.type === 'digest')")
     p.evaluate("(u) => window.__on.updated[0](7, {url: u})", URL2)          # the user selects job 2 (an SPA URL change)
-    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (auto-digest off)
+    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (postings only when asked)
     p.wait_for_timeout(1200)                                                # job 1's digest comes back
     assert next_form_links_to(p, URL2) == 43
     assert [m["key"] for m in posted(p, "start_application")] == ["url:2"]
@@ -265,3 +265,81 @@ def test_following_apply_while_the_posting_is_still_read_keeps_it(page_for, dom_
     p.evaluate("(u) => window.__on.updated[0](7, {url: u})", ATS)
     p.wait_for_timeout(1200)
     assert next_form_links_to(p) == 42
+
+
+# ---- two-stage linking (Linking): match is free, start is the application
+
+LINK = """(cfg) => { window.__cfg = cfg; window.__asks = []; window.__events = [];
+  window.__L = new __jc.linking.Linking({
+    ask: async (type, payload) => { __asks.push([type, payload]); const r = (__cfg.replies || {})[type];
+      if (r && r.error) throw Object.assign(new Error(r.error), {code: r.code}); return r; },
+    ownPosting: async () => __cfg.own ?? null, openerPosting: async () => __cfg.opener ?? null,
+    prepare: () => __cfg.prepare ?? true, changed: () => {},
+    linked: (t, j) => __events.push(['linked', j.key]), unlinked: () => __events.push(['unlinked']) }); }"""
+LPAGE = {"doc": "d0", "url": "https://acme.example.test/apply", "title": "Backend Developer - Acme",
+        "headings": ["Backend Developer"], "text": "Backend Developer at Acme", "jsonld": [], "has_password": False}
+LSTARTED = {"job_id": 42, "title": "Backend Developer", "company": "Acme", "status": "applying"}
+
+
+def linking(page_for, **cfg):
+    p = page_for("plain_article.html")
+    p.evaluate(LINK, cfg)
+    return p
+
+
+def test_match_changes_nothing(page_for):
+    p = linking(page_for, replies={"link": {"found": True, "key": "k1", "title": "Backend Developer", "company": "Acme"}})
+    ref = p.evaluate("(page) => __L.match(7, page)", LPAGE)
+    assert ref == {"key": "k1", "title": "Backend Developer", "company": "Acme"}
+    assert [a[0] for a in p.evaluate("__asks")] == ["link"]
+    assert p.evaluate("__L.job(7) ?? null") is None and p.evaluate("__L.matched(7)")["key"] == "k1"
+
+
+def test_start_sends_prepare_flag(page_for):
+    p = linking(page_for, own={"key": "url:own"}, prepare=False, replies={"start_application": LSTARTED})
+    job = p.evaluate("(page) => __L.start(7, page, false)", LPAGE)
+    assert job == {"job_id": 42, "key": "url:own", "title": "Backend Developer", "company": "Acme", "status": "applying"}
+    assert p.evaluate("__asks") == [["start_application", {"key": "url:own", "prepare": False}]]
+    assert p.evaluate("__events") == [["linked", "url:own"]]
+
+
+def test_start_without_match_digests_only_when_allowed(page_for):
+    replies = {"link": {"found": False}, "digest": {"found": True, "key": "url:page", "digest": {"title": "T"}},
+               "start_application": LSTARTED}
+    p = linking(page_for, replies=replies)
+    assert p.evaluate("(page) => __L.start(7, page, false)", LPAGE) is None
+    assert [a[0] for a in p.evaluate("__asks")] == ["link"]
+    p = linking(page_for, replies=replies)
+    assert p.evaluate("(page) => __L.start(7, page, true)", LPAGE)["key"] == "url:page"
+    assert [a[0] for a in p.evaluate("__asks")] == ["link", "digest", "start_application"]
+
+
+@pytest.mark.parametrize("cfg, steps, key", [
+    ({"opener": {"key": "linkedin:1"}, "own": {"key": "url:own"}}, [], "url:own"),
+    ({"opener": {"key": "linkedin:1"}}, [], "linkedin:1"),
+    ({"replies": {"link": {"found": True, "key": "k1", "job_id": 42}}}, ["link"], "k1"),
+    ({"replies": {"link": {"found": False}, "digest": {"found": True, "key": "url:page", "digest": {}}}},
+     ["link", "digest"], "url:page"),
+], ids=["own-digest-wins-over-opener", "opener", "saved-job", "digest-the-page"])
+def test_linking_order_two_stage(page_for, cfg, steps, key):
+    cfg.setdefault("replies", {}).update(start_application=LSTARTED)
+    p = linking(page_for, **cfg)
+    job = p.evaluate("(page) => __L.start(7, page, true)", LPAGE)
+    got = p.evaluate("__asks")
+    assert [a[0] for a in got] == [*steps, "start_application"]
+    assert got[len(steps)][1] == {"key": key, "prepare": True}
+    if "link" in steps:
+        assert got[0][1] == {"url": LPAGE["url"], "title": LPAGE["title"], "headings": LPAGE["headings"], "text": LPAGE["text"]}
+    if "digest" in steps:
+        assert got[1][1] == {"url": LPAGE["url"], "text": LPAGE["text"], "jsonld": [], "selected_hint": None}
+    assert job["job_id"] == 42 and job["key"] == key
+
+
+def test_relink_drops_a_start_in_flight_and_change_keeps_the_old_job_on_failure(page_for):
+    p = linking(page_for, own={"key": "url:a"}, replies={"start_application": LSTARTED})
+    r = p.evaluate("""async (page) => { const s = __L.start(7, page, false); __L.relink(7); return await s; }""", LPAGE)
+    assert r is None and p.evaluate("__L.job(7) ?? null") is None
+    assert p.evaluate("(page) => __L.start(7, page, false).then((j) => j.key)", LPAGE) == "url:a"
+    p.evaluate("() => { __cfg.replies.start_application = {error: 'nope', code: 'bad_request'}; }")
+    assert p.evaluate("__L.change(7, 'url:b')") == "failed"
+    assert p.evaluate("__L.job(7).key") == "url:a"

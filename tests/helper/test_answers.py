@@ -135,3 +135,56 @@ def test_saving_one_answer_keeps_every_other_entry_whole(ctx):
     assert got[0] == data[0] and got[2] == data[2]                         # untouched, same order and extra keys
     assert got[1] == data[1] | {"answer": ["en"]}                          # updated in place; its extra key stays
     assert [e["q"] for e in got] == ["relocate", "languages", "pronouns", "phone"]
+
+
+# ---- the panel's Answers view: list, edit, delete
+
+def bank(ctx, *answers):
+    config.save_answers(ctx.home / "data" / "answers.yaml", list(answers))
+
+
+async def call(ctx, type_, **msg):
+    return await app.dispatch(ctx, {"id": 1, "type": type_, **msg})
+
+
+async def test_list_returns_rows(ctx):
+    bank(ctx, config.Answer(q="relocate", answer="No", scope="company:acme", options_seen=["Yes", "No"]),
+         config.Answer(q="i agree to the privacy policy", answer=True, kind="consent", source="model-approved"))
+    r = await call(ctx, "answers_list")
+    assert r["ok"] is True
+    assert r["result"]["answers"] == [
+        {"q": "relocate", "answer": "No", "kind": "factual", "scope": "company:acme", "source": "user", "options_seen": ["Yes", "No"]},
+        {"q": "i agree to the privacy policy", "answer": True, "kind": "consent", "scope": "global", "source": "model-approved",
+         "options_seen": []}]
+
+
+async def test_list_never_shows_a_secret(ctx):
+    bank(ctx, config.Answer(q="what is your sin", answer="123"), config.Answer(q="relocate", answer="No"))
+    r = await call(ctx, "answers_list")
+    assert [a["q"] for a in r["result"]["answers"]] == ["relocate"]
+
+
+async def test_update_sets_user_source(ctx):
+    bank(ctx, config.Answer(q="relocate", answer="No", source="inferred"), config.Answer(q="relocate", answer="Yes", scope="company:acme"))
+    r = await call(ctx, "answer_update", q="relocate", scope="global", answer="Maybe")
+    assert r["result"] == {"q": "relocate", "answer": "Maybe", "kind": "factual", "scope": "global", "source": "user", "options_seen": []}
+    assert [(a.scope, a.answer, a.source) for a in rows(ctx.home)] == [("global", "Maybe", "user"), ("company:acme", "Yes", "user")]
+
+
+@pytest.mark.parametrize("msg", [{"q": "nope", "scope": "global", "answer": "x"}, {"q": "relocate", "scope": "company:x", "answer": "x"},
+                                 {"q": "relocate", "scope": "global", "answer": "  "}, {"q": "relocate", "scope": "global", "answer": {"a": 1}},
+                                 {"q": 3, "scope": "global", "answer": "x"}])
+async def test_update_unknown_is_bad_request(ctx, msg):
+    bank(ctx, config.Answer(q="relocate", answer="No"))
+    r = await call(ctx, "answer_update", **msg)
+    assert r["ok"] is False and r["code"] == "bad_request"
+    assert rows(ctx.home)[0].answer == "No"
+
+
+async def test_delete_removes_only_that_scope(ctx):
+    bank(ctx, config.Answer(q="relocate", answer="No"), config.Answer(q="relocate", answer="Yes", scope="company:acme"))
+    r = await call(ctx, "answer_delete", q="relocate", scope="company:acme")
+    assert r["result"] == {"deleted": True}
+    assert [(a.scope, a.answer) for a in rows(ctx.home)] == [("global", "No")]
+    r = await call(ctx, "answer_delete", q="relocate", scope="company:acme")
+    assert r["ok"] is False and r["code"] == "bad_request"

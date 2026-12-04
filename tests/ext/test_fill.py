@@ -8,7 +8,7 @@ GREEN, AMBER, RED = "rgb(22, 163, 74)", "rgb(245, 158, 11)", "rgb(220, 38, 38)"
 
 
 def fields(target):
-    return {f["label"]: f for f in target.evaluate("__jc.snapshot.snapshotFields(document, 0)")}
+    return {f["label"]: f for f in target.evaluate("__jc.snapshot.snapshotFields(document, 0, {probe: true})")}
 
 
 def fill(target, field, value):
@@ -190,10 +190,10 @@ def test_checkbox_group_validated_first_and_consent_left_alone(page_for):
     r = fill(p, group, ["Text me interview reminders", "Carrier pigeon"])
     assert r["ok"] is False and r["error"] == "option not found: Carrier pigeon"
     assert p.evaluate(state) == [True, False, True]
-    # exactly the requested set, except the consent box the user ticked, which stays ticked
-    assert fill(p, group, ["Text me interview reminders"]) == {
-        "id": group["id"], "ok": True, "got": ["Text me interview reminders", "I agree to the privacy policy"]}
-    assert p.evaluate(state) == [False, True, True]
+    # the requested option is ticked; boxes the extension did not tick (the site's, the consent box) stay as they are
+    assert fill(p, group, ["Text me interview reminders"]) == {"id": group["id"], "ok": True,
+        "got": ["Email me job alerts", "Text me interview reminders", "I agree to the privacy policy"]}
+    assert p.evaluate(state) == [True, True, True]
 
 
 def test_consent_option_refused_in_every_kind(page_for):
@@ -401,3 +401,82 @@ def test_scroll_to_field(page_for):
     p.wait_for_function("() => { const r = document.getElementById('input-7').getBoundingClientRect();"
                         " return r.top >= 0 && r.bottom <= innerHeight; }")
     assert p.evaluate("(id) => __jc.mark.scrollToField(id)", "0:999") is False
+
+
+# ---- stopping a fill, and the user's activity (Task 8)
+
+def test_abort_stops_before_the_next_field(page_for):                         # G4
+    p = page_for("lever_apply.html")
+    ids = [f["id"] for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0)") if f["kind"] in ("text", "email", "tel")][:3]
+    out = p.evaluate("""async (ids) => {
+      const items = ids.map((id) => ({id, action: 'fill', value: 'x@y.test', source: 'profile'}));
+      const run = __jc.fill.applyItems(items, {run: 7});
+      __jc.fill.abortRun(7);                       // before the first await resolves
+      return (await run).map((r) => r.state); }""", ids)
+    assert out[0] in ("filled", "failed") and out[1:] == ["stopped", "stopped"]
+    # another run is not affected
+    out = p.evaluate("""(ids) => __jc.fill.applyItems(ids.slice(1).map((id) => ({id, action: 'fill', value: 'a@b.test',
+        source: 'profile'})), {run: 8}).then((r) => r.map((x) => x.state))""", ids)
+    assert out == ["filled", "filled"]
+
+
+def test_focus_needing_fill_waits_while_user_is_in_another_field(page_for):
+    p = page_for("workday_step.html", WORKDAY)
+    by = {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0)")}   # passive: nothing opened
+    p.focus("#input-5")                                                      # the user is typing a name
+    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Canada', source: 'profile'}])",
+                     by["Country"]["id"])
+    assert out == [{"id": by["Country"]["id"], "state": "stopped"}]
+    assert p.evaluate("document.activeElement.id") == "input-5"
+    assert p.evaluate("window.__listboxOpens || 0") == 0
+    # a text field still fills (no focus needed), and with focus on nothing the combobox fills too
+    p.evaluate("document.activeElement.blur()")
+    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Canada', source: 'profile'}])",
+                     by["Country"]["id"])
+    assert out[0]["state"] == "filled"
+
+
+def test_activity_reports_user_typing_not_ours(page_for):
+    p = page_for("lever_apply.html")
+    by = fields(p)
+    p.evaluate("() => { window.__act = []; __jc.fill.watchActivity(document, (id) => window.__act.push(id ?? null)); }")
+    p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Sam', source: 'profile'}])", by["Full name"]["id"])
+    assert p.evaluate("window.__act.length") == 0
+    p.click("input[name=email]")
+    p.keyboard.type("ab")
+    acts = p.evaluate("window.__act")
+    assert len(acts) >= 1 and set(acts) == {by["Email"]["id"]}
+    p.click("h1, h2, h3, p >> nth=0")                                        # a click outside any field: no report
+    assert p.evaluate("window.__act.length") == len(acts)
+
+
+def test_a_click_into_a_text_field_is_not_an_edit(page_for):
+    # clicking (or tabbing) into a text field to read or select it leaves it the extension's to fill; typing takes it
+    p = page_for("lever_apply.html")
+    by = fields(p)
+    email = by["Email"]["id"]
+    p.evaluate("""() => { __jc.fill.trackUserEdits(); window.__act = [];
+      __jc.fill.watchActivity(document, (id, focus) => window.__act.push([id ?? null, !!focus])); }""")
+    p.click("input[name=email]")
+    assert p.evaluate("window.__act") == [[email, True]]            # still reported: a running fill pauses
+    assert not p.evaluate("(id) => __jc.fill.userEdited(id)", email)
+    p.keyboard.type("a")
+    assert p.evaluate("window.__act")[-1] == [email, False]
+    assert p.evaluate("(id) => __jc.fill.userEdited(id)", email)
+
+
+def test_a_fill_never_writes_into_an_element_now_asking_another_question(page_for):
+    # a page that renders its next question into the same element keeps our tag on it: the value is for the old one
+    p = page_for("lever_apply.html")
+    by = fields(p)
+    email = by["Email"]["id"]
+    apply = "(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'sam@example.com', source: 'profile'}])"
+    p.evaluate("""() => document.querySelector('input[name=email]').closest('label')
+      .querySelector('.application-label').firstChild.textContent = 'Referral code'""")
+    out = p.evaluate(apply, email)
+    assert out[0]["state"] == "failed" and out[0]["error"] == "not found"
+    assert p.evaluate("document.querySelector('input[name=email]').value") == ""
+    # the same question (its label only tidied) still fills
+    p.evaluate("""() => document.querySelector('input[name=email]').closest('label')
+      .querySelector('.application-label').firstChild.textContent = 'Email address'""")
+    assert p.evaluate(apply, email)[0]["state"] == "filled"

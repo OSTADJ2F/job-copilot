@@ -143,3 +143,33 @@ async def test_start_application_on_a_linked_tracker_job_and_bad_keys(ctx):
     for bad in ({}, {"key": ""}, {"key": "linkedin:404"}):
         reply = await app.dispatch(ctx, {"id": 2, "type": "start_application", **bad})
         assert reply["ok"] is False and reply["code"] == "bad_request", bad
+
+
+async def test_start_application_without_prepare_starts_no_tailoring(ctx, monkeypatch):
+    prepared = []
+
+    async def fake_prepare(c, job_id):
+        prepared.append(job_id)
+
+    monkeypatch.setattr(documents, "prepare", fake_prepare)
+    store.put_digest(ctx.conn, "linkedin:5", POSTING, {"title": "Dev", "company": "Acme"}, "The posting")
+    reply = await app.dispatch(ctx, {"id": 1, "type": "start_application", "key": "linkedin:5", "prepare": False})
+    jid = reply["result"]["job_id"]
+    assert reply["result"]["status"] == "applying" and db.get_job(ctx.conn, jid)["status"] == "applying"
+    assert prepared == [] and documents.active(ctx, jid) is None
+    bad = await app.dispatch(ctx, {"id": 2, "type": "start_application", "key": "linkedin:5", "prepare": "no"})
+    assert bad["ok"] is False and bad["code"] == "bad_request"
+
+
+async def test_save_without_prepare(ctx, monkeypatch):
+    prepared = []
+
+    async def fake_prepare(c, job_id):
+        prepared.append(job_id)
+
+    monkeypatch.setattr(documents, "prepare", fake_prepare)
+    store.put_digest(ctx.conn, "linkedin:5", POSTING, {"title": "Dev", "company": "Acme"}, "The posting")
+    reply = await app.dispatch(ctx, {"id": 1, "type": "save", "key": "linkedin:5", "prepare": False})
+    assert reply["ok"] and prepared == []
+    reply = await app.dispatch(ctx, {"id": 2, "type": "save", "key": "linkedin:5"})
+    assert prepared == [reply["result"]["job_id"]]                          # the default still prepares

@@ -1,14 +1,15 @@
-import type { CapturedField, FieldKind, StepMessage, SubmitMessage } from "../shared/types";
+import type { CapturedField, Field, FieldKind, StepMessage, SubmitMessage } from "../shared/types";
+import { isApplicationForm } from "./detect";
 import { DOC, userEdited, valuesSet } from "./fill";
 import { norm } from "./labels";
 import { visibleMainText } from "./pagetext";
-import { deepAll, describedField, heldFields, readValue } from "./snapshot";
+import { deepAll, describedField, hasPassword, heldFields, readValue, snapshotNow } from "./snapshot";
 import { CONSENT, CONSENT_QUESTION, groupMembers } from "./widgets";
 
 /*
  * Submit capture (spec §6.6). When the user clicks a submit-type button (or a form submits), every filled value of
  * this document is read and handed to `cb`: with each field's label, kind, the plan source the extension filled it
- * from, whether the user edited it, and its options. It listens in the capture phase and never prevents or
+ * from, whether the user edited it (on the page, or in the panel before the extension wrote it), and its options. It listens in the capture phase and never prevents or
  * stops anything: the user's click goes through. Only trusted events count. A click and the submit event it causes
  * count once. "Next" and "Continue" are not submits. Only a submit of a form that holds tagged fields counts (or, for
  * a button outside any form, a document that holds some): the "Apply now" of a posting and a footer's subscribe form
@@ -18,6 +19,9 @@ import { CONSENT, CONSENT_QUESTION, groupMembers } from "./widgets";
  * (never tagged).
  * A click on Next, Continue, Review or Save and continue (a step of a multi-step form) hands `onStep` what the step
  * holds, by the same rules: it only reads, and it is never a submit.
+ * With `frame` (this frame's ID, once known), a submit click first reads the whole form passively (nothing is
+ * opened; every field is tagged) when the page is an application form and no sign-in, and sends those fields as
+ * `scanned`: an application filled by hand, never scanned, is recorded too.
  * armChange then watches the page for what a confirmation looks like when the site does not navigate: most of its
  * text replaced, or a dialog opening.
  */
@@ -91,7 +95,8 @@ export function capture(doc: Document = document): Omit<SubmitMessage, "kind"> {
     if (isConsent(f.kind, f.label, value)) continue;
     values[id] = value;
     const mine = set.get(id);
-    fields[id] = { label: f.label, kind: f.kind, user_edited: userEdited(id),
+    const editedInPanel = !!mine?.edited && mine.doc === DOC;   // the user's own value, written by the extension
+    fields[id] = { label: f.label, kind: f.kind, user_edited: userEdited(id) || editedInPanel,
       ...(mine?.source && mine.doc === DOC ? { source: mine.source } : {}), ...(f.options?.length ? { options: f.options } : {}) };
   }
   return { doc: DOC, url: doc.location.href, values, fields };
@@ -100,8 +105,15 @@ export function capture(doc: Document = document): Omit<SubmitMessage, "kind"> {
 /** Calls `cb` with what the frame holds each time the user submits, and `onStep` each time the user moves a multi-step
  *  form on (see above). Returns stop. */
 export function watchSubmit(cb: (m: Omit<SubmitMessage, "kind">) => void, doc: Document = document,
-  onStep?: (m: Omit<StepMessage, "kind">) => void): () => void {
+  onStep?: (m: Omit<StepMessage, "kind">) => void, frame?: () => number | undefined): () => void {
   let last = -Infinity;
+  let scanned: Field[] | undefined;
+  /** The passive scan, once per submit (a click and the submit event it causes). */
+  const scan = (): void => {
+    if (Date.now() - last < ONCE_MS) return;
+    const n = frame?.();
+    scanned = n !== undefined && isApplicationForm(doc, doc.location.href) && !hasPassword(doc) ? snapshotNow(doc, n) : undefined;
+  };
   /** `held`: the document held tagged fields, perhaps none left: a submit with nothing captured counts. */
   const fire = (held = false): void => {
     const now = Date.now();
@@ -110,7 +122,8 @@ export function watchSubmit(cb: (m: Omit<SubmitMessage, "kind">) => void, doc: D
     const empty = !Object.keys(m.fields).length;
     if (empty && !held) return;
     last = now;
-    cb(empty ? { ...m, held: true } : m);
+    const out = empty ? { ...m, held: true } : m;
+    cb(scanned?.length ? { ...out, scanned } : out);
   };
   // a review step: a button that says submit, in a document that held tagged fields and shows none now (a submit button
   // of another form while ours still shows, a newsletter box's, is none of ours)
@@ -121,6 +134,7 @@ export function watchSubmit(cb: (m: Omit<SubmitMessage, "kind">) => void, doc: D
     const path = e.composedPath();
     const button = submitButton(path);
     if (button) {
+      scan();
       if (holdsFields(button, doc)) fire();
       else if (says(button)) fire(true);
       return;
@@ -136,6 +150,7 @@ export function watchSubmit(cb: (m: Omit<SubmitMessage, "kind">) => void, doc: D
     if (!e.isTrusted || navigator.userActivation?.isActive === false) return;
     const by =(e as SubmitEvent).submitter;
     if (by && NOT_SUBMIT_TEXT.test(labelOf(by))) return;
+    scan();
     if (holdsFields(e.target instanceof Element ? e.target : null, doc)) fire();
     else if (says(by)) fire(true);
   };

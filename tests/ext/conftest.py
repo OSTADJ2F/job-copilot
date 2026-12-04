@@ -42,3 +42,33 @@ def page_for(browser, dom_bundle):
 
     yield make
     ctx.close()
+
+
+@pytest.fixture
+def panel_page(browser, dom_bundle):
+    """The panel as the gallery mounts it: `panel_page("empty")` opens gallery.html?state=empty, whose fake
+    chrome.runtime.connect replays that canned PanelPush and records what the panel posts in window.__sent.
+    `kit=True` also renders the component kit (#kit)."""
+    ctx = browser.new_context()
+    files = {"gallery.html": EXT / "src" / "dev" / "gallery.html", "gallery.js": EXT / "test-dist" / "gallery.js",
+             "panel.js": EXT / "test-dist" / "panel.js", "tokens.css": EXT / "src" / "ui" / "tokens.css"}
+    types = {".html": "text/html", ".js": "text/javascript", ".css": "text/css"}
+
+    def serve(route):
+        name = route.request.url.split("?", 1)[0].rsplit("/", 1)[-1]
+        path = files.get(name)
+        if path is None:
+            return route.fulfill(status=404, body="")
+        route.fulfill(status=200, content_type=types[path.suffix], body=path.read_text(encoding="utf-8"))
+
+    ctx.route("https://panel.test/**", serve)
+
+    def make(state, kit=False):
+        page = ctx.new_page()
+        page.goto(f"https://panel.test/gallery.html?state={state}{'&kit=1' if kit else ''}")
+        page.wait_for_selector("#app", state="attached", timeout=5000)
+        page.wait_for_function("window.__sent.length > 0", timeout=5000)     # the hello, so the push is on its way
+        return page
+
+    yield make
+    ctx.close()

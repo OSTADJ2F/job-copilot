@@ -24,10 +24,12 @@ def fill(n, value, source="profile", **kw):
 
 
 async def plan(ctx, fields, items, shorten=()):
-    """Run fill_plan with Claude scripted to reply `items`; return the checked items by id."""
+    """Run fill_plan with Claude scripted to reply `items`; return the checked items by id (each item's category,
+    always one of the ten, is checked here and taken off)."""
     ctx.runner = FakeRunner({"fill_plan": [{"items": items}], "fill_shorten": list(shorten)})
     out = await fp.fill_plan(ctx, ctx.job_id, fields)
     assert [i["id"] for i in out] == [f["id"] for f in fields]
+    assert all(i.pop("category") in fp.CATEGORIES for i in out)
     return {i["id"]: i for i in out}
 
 
@@ -467,7 +469,7 @@ async def test_handler_rejects_bad_requests(ctx_job):
         assert reply["ok"] is False and reply["code"] == "bad_request", msg
     reply = await app.dispatch(ctx_job, {"id": 2, "type": "fill_plan", "job_id": ctx_job.job_id, "fields": []})
     assert reply["result"] == {"items": [], "counts": {"fill": 0, "ask_user": 0, "leave": 0, "inferred": 0,
-                                                       "drafted": 0}}
+                                                       "drafted": 0}, "cached": []}
 
 
 # ---- field_fix
@@ -535,3 +537,64 @@ async def test_field_fix_rejects_bad_requests(ctx_job):
 
 async def test_prompt_says_another_companys_free_text_is_context_only(ctx_job):
     assert "scoped to another company is only context" in await prompt_of(ctx_job)
+
+
+# ---- chosen fields, the rest of the form as context
+
+async def test_targets_limit_items_and_split_prompt(ctx_job):
+    fields = [field(1, label="Name", value="Sam"), field(2, label="Why us?"), field(3, label="City", value="Toronto")]
+    ctx_job.runner = FakeRunner({"fill_plan": [{"items": [fill(2, "Because.", "drafted")]}]})
+    out = await fp.fill_plan(ctx_job, ctx_job.job_id, fields, targets=["0:2"])
+    assert [i["id"] for i in out] == ["0:2"] and out[0]["value"] == "Because."
+    prompt = ctx_job.runner.calls[0][1]
+    assert [f["id"] for f in json.loads(block(prompt, "fields"))] == ["0:2"]
+    context = json.loads(block(prompt, "context_fields"))
+    assert [(f["id"], f["value"]) for f in context] == [("0:1", "Sam"), ("0:3", "Toronto")]
+    assert 'Plan only the fields in "fields". The fields in "context_fields" are the rest of the form, for context; '            "never return an item for them." in prompt
+
+
+async def test_item_for_a_context_field_is_dropped(ctx_job):
+    fields = [field(1, label="Name"), field(2, label="Why us?")]
+    ctx_job.runner = FakeRunner({"fill_plan": [{"items": [fill(1, "Sam"), fill(2, "Because.", "drafted")]}]})
+    out = await fp.fill_plan(ctx_job, ctx_job.job_id, fields, targets=["0:2"])
+    assert [i["id"] for i in out] == ["0:2"]
+
+
+async def test_targets_that_name_no_field_plan_nothing(ctx_job):
+    ctx_job.runner = FakeRunner({"fill_plan": []})
+    assert await fp.fill_plan(ctx_job, ctx_job.job_id, [field(1)], targets=["0:9"]) == []
+    assert ctx_job.runner.calls == []                                     # no Claude call for nothing to plan
+
+
+async def test_category_defaults_to_other(ctx_job):
+    fields = [field(1), field(2), field(3, "file", "Resume")]
+    ctx_job.runner = FakeRunner({"fill_plan": [{"items": [fill(1, "x"), fill(2, "y", category="nonsense"),
+                                                          {"id": "0:3", "action": "leave"}]}]})
+    out = await fp.fill_plan(ctx_job, ctx_job.job_id, fields)
+    assert [i["category"] for i in out] == ["other", "other", "other"]
+
+
+async def test_category_passes_through(ctx_job):
+    fields = [field(1, "select", "Gender", options=["Woman", "I don't wish to answer"]), field(2, "file", "Resume")]
+    ctx_job.runner = FakeRunner({"fill_plan": [{"items": [fill(1, "I don't wish to answer", category="eeo"),
+                                                          {"id": "0:2", "action": "leave", "category": "document"}]}]})
+    out = await fp.fill_plan(ctx_job, ctx_job.job_id, fields)
+    assert [i["category"] for i in out] == ["eeo", "document"]
+    assert all(set(fpr.FILL_SCHEMA["properties"]["items"]["items"]["properties"]["category"]["enum"]) >= {c}
+               for c in fp.CATEGORIES)
+
+
+async def test_no_targets_plans_everything(ctx_job):
+    fields = [field(1), field(2)]
+    ctx_job.runner = FakeRunner({"fill_plan": [{"items": [fill(1, "x"), fill(2, "y")]}]})
+    out = await fp.fill_plan(ctx_job, ctx_job.job_id, fields)
+    assert [i["id"] for i in out] == ["0:1", "0:2"]
+    assert "context_fields" not in ctx_job.runner.calls[0][1]
+
+
+async def test_handler_passes_targets_and_rejects_bad_ones(ctx_job):
+    ctx_job.runner = FakeRunner({"fill_plan": [{"items": [fill(2, "y")]}]})
+    r = await fp.fill_plan_handler(ctx_job, {"job_id": ctx_job.job_id, "fields": [field(1), field(2)], "targets": ["0:2"]})
+    assert [i["id"] for i in r["items"]] == ["0:2"]
+    with pytest.raises(HelperError):
+        await fp.fill_plan_handler(ctx_job, {"job_id": ctx_job.job_id, "fields": [field(1)], "targets": "0:1"})

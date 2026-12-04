@@ -3,13 +3,15 @@ flow (asked for at plan time, text through the frame's fill, a PDF through the r
 item for the field dropped), and the panel's section. Fake helper, frames and panel; no file dialog ever opens."""
 import pytest
 
+from tests.ext.bg_harness import say_form
+from tests.ext.orch_harness import HARNESS as ORCH, show
 from tests.ext.test_upload import AMBER, FAKE_BACKGROUND_CHROME, PANEL, SAY, STARTED, fld, form, mark, no_file_dialog
 
 LETTER = "Dear Hiring Team,\n\nAcme needs a Python developer.\n\nI would be glad to talk."
 
 
 def fields(p):
-    return {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0)")}
+    return {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0, {probe: true})")}
 
 
 # ---- which field is the cover letter
@@ -98,45 +100,6 @@ def test_one_upload_for_both_takes_the_resume_and_never_the_cover_letter(page_fo
 
 # ---- the background (fake helper and frames)
 
-HARNESS = """(cfg) => {
-  const log = {asks: [], fills: [], attaches: [], order: []};
-  window.__cfg = cfg; window.__log = log;
-  const ask = async (type, payload) => {
-    log.asks.push([type, payload]); log.order.push(type);
-    let r = (window.__cfg.replies || {})[type];
-    if (Array.isArray(r)) r = r.shift();
-    if (r === undefined) throw Object.assign(new Error('internal: no reply for ' + type), {code: 'internal'});
-    if (r.error) throw Object.assign(new Error(r.code + ': ' + r.error), {code: r.code});
-    if (type === 'fill_plan') return {items: payload.fields.map((f) => f.kind === 'file'
-      ? {id: f.id, action: 'leave'} : {id: f.id, action: 'fill', value: 'PLAN', source: 'profile'})};
-    return r;
-  };
-  let apps, covers;
-  const resumes = new __jc.bgResume.Resumes({
-    ask,
-    send: async (tab, frame, cmd) => { log.attaches.push([tab, frame, cmd]); log.order.push(cmd.kind);
-      const r = window.__cfg.attach; return typeof r === 'function' ? r(cmd) : r === undefined ? true : r; },
-    job: (tab) => apps.job(tab), frames: (tab) => apps.frames(tab), amend: (tab, fn) => apps.amend(tab, fn),
-    changed: () => {},
-  });
-  const fill = async (tab, frame, doc, items) => { log.order.push('fill'); log.fills.push([frame, doc, items]);
-    await window.__fillGate;
-    return items.map((i) => ({id: i.id, state: (window.__cfg.states || {})[i.id] || 'filled', ...((window.__cfg.errors || {})[i.id] || {})})); };
-  covers = new __jc.bgCover.Covers({
-    ask, fill, attach: (tab, job, field, doc) => resumes.attachCover(tab, job, field, doc),
-    job: (tab) => apps.job(tab), frames: (tab) => apps.frames(tab), changed: () => {},
-  });
-  apps = new __jc.bg.AppSessions({
-    ask, fill, openerPosting: async () => null, ownPosting: async () => ({key: 'url:a'}), changed: () => {},
-    autoFill: () => true,
-    linked: (tab, job) => resumes.linked(tab, job),
-    beforePlan: (tab, job, frames) => { covers.onPlan(tab, job, frames); return resumes.beforePlan(tab, job, frames); },
-  });
-  window.__apps = apps; window.__covers = covers;
-  window.__view = (tab) => covers.decorate(tab, resumes.decorate(tab, apps.view(tab)));
-  window.__until = async (cond) => { for (let i = 0; !cond(); i++) { if (i > 400) throw new Error('timed out');
-    await new Promise((r) => setTimeout(r, 5)); } };
-}"""
 TEXT = {"text": LETTER, "words": 15}
 RESUME = fld("0:0", "Resume/CV", "file", accept=".pdf,.doc,.docx")
 NAME = fld("0:1", "First Name")
@@ -146,14 +109,16 @@ READY = {"state": "ready", "changes": 0, "edits": [], "reorders": []}
 
 
 def harness(page_for, replies=None, **cfg):
+    """The orchestrator in Auto mode (the cover letter goes in by itself), wired as background.ts does."""
     p = page_for("plain_article.html")
-    p.evaluate(HARNESS, {"replies": {"start_application": STARTED, "fill_plan": "computed", "resume_diff": READY,
-                                     "cover_letter": TEXT, **(replies or {})}, **cfg})
+    p.evaluate(ORCH, {"preset": "auto", "behaviour": {"pageChanges": "fill"}, "docs": True, "value": "PLAN",
+                      "replies": {"start_application": STARTED, "fill_plan": "computed", "resume_diff": READY,
+                                  "link": {"found": False}, "cover_letter": TEXT, **(replies or {})}, **cfg})
     return p
 
 
 def on_form(p, msg, tab=7):
-    p.evaluate("([t, m]) => window.__apps.onForm(t, m.frame, m)", [tab, msg])
+    show(p, msg["frame"], msg, tab)
 
 
 def asks(p, kind):
@@ -326,7 +291,7 @@ def test_background_wiring_for_the_cover_letter(page_for, dom_bundle):
     p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
     p.evaluate(PANEL)
     p.evaluate(SAY, [{"kind": "page", "url": url, "text": "Backend Developer at Acme", "jsonld": [], "hint": None}, 0])
-    p.evaluate(SAY, [form([fld("3:0", "First Name"), fld("3:1", "Cover Letter", "textarea")], doc="dX", frame=3) | {"url": url}, 3])
+    say_form(p, form([fld("3:0", "First Name"), fld("3:1", "Cover Letter", "textarea")], doc="dX", frame=3) | {"url": url}, 3)
     p.wait_for_function("window.__pushes.at(-1).app?.cover?.delivered")
     fills = [c for _, _, c in p.evaluate("window.__toFrames") if c["kind"] == "fill"]
     mine = [i for c in fills for i in c["items"] if i["id"] == "3:1"]
@@ -344,133 +309,13 @@ def test_background_wiring_for_the_cover_letter(page_for, dom_bundle):
         p.wait_for_function("window.__pushes.at(-1).app.cover.state === 'ready'")
 
 
-# ---- the panel's section
-
-SECTION = """([c, extra]) => { window.__said = [];
-  const box = __jc.panelCover.coverSection(c, 7, 42, (m) => window.__said.push(m));
-  document.body.replaceChildren(box);
-  return document.body.innerText; }"""
-
-
-def section(p, c):
-    return p.evaluate(SECTION, [c, None])
-
-
-def said(p):
-    return p.evaluate("window.__said")
-
-
-def view(**kw):
-    return {"state": "none", "mode": "text", "field": False, **kw}
-
-
-def test_panel_write_button_and_the_letter(page_for):
-    p = page_for("plain_article.html")
-    assert "Cover letter" in section(p, view())
-    p.get_by_role("button", name="Write cover letter").click()
-    assert said(p) == [{"kind": "cover_write", "tabId": 7}]
-    assert p.get_by_role("button", name="Edit").count() == 0
-    text = section(p, view(state="ready", text="Hi <b>there</b>,\n\nSecond paragraph.", words=4, delivered="Filled into the form",
-                           field=True))
-    assert "Hi <b>there</b>," in text and "4 words" in text and "Filled into the form" in text
-    assert p.locator("b").count() == 0                                       # text only, never markup
-    assert p.get_by_role("button", name="Write cover letter").count() == 0
-    p.get_by_role("button", name="Regenerate").click()
-    assert said(p) == [{"kind": "cover_regenerate", "tabId": 7}]
-
-
-@pytest.mark.parametrize("c, shows", [
-    (view(state="writing"), "Writing the cover letter…"),
-    (view(state="failed", code="cover_unsupported", error="couldn't write a cover letter without unsupported claims"),
-     "Cover letter: couldn't write a cover letter without unsupported claims"),
-    (view(state="failed", code="usage_limit", error="Claude usage limit reached", reset_at="2026-12-02T15:00:00+00:00"),
-     "resets 2026-12-02T15:00:00+00:00"),
-    (view(state="ready", text="Letter.", words=1, deliverError="You've already changed that field, so it was left alone"),
-     "You've already changed that field, so it was left alone"),
-    (view(state="ready", text="Letter.", words=1, delivered="Attached Sam Rivera - Cover Letter.pdf", mode="file", field=True),
-     "Attached Sam Rivera - Cover Letter.pdf"),
-])
-def test_panel_cover_states(page_for, c, shows):
-    p = page_for("plain_article.html")
-    assert shows in section(p, c)
-    busy = c["state"] == "writing"
-    for name in ("Write cover letter", "Edit", "Regenerate"):
-        for b in p.get_by_role("button", name=name).all():
-            assert b.is_disabled() == busy
-
-
-def test_panel_failed_with_no_letter_offers_write_again(page_for):
-    p = page_for("plain_article.html")
-    section(p, view(state="failed", error="tailor: bad reply"))
-    p.get_by_role("button", name="Write cover letter").click()
-    assert said(p) == [{"kind": "cover_write", "tabId": 7}]
-
-
-RENDER = """([c]) => { const box = __jc.panelCover.coverSection(c, 7, 42, (m) => window.__said.push(m));
-  document.body.replaceChildren(box); return document.body.innerText; }"""          # a push rebuilds the panel
-
-
-def test_panel_edit_and_save(page_for):
-    p = page_for("plain_article.html")
-    c = view(state="ready", text=LETTER, words=15)
-    section(p, c)
-    p.get_by_role("button", name="Edit").click()
-    area = p.locator("textarea")
-    assert area.input_value() == LETTER
-    area.fill("My own letter.\n\nSecond.  ")
-    p.evaluate(RENDER, [c])
-    assert p.locator("textarea").input_value() == "My own letter.\n\nSecond.  "   # the draft survives a push
-    p.get_by_role("button", name="Save").click()
-    assert said(p) == [{"kind": "cover_save", "tabId": 7, "text": "My own letter.\n\nSecond.  "}]
-    assert p.locator("textarea").count() == 0
-    # the draft stays on screen until a push shows it as the letter, whatever pushes come first
-    text = p.evaluate(RENDER, [c])
-    assert "Saving your letter…" in text and "My own letter." in text and p.get_by_role("button", name="Edit").count() == 0
-    text = p.evaluate(RENDER, [view(state="writing", busy=True, text=LETTER, words=15)])
-    assert "Saving your letter…" in text and "Writing the cover letter…" not in text
-    text = p.evaluate(RENDER, [view(state="ready", busy=True, text="My own letter.\n\nSecond.", words=4)])   # saved
-    assert "Saving" not in text and "4 words" in text and p.get_by_role("button", name="Edit").count() == 1
-    p.get_by_role("button", name="Edit").click()                              # the draft is gone: the saved letter
-    assert p.locator("textarea").input_value() == "My own letter.\n\nSecond."
-    p.locator("textarea").fill("   ")
-    assert p.get_by_role("button", name="Save").is_disabled()
-    p.get_by_role("button", name="Cancel").click()
-    assert p.locator("textarea").count() == 0 and len(said(p)) == 1
-
-
-def test_panel_a_save_that_fails_gives_the_draft_back(page_for):
-    p = page_for("plain_article.html")
-    c = view(state="ready", text=LETTER, words=15)
-    section(p, c)
-    p.get_by_role("button", name="Edit").click()
-    p.locator("textarea").fill("Mine, unsaved.")
-    p.get_by_role("button", name="Save").click()
-    p.evaluate(RENDER, [view(state="failed", text=LETTER, words=15, error="the helper stopped", busy=False)])
-    assert p.locator("textarea").count() == 0                                 # a push from before the request began
-    p.evaluate(RENDER, [view(state="writing", busy=True, text=LETTER)])        # it began
-    p.evaluate(RENDER, [view(state="failed", text=LETTER, words=15, error="the helper stopped")])
-    assert p.locator("textarea").input_value() == "Mine, unsaved."           # it began and failed: the draft is back
-    assert p.get_by_role("button", name="Save").is_enabled()
-
-
-def test_panel_regenerate_waits_while_a_request_is_in_flight(page_for):
-    p = page_for("plain_article.html")
-    section(p, view(state="ready", text=LETTER, words=15, busy=True))
-    assert p.get_by_role("button", name="Regenerate").is_disabled() and p.get_by_role("button", name="Edit").is_enabled()
-    p.get_by_role("button", name="Edit").click()                              # a Save stays possible: it is queued
-    assert p.get_by_role("button", name="Save").is_enabled()
-    p.get_by_role("button", name="Cancel").click()
-    section(p, view(state="none", busy=True))
-    assert p.get_by_role("button", name="Write cover letter").is_disabled()
-
-
 # ---- a Save or Regenerate during a request is queued, never dropped
 
 def test_a_save_during_a_request_is_applied_afterwards(page_for):
     mine = {"text": "Mine.\n\nTwo.", "words": 2}
     p = harness(page_for, replies={"cover_letter": [TEXT, mine]})
     p.evaluate("() => { window.__fillGate = new Promise((r) => { window.__open = r; }); }")     # the first delivery hangs
-    p.evaluate("([t, m]) => { window.__apps.onForm(t, m.frame, m); }", [7, form([NAME, COVER_AREA])])   # not awaited: the gate holds it
+    p.evaluate("([t, m]) => { __show(t, m.frame, m); }", [7, form([NAME, COVER_AREA])])   # not awaited: the gate holds it
     try:
         p.evaluate("(c) => __until(() => eval(c))", "window.__log.fills.some(([, , items]) => items.some((i) => i.id === '0:2'))")
         cover = p.evaluate("window.__view(7).cover")

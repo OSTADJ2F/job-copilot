@@ -1,6 +1,6 @@
 import type { AppJob, AppView, RecordView, StepMessage, SubmitMessage } from "../shared/types";
 import { APPLIED_STATUSES } from "../shared/status";
-import { toTabError } from "./session";
+import { toTabError } from "./util";
 import { Steps } from "./steps";
 
 /*
@@ -45,6 +45,9 @@ export interface RecordDeps {
   changed(tabId: number): void;
   /** The job is applied now (what is cached about its start is stale). */
   applied?(job: AppJob): void;
+  /** A submit that carries what a passive scan read: its fields go into the tab's form now (docs() has its document
+   *  at once), and the application starts if it has not; resolves with the tab's job. */
+  submitted?(tabId: number, frameId: number, m: SubmitMessage): Promise<AppJob | null>;
   now?(): number;
 }
 
@@ -75,6 +78,8 @@ const submitUrl = (caps: SubmitMessage[], frames: number[]): string => caps[Math
 export class Records {
   private tabs = new Map<number, TabRecord>();
   private steps = new Steps();
+  /** Tabs whose application is starting at a submit: the submits, and the pages after them, wait for the job. */
+  private starting = new Map<number, { subs: [number, SubmitMessage][]; later: (() => void)[] }>();
 
   constructor(private readonly deps: RecordDeps) {}
 
@@ -114,8 +119,25 @@ export class Records {
     this.steps.drop(tabId);
   }
 
-  /** A frame of the tab reported the user's submit. */
+  /** A frame of the tab reported the user's submit. One that carries a passive scan's fields may be the first the tab
+   *  hears of the form (filled by hand): its fields go in, and when the tab has no job yet it waits for the
+   *  application to start (the pages after it too). */
   onSubmit(tabId: number, frameId: number, m: SubmitMessage): void {
+    const linked = m.scanned?.length ? this.deps.submitted?.(tabId, frameId, m) : undefined;
+    const w = this.starting.get(tabId);
+    if (w) { w.subs.push([frameId, m]); return; }
+    if (!linked || this.deps.job(tabId)) { this.take(tabId, frameId, m); return; }
+    const wait = { subs: [[frameId, m]] as [number, SubmitMessage][], later: [] as (() => void)[] };
+    this.starting.set(tabId, wait);
+    void linked.catch(() => null).then(() => {
+      if (this.starting.get(tabId) !== wait) return;   // the tab closed meanwhile
+      this.starting.delete(tabId);
+      for (const [f, s] of wait.subs) this.take(tabId, f, s);
+      for (const ev of wait.later) ev();
+    });
+  }
+
+  private take(tabId: number, frameId: number, m: SubmitMessage): void {
     const job = this.jobFor(tabId, m, m.held === true);
     if (!job) return;
     const rec = this.record(tabId, job);
@@ -148,6 +170,8 @@ export class Records {
   /** A frame navigated: the next page of the top frame, or of a frame that sent a capture, may be the confirmation
    *  (unless the user went there by hand or came back to it). */
   onCommitted(tabId: number, frameId: number, transitionType?: string, qualifiers: string[] = []): void {
+    const w = this.starting.get(tabId);
+    if (w) { w.later.push(() => this.onCommitted(tabId, frameId, transitionType, qualifiers)); return; }
     const rec = this.tabs.get(tabId);
     if (!rec || !(frameId === 0 || rec.sent.has(frameId))) return;
     if (NOT_OUTCOMES.has(transitionType ?? "") || qualifiers.includes("forward_back") || qualifiers.includes("from_address_bar")) return;
@@ -156,6 +180,8 @@ export class Records {
 
   /** A frame reported a big change of its page. */
   onChanged(tabId: number, text: string): void {
+    const w = this.starting.get(tabId);
+    if (w) { w.later.push(() => this.onChanged(tabId, text)); return; }
     void this.check(tabId, () => Promise.resolve(text));
   }
 
@@ -249,10 +275,11 @@ export class Records {
     const recent = (t?: number): boolean => t !== undefined && this.now() - t < TELL_MS;
     const now = this.deps.job(tabId);
     if (!(rec.view.applied && recent(rec.appliedAt)) && !((!now || now.job_id === rec.job.job_id) && recent(rec.active))) return null;
-    return { status: "idle", amber: [], red: [], questions: [], autoFill: true, job: rec.job, record: rec.view };
+    return { status: "idle", amber: [], red: [], questions: [], job: rec.job, record: rec.view };
   }
 
   remove(tabId: number): void {
+    this.starting.delete(tabId);
     const rec = this.tabs.get(tabId);
     if (rec) void this.flush(rec);   // what the user sent is recorded even if the tab closes at once
     this.tabs.delete(tabId);
