@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import type { CoverView, PanelCommand } from "../../shared/types";
 import { Button } from "../../ui/components/Button";
+import { HELPER_OFF } from "../states";
 import { Card } from "../../ui/components/Card";
 
 /*
@@ -21,7 +22,10 @@ function Failure({ c }: { c: CoverView }) {
     : c.error || "It failed"}</p>;
 }
 
-export function CoverCard({ c, tabId, jobId, send }: { c: CoverView; tabId: number; jobId: number; send: (m: PanelCommand) => void }) {
+export function CoverCard({ c, tabId, jobId, send, offline }: {
+  c: CoverView; tabId: number; jobId: number; send: (m: PanelCommand) => void; offline?: boolean;
+}) {
+  const claude = (busy: boolean) => (offline ? { disabled: true, title: HELPER_OFF } : { disabled: busy });
   const [, redraw] = useState(0);
   const again = () => redraw((n) => n + 1);
   const writing = c.state === "writing";
@@ -62,7 +66,7 @@ export function CoverCard({ c, tabId, jobId, send }: { c: CoverView; tabId: numb
         {c.deliverError && <p class="error">{c.deliverError}</p>}
         <div class="card-row">
           <Button kind="ghost" disabled={writing} onClick={() => { drafts.set(jobId, { text: c.text ?? "", sending: false }); again(); }}>Edit</Button>
-          <Button kind="ghost" disabled={writing || !!c.busy} onClick={() => send({ kind: "cover_regenerate", tabId })}>Regenerate</Button>
+          <Button kind="ghost" {...claude(writing || !!c.busy)} onClick={() => send({ kind: "cover_regenerate", tabId })}>Regenerate</Button>
           {c.field && c.mode === "text" && (
             <Button kind="secondary" disabled={writing || !!c.busy} onClick={() => send({ kind: "cover_write", tabId })}>Put in the form</Button>
           )}
@@ -75,7 +79,7 @@ export function CoverCard({ c, tabId, jobId, send }: { c: CoverView; tabId: numb
         {writing && <p class="muted">Writing the cover letter…</p>}
         {c.state === "failed" && <Failure c={c} />}
         {!writing && c.field && <p class="muted">{c.mode === "file" ? "The form takes a cover letter file." : "The form has a cover letter field."}</p>}
-        <Button kind="primary" disabled={writing || !!c.busy} onClick={() => send({ kind: "cover_write", tabId })}>Write cover letter</Button>
+        <Button kind="primary" {...claude(writing || !!c.busy)} onClick={() => send({ kind: "cover_write", tabId })}>Write cover letter</Button>
       </>
     );
   }

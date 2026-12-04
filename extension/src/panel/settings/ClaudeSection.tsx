@@ -1,5 +1,5 @@
 import { isClaudeModel, type PanelCommand, type PanelPush } from "../../shared/types";
-import { localTime } from "../views/PageView";
+import { localTime } from "../states";
 import { Row, Section } from "./common";
 
 export function ClaudeSection({ push, send }: { push: PanelPush; send: (c: PanelCommand) => void }) {

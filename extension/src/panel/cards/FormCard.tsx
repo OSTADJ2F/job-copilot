@@ -2,6 +2,7 @@ import { useState } from "preact/hooks";
 import type { Category } from "../../shared/settings";
 import type { AppQuestion, EntryView, FormView, PanelCommand, PanelPush, UserCommand } from "../../shared/types";
 import { Button } from "../../ui/components/Button";
+import { HELPER_OFF } from "../states";
 import { Card } from "../../ui/components/Card";
 import { Menu } from "../../ui/components/Menu";
 import { ProgressBar } from "../../ui/components/ProgressBar";
@@ -65,6 +66,8 @@ export function FormCard({ push, send }: { push: PanelPush; send: (c: PanelComma
     <Card title="Form" collapsible>
       <div class="form-actions">
         <Button kind="secondary" icon="scan" disabled={busy} onClick={() => cmd("scan")}>Scan</Button>
+        <Button kind="secondary" disabled={busy || !push.connected} title={push.connected ? undefined : HELPER_OFF}
+          onClick={() => cmd("suggest")}>Suggest</Button>
         <div class="split">
           <Button kind="primary" disabled={busy || !n} onClick={() => cmd("fill_selected")}>{`Fill selected (${n})`}</Button>
           <Menu iconOnly label="More ways to fill" items={[

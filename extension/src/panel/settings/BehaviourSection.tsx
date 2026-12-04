@@ -6,7 +6,7 @@ import { Segmented } from "../../ui/components/Segmented";
 import { Toggle } from "../../ui/components/Toggle";
 import { behaviourPatch, MODE_OPTIONS, Row, Section, type Scope } from "./common";
 
-const PRESET_CARDS: { preset: PresetName; title: string; line: string }[] = [
+export const PRESET_CARDS: { preset: PresetName; title: string; line: string }[] = [
   { preset: "manual", title: "Manual", line: "Reads a form only when you press Scan; suggests values; fills when you ask." },
   { preset: "assist", title: "Assist", line: "Reads forms by itself and suggests values; fills when you ask." },
   { preset: "auto", title: "Auto", line: "Reads, suggests and fills empty fields by itself; attaches your résumé." },

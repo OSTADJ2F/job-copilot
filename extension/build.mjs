@@ -17,9 +17,10 @@ if (process.argv.includes("--test")) {
   mkdirSync("dist", { recursive: true });
   await build({
     ...common,
-    entryPoints: { background: "src/background.ts", content: "src/content/index.ts", panel: "src/panel/panel.ts" },
+    entryPoints: { background: "src/background.ts", content: "src/content/index.ts", panel: "src/panel/main.tsx" },
     outdir: "dist",
   });
   cpSync("manifest.json", "dist/manifest.json");
   for (const f of readdirSync("static")) cpSync(`static/${f}`, `dist/${f}`);
+  cpSync("src/ui/tokens.css", "dist/tokens.css");
 }

@@ -209,3 +209,14 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: var(--t2) var(-
 .shortcuts td { padding: var(--s1) var(--s2) var(--s1) 0; }
 kbd { font: var(--t1) var(--mono); padding: 1px var(--s1); border: 1px solid var(--border); border-radius: 4px; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+/* ---- Jobs view and first run (Task 24) */
+.jobs-view { display: flex; flex-direction: column; gap: var(--s2); }
+.jobs-filters { display: flex; gap: var(--s2); align-items: flex-end; flex-wrap: wrap; }
+.jobs-filters .field { flex: 1 1 140px; }
+ul.jobs { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: var(--s2); }
+li.job { border: 1px solid var(--border); border-radius: var(--r2); padding: var(--s2); display: flex;
+  flex-direction: column; gap: 6px; }
+li.job .meta { margin: 0; }
+li.job .note-box { width: 100%; box-sizing: border-box; font: inherit; }
+.first-run { margin: var(--s2) 0; }

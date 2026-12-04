@@ -1,9 +1,9 @@
-import type { PanelPush } from "../shared/types";
-import { Banner } from "../ui/components/Banner";
-import { Button } from "../ui/components/Button";
 import { EmptyState } from "../ui/components/EmptyState";
 import { Dock } from "./dock/Dock";
+import { FirstRun } from "./FirstRun";
 import { Header } from "./Header";
+import { Notices } from "./states";
+import { JobsView } from "./views/JobsView";
 import { PageView } from "./views/PageView";
 import { SettingsView } from "./views/SettingsView";
 import type { PanelConnection, PanelStore, View } from "./store";
@@ -13,25 +13,7 @@ const TABS: { view: View; label: string }[] = [
   { view: "settings", label: "Settings" },
 ];
 
-/** The notices above the views: the helper is gone, the site is off, the tab is paused. */
-function Notices({ push, conn }: { push: PanelPush; conn: PanelConnection }) {
-  if (!push.connected) {
-    return <Banner tone="err">Helper not connected — run <code>jf helper-install</code>, then reload the extension</Banner>;
-  }
-  if (push.host && push.behaviour && !push.behaviour.enabled) {
-    return (
-      <Banner action={<Button kind="primary"
-        onClick={() => conn.send({ kind: "settings_patch", patch: { scope: "preset", host: push.host, preset: "manual" } })}>Turn on</Button>}>
-        Job Copilot is off on {push.host}
-      </Banner>
-    );
-  }
-  if (push.paused) return <Banner tone="warn">Paused on this tab — nothing is read or filled until you resume.</Banner>;
-  return null;
-}
-
-// The views until their own tasks build them (Jobs: 24, Answers: 31).
-function JobsView() { return <EmptyState title="Your jobs">Your saved jobs show here.</EmptyState>; }
+// The Answers view until Task 31 builds it.
 function AnswersView() { return <EmptyState title="Your answers">The answers you saved show here.</EmptyState>; }
 
 export function Shell({ store, conn }: { store: PanelStore; conn: PanelConnection }) {
@@ -48,6 +30,7 @@ export function Shell({ store, conn }: { store: PanelStore; conn: PanelConnectio
     <main id="app" data-connected={String(push.connected)}>
       <Header push={push} conn={conn} />
       <Notices push={push} conn={conn} />
+      {push.settings && !push.settings.onboarded && <FirstRun settings={push.settings} conn={conn} />}
       <nav class="tabs" role="tablist" aria-label="Views" onKeyDown={pick}>
         {TABS.map((t) => (
           <button type="button" role="tab" id={`tab-${t.view}`} aria-selected={t.view === view} aria-controls="view"
@@ -55,7 +38,7 @@ export function Shell({ store, conn }: { store: PanelStore; conn: PanelConnectio
         ))}
       </nav>
       <section id="view" class="view" role="tabpanel" aria-labelledby={`tab-${view}`}>
-        {view === "page" ? <PageView push={push} conn={conn} /> : view === "jobs" ? <JobsView /> : view === "answers" ? <AnswersView /> : <SettingsView push={push} conn={conn} />}
+        {view === "page" ? <PageView push={push} conn={conn} /> : view === "jobs" ? <JobsView conn={conn} /> : view === "answers" ? <AnswersView /> : <SettingsView push={push} conn={conn} />}
       </section>
       <div id="dock" class="dock"><Dock push={push} conn={conn} /></div>
     </main>

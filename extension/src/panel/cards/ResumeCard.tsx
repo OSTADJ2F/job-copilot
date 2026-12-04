@@ -1,6 +1,7 @@
 import { useState } from "preact/hooks";
 import type { PanelCommand, ResumeView } from "../../shared/types";
 import { Button } from "../../ui/components/Button";
+import { HELPER_OFF } from "../states";
 import { Card } from "../../ui/components/Card";
 
 /*
@@ -41,7 +42,10 @@ function Edits({ r, tabId, send }: { r: ResumeView; tabId: number; send: (c: Pan
   );
 }
 
-export function ResumeCard({ r, tabId, jobId, send }: { r: ResumeView; tabId: number; jobId: number; send: (c: PanelCommand) => void }) {
+export function ResumeCard({ r, tabId, jobId, send, offline }: {
+  r: ResumeView; tabId: number; jobId: number; send: (c: PanelCommand) => void; offline?: boolean;
+}) {
+  const off = offline ? { disabled: true, title: HELPER_OFF } : {};
   const [, redraw] = useState(0);
   const failed = r.state === "failed" || r.state === "interrupted";
   const original = <Button kind={failed ? "secondary" : "ghost"} onClick={() => send({ kind: "resume_original", tabId })}>Use original résumé</Button>;
@@ -49,12 +53,12 @@ export function ResumeCard({ r, tabId, jobId, send }: { r: ResumeView; tabId: nu
   let body;
   if (r.state === "none") {
     body = <div class="card-row"><span class="muted grow">Not tailored yet</span>
-      <Button kind="primary" onClick={() => send({ kind: "resume_retry", tabId })}>Tailor now</Button></div>;
+      <Button kind="primary" {...off} onClick={() => send({ kind: "resume_retry", tabId })}>Tailor now</Button></div>;
   } else if (r.state === "running") {
     body = <p class="muted">{r.autofillStep ? "Wait for the tailored résumé before continuing" : "Tailored résumé in progress…"}</p>;
   } else if (failed) {
     body = <><Failure r={r} /><div class="card-row">
-      <Button kind="primary" onClick={() => send({ kind: "resume_retry", tabId })}>Retry</Button>{original}</div></>;
+      <Button kind="primary" {...off} onClick={() => send({ kind: "resume_retry", tabId })}>Retry</Button>{original}</div></>;
   } else {
     body = (
       <>

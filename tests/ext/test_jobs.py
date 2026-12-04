@@ -114,35 +114,6 @@ def test_host_of(page_for):
     assert r == ["jobs.example.test", "site.test", "", "", "", "", ""]   # a web page's host only
 
 
-def test_the_site_part_of_the_panel_is_for_web_pages_only(page_for):
-    r = page_for("plain_article.html").evaluate("""() => {
-      const S = __jc.panelSite, sent = [], b = __jc.settings.DEFAULTS.defaults;
-      const texts = (push) => S.siteNodes(push, (c) => sent.push(c)).map((e) => e.textContent);
-      const paused = Date.now() + 3600000;
-      return [texts({state: null, connected: true, tabId: 7, host: '', pausedUntil: paused}),          // chrome://newtab
-              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', behaviour: b, pausedUntil: paused}),
-              texts({state: null, connected: false, tabId: 7, host: 'jobs.example.test', behaviour: b, pausedUntil: paused}),
-              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', behaviour: b})] }""")
-    settings = "Settings for jobs.example.testMode ManualAssistAutoOff Pause this tab"
-    assert r == [[], ["Read this posting", "", settings], ["", settings], ["Read this posting", "", settings]]
-
-
-def test_the_model_part_of_the_panel(page_for):
-    r = page_for("plain_article.html").evaluate("""() => {
-      const S = __jc.panelSite, sent = [];
-      const box = S.modelSection('sonnet', (c) => sent.push(c));
-      const sel = box.querySelector('select');
-      const shown = [box.querySelector('h2').textContent, [...sel.options].map((o) => [o.value, o.textContent]), sel.value];
-      sel.value = 'haiku'; sel.dispatchEvent(new Event('change'));
-      const texts = (push, belowSite) => S.modelNodes(push, () => {}, belowSite).map((e) => e.tagName);
-      return [shown, sent, texts({state: null, connected: true, model: 'haiku'}, false),
-              texts({state: null, connected: true, model: 'haiku'}, true),
-              texts({state: null, connected: false, model: 'haiku'}, false), texts({state: null, connected: true}, false)] }""")
-    assert r == [["Claude model", [["sonnet", "Sonnet (recommended)"], ["haiku", "Haiku"]], "sonnet"],
-                 [{"kind": "model_set", "model": "haiku"}],
-                 ["HR", "SECTION"], ["SECTION"], [], []]   # every tab while connected; under the site's settings
-
-
 def test_the_model_is_read_from_the_helper_shown_and_set(page_for, dom_bundle):
     p = background(page_for, dom_bundle, {"model": {"model": "haiku"}})
     p.wait_for_function("window.__pushes.some((m) => m.model === 'haiku')")
@@ -171,138 +142,12 @@ def test_the_badge_is_for_a_posting_found(page_for):
     assert r == [False, True]
 
 
-# ---- the panel's views
+# ---- the outcome moves
 
 def test_the_outcome_moves_are_the_helpers(page_for):
     moves = page_for("plain_article.html").evaluate("__jc.status.OUTCOME_MOVES")
     for status, allowed in db.ALLOWED.items():
         assert set(moves.get(status, [])) == allowed & db.OUTCOMES, status
-
-
-def test_my_jobs_rows_buttons_notes_and_text_safety(page_for):
-    rows = [row(id=1, status="applying"), row(id=2, status="applied", applied_at="2026-12-01T10:00:00+00:00"),
-            row(id=3, status="interview", company="<img src=x onerror=window.__pwned=1>", title="<b>T</b>", url="javascript:alert(1)"),
-            row(id=4, status="offer")]
-    r = page_for("plain_article.html").evaluate("""(rows) => {
-      const sent = [], s = __jc.panelJobs.newJobsState(); s.rows = rows;
-      const act = {update: (id, c) => sent.push([id, c]), reload: () => sent.push('reload'), markApplied: (id, key) => sent.push(['mark', id, key])};
-      const draw = () => __jc.panelJobs.jobsSection(s, act);
-      let el = draw(); document.body.append(el);
-      const items = [...el.querySelectorAll('li.job')];
-      const buttons = items.map((li) => [...li.querySelectorAll('.actions button')].map((b) => b.textContent));
-      const links = items.map((li) => { const a = li.querySelector('a'); return a && a.href });
-      items[1].querySelector('.actions button').click();                          // Interview, for the applied job
-      const note = items[1].querySelector('textarea'); note.value = '  Phone screen  '; note.dispatchEvent(new Event('input'));
-      items[1].querySelector('textarea + button').click();
-      items[0].querySelector('textarea + button').click();                           // an empty note: nothing
-      el.remove(); el = draw();                                                    // a redraw keeps the draft
-      const draft = el.querySelectorAll('textarea')[1].value;
-      s.busy.add(2); s.failed.set(2, 'not allowed: applied -> offer'); el = draw();
-      const busy = [...el.querySelectorAll('li.job')[1].querySelectorAll('button, textarea')].every((b) => b.disabled);
-      const why = el.querySelectorAll('li.job')[1].querySelector('.error').textContent;
-      return [buttons, links, sent, draft, busy, why, el.querySelectorAll('li.job')[2].querySelector('b').textContent,
-              el.querySelector('img'), window.__pwned || null, items[1].querySelector('.meta').textContent.startsWith('applied · applied')] }""", rows)
-    buttons, links, sent, draft, busy, why, name, img, pwned, meta = r
-    assert buttons == [["Mark applied"], ["Interview", "Rejected", "Offer", "Ghosted"], ["Offer", "Rejected", "Ghosted"], []]
-    assert links == ["https://a.example.test/1"] * 2 + [None, "https://a.example.test/1"]
-    assert sent == [[2, {"status": "interview"}], [2, {"note": "Phone screen"}]]
-    assert draft == "  Phone screen  " and busy is True and why == "not allowed: applied -> offer"
-    assert name == "<img src=x onerror=window.__pwned=1> — <b>T</b>"   # shown as text
-    assert img is None and pwned is None and meta is True
-
-
-def test_my_jobs_offers_mark_applied_for_saved_and_applying_jobs(page_for):
-    rows = [row(id=1, key="url:a", status="saved"), row(id=2, key="url:b", status="applying"),
-            row(id=3, key="url:c", status="applied"), row(id=4, key="url:d", status="closed")]
-    r = page_for("plain_article.html").evaluate("""(rows) => {
-      const sent = [], s = __jc.panelJobs.newJobsState(); s.rows = rows;
-      const act = {update: (id, c) => sent.push(['update', id, c]), reload: () => {}, markApplied: (id, key) => sent.push(['mark', id, key])};
-      const el = __jc.panelJobs.jobsSection(s, act);
-      const marks = [...el.querySelectorAll('li.job')].map((li) => [...li.querySelectorAll('button')].some((b) => b.textContent === 'Mark applied'));
-      for (const b of el.querySelectorAll('button')) if (b.textContent === 'Mark applied') b.click();
-      s.busy.add(2);
-      const busy = [...__jc.panelJobs.jobsSection(s, act).querySelectorAll('li.job')[1].querySelectorAll('button')]
-        .find((b) => b.textContent === 'Mark applied').disabled;
-      return [marks, sent, busy] }""", rows)
-    assert r == [[True, True, False, False], [["mark", 1, "url:a"], ["mark", 2, "url:b"]], True]
-
-
-def test_my_jobs_empty_loading_and_error(page_for):
-    r = page_for("plain_article.html").evaluate("""() => {
-      const s = __jc.panelJobs.newJobsState(), sent = [], act = {update: () => {}, reload: () => sent.push('reload')};
-      const text = () => __jc.panelJobs.jobsSection(s, act).textContent;
-      const out = [text()]; s.rows = []; out.push(text()); s.error = 'helper_disconnected';
-      const el = __jc.panelJobs.jobsSection(s, act); el.querySelector('button').click(); out.push(el.textContent, sent);
-      return out }""")
-    assert r == ["My jobsLoading…", "My jobsNo saved or applied jobs yet.",
-                 "My jobsCouldn't load your jobs: helper_disconnectedTry again", ["reload"]]
-
-
-def test_the_change_picker_offers_saved_and_applying_jobs_only(page_for):
-    rows = [row(id=1, key="url:a", status="applying", company="Acme"), row(id=2, key="url:b", status="saved", company="Beta"),
-            row(id=3, key="url:c", status="applied", company="Gamma"), row(id=4, key="url:d", status="saved", company="Delta")]
-    r = page_for("plain_article.html").evaluate("""(rows) => {
-      const sent = [], pick = (k) => sent.push(k), cancel = () => sent.push('cancel');
-      const el = __jc.panelJobs.changePicker(rows, undefined, 'url:a', pick, cancel);
-      const names = [...el.querySelectorAll('li')].map((li) => li.textContent);
-      el.querySelectorAll('li button')[1].click(); [...el.querySelectorAll('button')].at(-1).click();
-      const text = (rows, err) => __jc.panelJobs.changePicker(rows, err, 'url:a', pick, cancel).textContent;
-      return [names, sent, text(undefined), text(rows.slice(2, 3)), text(undefined, 'boom')] }""", rows)
-    assert r == [["Beta — Dev (saved)", "Delta — Dev (saved)"], ["url:d", "cancel"],
-                 "Apply for a different jobLoading…Cancel", "Apply for a different jobNo other saved jobs.Cancel",
-                 "Apply for a different jobCouldn't load your jobs: boomCancel"]
-
-
-def test_site_section_mode_pause_text_and_the_read_button(page_for):
-    r = page_for("plain_article.html").evaluate("""() => {
-      const sent = [], S = __jc.panelSite, St = __jc.settings;
-      const manual = St.withPreset(St.DEFAULTS.defaults, 'manual');
-      const el = S.siteSection('jobs.example.test', manual, false, 5, (c) => sent.push(c));
-      const select = el.querySelector('select'), box = el.querySelector('input[type=checkbox]');
-      const shown = [[...select.options].map((o) => o.value), select.value, box.checked];
-      select.value = 'auto'; select.dispatchEvent(new Event('change'));
-      box.checked = true; box.dispatchEvent(new Event('change'));
-      const custom = S.siteSection('h', {...manual, fill: 'auto'}, true, 5, () => {});
-      const until = Date.now() + 3 * 3600 * 1000;
-      const read = []; S.readButton(5, (c) => read.push(c)).click();
-      const st = (status, found) => ({status, result: found === undefined ? undefined : {found}});
-      return [el.querySelector('h2').textContent, shown, sent,
-        [custom.querySelector('select').value, custom.querySelector('input').checked],
-        S.pauseText(until).startsWith('Claude usage limit reached — automatic reading paused until '),
-        S.pauseText(until).endsWith(new Date(until).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})) || 'other day',
-        read, [S.offersRead(null), S.offersRead(st('error')), S.offersRead(st('reading')), S.offersRead(st('ready', true)),
-          S.offersRead(st('ready', false))]] }""")
-    head, shown, sent, custom, starts, ends, read, offers = r
-    assert head == "Settings for jobs.example.test" and shown == [["manual", "assist", "auto", "off"], "manual", False]
-    assert sent == [{"kind": "cmd", "tabId": 5, "action": "set_mode", "mode": "auto"},
-                    {"kind": "cmd", "tabId": 5, "action": "pause_tab"}]
-    assert custom == ["custom", True]                                 # switches that match no preset; a paused tab
-    assert starts is True and ends in (True, "other day") and read == [{"kind": "read_posting", "tabId": 5}]
-    # offered on any page with nothing read or shown, whatever the site's setting: detection can miss a posting
-    assert offers == [True, True, False, False, True]
-
-
-def test_the_form_controls(page_for):
-    r = page_for("plain_article.html").evaluate("""() => {
-      const S = __jc.panelSite, b = __jc.settings.DEFAULTS.defaults, sent = [];
-      const at = (form, behaviour = b) => S.formNodes({state: null, connected: true, tabId: 5, host: 'h', behaviour, form},
-        (c) => sent.push(c));
-      const view = (form, behaviour) => at(form, behaviour).map((e) => [e.textContent,
-        [...e.querySelectorAll('button')].map((x) => [x.textContent, x.disabled])]);
-      const f = {found: true, fields: 14, fresh: 14, scanned: false, entries: []};
-      const out = [view(f), view({...f, scanned: true, fresh: 3}), view({...f, scanned: true, fresh: 0, run: {id: 1, kind: 'fill', done: 1, total: 5}}),
-        view({...f, scanned: true, fresh: 0, run: {id: 1, kind: 'fill', done: 1, total: 5, paused: true}}),
-        view({...f, found: false}), view(f, {...b, enabled: false})];
-      for (const x of at({...f, scanned: true, fresh: 3, run: {id: 1, kind: 'fill', done: 1, total: 5}})[0].querySelectorAll('button')) x.click();
-      return [out, sent] }""")
-    out, sent = r
-    assert out[0] == [["Form found · 14 fields — press Scan to read itScanFill all", [["Scan", False], ["Fill all", True]]]]
-    assert out[1] == [["3 new fields — Scan newScanFill all", [["Scan new", False], ["Scan", False], ["Fill all", False]]]]
-    assert out[2] == [["ScanFill allStop", [["Scan", True], ["Fill all", True], ["Stop", False]]]]
-    assert out[3] == [["ScanFill allResume", [["Scan", False], ["Fill all", False], ["Resume", False]]]]
-    assert out[4] == [] and out[5] == []                                  # no form; the site is Off
-    assert [c["action"] for c in sent] == ["scan_fresh", "stop"]                 # Scan and Fill all wait while a run goes
-    assert all(c["kind"] == "cmd" and c["tabId"] == 5 for c in sent)
 
 
 # ---- Change: the tab applies for another job

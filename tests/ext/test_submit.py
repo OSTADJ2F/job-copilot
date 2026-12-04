@@ -482,23 +482,6 @@ def test_closing_a_tab_sends_what_was_captured(page_for):
     assert len(asks(p, "submitted")) == 1
 
 
-def test_the_panel_offers_mark_applied_only_while_saved_or_applying(page_for):
-    p = page_for("plain_article.html")
-    r = p.evaluate("""() => {
-      const sent = [], out = [];
-      const show = (status, rec) => __jc.panelRecord.recordSection({job_id: 4, key: 'k', status}, rec, 3, (c) => sent.push(c));
-      const a = show('applying', undefined);
-      a.querySelector('button').click();
-      for (const [status, rec] of [['saved'], ['applying'], ['closed'], ['applied'], ['interview'], ['applying', {applied: true}]]) {
-        const s = show(status, rec);
-        out.push([status, s.textContent, s.querySelector('button') !== null]);
-      }
-      return [a.textContent, sent, out] }""")
-    assert r == ["Mark applied", [{"kind": "mark_applied", "tabId": 3, "job_id": 4}],
-                 [["saved", "Mark applied", True], ["applying", "Mark applied", True], ["closed", "", False],
-                  ["applied", "Applied ✓", False], ["interview", "Applied ✓", False], ["applying", "Applied ✓", False]]]
-
-
 def test_a_form_less_page_that_is_not_a_confirmation_still_shows_the_record_for_the_job(page_for):
     p = rec(page_for, replies={"submitted": [{"saved": 0}], "confirm": [{"confirmed": False}]})
     submit(p)

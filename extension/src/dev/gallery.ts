@@ -9,7 +9,7 @@ const HOST = "jobs.acme.test";
 const MANUAL = withPreset(DEFAULTS.defaults, "manual");
 const LINKED: AppView = { status: "idle", job: { job_id: 3, key: "k3", title: "Backend Engineer", company: "Acme", status: "saved" },
   amber: [], red: [], questions: [] };
-const SETTINGS = { ...structuredClone(DEFAULTS), sites: { [HOST]: { fill: "auto" as const } },
+const SETTINGS = { ...structuredClone(DEFAULTS), onboarded: true, sites: { [HOST]: { fill: "auto" as const } },
   rules: [{ sig: "s-Gender", label: "Gender", action: "never" as const }, { sig: "s-Pronouns", label: "Pronouns", site: HOST, action: "never" as const }] };
 const linkedManual: PanelPush = { state: null, connected: true, tabId: 7, host: HOST, behaviour: MANUAL, paused: false, app: LINKED,
   settings: SETTINGS, model: "sonnet", helperVersion: "0.4.0" };
@@ -61,6 +61,9 @@ export const STATES: Record<string, PanelPush> = {
     ...ENTRIES.slice(4)] }) },
   form_new_fields: { ...linkedManual, form: form({ fresh: 3 }) },
   no_form: { ...linkedManual, form: { found: false, fields: 0, fresh: 0, scanned: false, entries: [] } },
+  first_run: { ...linkedManual, settings: { ...SETTINGS, onboarded: false } },
+  disconnected_form: { ...linkedManual, connected: false, form: form({}),
+    app: { ...LINKED, resume: { state: "none", changes: 0 }, cover: { state: "none", mode: "text", field: true } } },
   docs_all_ready: { ...linkedManual, docs: docs({ tailored: TAILORED, cover: COVER }) },
   docs_base_only: { ...linkedManual, docs: docs({}) },
   docs_tailoring: { ...linkedManual, docs: docs({ tailored: { state: "running" } }) },
