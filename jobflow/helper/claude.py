@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import json
 import logging
+import os
 import re
 import time
 from contextvars import ContextVar
@@ -99,12 +101,48 @@ def _log_stderr(line: str) -> None:
     log.warning("claude: %s", line)
 
 
+MODELS = ("sonnet", "haiku")   # the models the user can choose (the CLI's names for the latest of each)
+# Sonnet at low effort reads a posting in about 3 s; Haiku reasons on every task, whatever the thinking setting, and
+# took about 8.5 s with four times the output tokens (measured 2026-12-03 on the digest task).
+DEFAULT_MODEL = "sonnet"
+MODEL_SETTING = "helper-settings.json"   # under data/: {"model": one of MODELS}
+
+
+def _settings(home: Path) -> dict:
+    try:
+        data = json.loads((Path(home) / "data" / MODEL_SETTING).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def model_setting(home: Path) -> str:
+    """The model every Claude task uses: the one the user chose (MODELS), else Sonnet."""
+    model = _settings(home).get("model")
+    return model if model in MODELS else DEFAULT_MODEL
+
+
+def save_model_setting(home: Path, model: str) -> None:
+    """Keeps `model` (one of MODELS) and the file's other settings, through a temp file and a rename."""
+    if model not in MODELS:
+        raise ValueError(f"unknown model: {model!r}")
+    path = Path(home) / "data" / MODEL_SETTING
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    try:
+        tmp.write_text(json.dumps({**_settings(home), "model": model}, indent=2), encoding="utf-8")
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def build_options(home: Path) -> ClaudeAgentOptions:
-    """Fixed options for every client: no tools, settings, skills, MCP servers or memory."""
+    """Fixed options for every client: no tools, settings, skills, MCP servers or memory. The model is the user's
+    choice (model_setting)."""
     cwd = Path(home) / "data" / "claude-cwd"
     cwd.mkdir(parents=True, exist_ok=True)
     return ClaudeAgentOptions(
-        model="sonnet",
+        model=model_setting(home),
         effort="low",
         system_prompt=SYSTEM_PROMPT,
         max_turns=1,
@@ -216,6 +254,17 @@ class SdkRunner:
             log.info("claude task %s: %d ms", task, (time.perf_counter() - start) * 1000)
             return data
 
+    def set_model(self, model: str) -> None:
+        """New clients use `model`. Idle ones, and any still connecting, were opened for the old model: they are
+        dropped and replaced. A task already running keeps its client and finishes on the old model."""
+        if model == self.options.model:
+            return
+        self.options = dataclasses.replace(self.options, model=model)   # a new object: clients hold the old one
+        stale, self.idle = self.idle, []
+        for client in stale:
+            self._spawn(self._disconnect(client))
+        self.prewarm()
+
     def prewarm(self) -> None:
         """Start connecting clients in the background until `warm` are idle or connecting."""
         while not self._closed and len(self.idle) + self._connecting < self.warm:
@@ -240,14 +289,15 @@ class SdkRunner:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
 
-    async def _connect(self):
-        client = self._factory(self.options)
+    async def _connect(self, options: ClaudeAgentOptions):
+        client = self._factory(options)
         await client.connect()
         return client
 
     async def _warm_one(self) -> None:
+        options = self.options
         try:
-            client = await self._connect()
+            client = await self._connect(options)
         except Exception:
             log.exception("connecting a Claude client failed")
             return
@@ -255,6 +305,9 @@ class SdkRunner:
             self._connecting -= 1
         if self._closed:
             await self._disconnect(client)
+        elif options is not self.options:   # the model changed while it connected: replace it
+            await self._disconnect(client)
+            self.prewarm()
         else:
             self.idle.append(client)
 

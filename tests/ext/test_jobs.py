@@ -131,7 +131,35 @@ def test_the_site_part_of_the_panel_is_for_web_pages_only(page_for):
               texts({state: null, connected: false, tabId: 7, host: 'jobs.example.test', site: on, pausedUntil: paused}),
               texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', site: on})] }""")
     settings = "Settings for jobs.example.test Read postings automatically Fill forms automatically"
-    assert r == [[], ["Read this posting", "", settings], ["", settings], ["", settings]]
+    assert r == [[], ["Read this posting", "", settings], ["", settings], ["Read this posting", "", settings]]
+
+
+def test_the_model_part_of_the_panel(page_for):
+    r = page_for("plain_article.html").evaluate("""() => {
+      const S = __jc.panelSite, sent = [];
+      const box = S.modelSection('sonnet', (c) => sent.push(c));
+      const sel = box.querySelector('select');
+      const shown = [box.querySelector('h2').textContent, [...sel.options].map((o) => [o.value, o.textContent]), sel.value];
+      sel.value = 'haiku'; sel.dispatchEvent(new Event('change'));
+      const texts = (push, belowSite) => S.modelNodes(push, () => {}, belowSite).map((e) => e.tagName);
+      return [shown, sent, texts({state: null, connected: true, model: 'haiku'}, false),
+              texts({state: null, connected: true, model: 'haiku'}, true),
+              texts({state: null, connected: false, model: 'haiku'}, false), texts({state: null, connected: true}, false)] }""")
+    assert r == [["Claude model", [["sonnet", "Sonnet (recommended)"], ["haiku", "Haiku"]], "sonnet"],
+                 [{"kind": "model_set", "model": "haiku"}],
+                 ["HR", "SECTION"], ["SECTION"], [], []]   # every tab while connected; under the site's settings
+
+
+def test_the_model_is_read_from_the_helper_shown_and_set(page_for, dom_bundle):
+    p = background(page_for, dom_bundle, {"model": {"model": "haiku"}})
+    p.wait_for_function("window.__pushes.some((m) => m.model === 'haiku')")
+    asks = lambda: [m for m in p.evaluate("window.__posted") if m["type"] == "model"]   # noqa: E731
+    assert [m.get("get") for m in asks()] == [True]
+    p.evaluate("() => window.__panelSays({kind: 'model_set', model: 'sonnet'})")
+    p.wait_for_function("window.__pushes.at(-1).model === 'sonnet'")
+    p.evaluate("() => window.__panelSays({kind: 'model_set', model: 'opus'})")   # never sent on
+    p.wait_for_timeout(100)
+    assert [m.get("model") for m in asks()] == [None, "sonnet"]
 
 
 def test_a_tab_without_a_web_page_has_no_site_settings(page_for, dom_bundle):
@@ -244,14 +272,15 @@ def test_site_section_pause_text_and_the_read_button(page_for):
       const st = (status, found) => ({status, result: found === undefined ? undefined : {found}});
       return [el.querySelector('h2').textContent, states, sent, S.pauseText(until).startsWith('Claude usage limit reached — automatic reading paused until '),
         S.pauseText(until).endsWith(new Date(until).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})) || 'other day',
-        read, [S.offersRead(true, false, null), S.offersRead(false, false, null), S.offersRead(true, true, st('error')),
-          S.offersRead(false, false, st('reading')), S.offersRead(false, false, st('ready', true)), S.offersRead(false, false, st('ready', false))]] }""")
+        read, [S.offersRead(null), S.offersRead(st('error')), S.offersRead(st('reading')), S.offersRead(st('ready', true)),
+          S.offersRead(st('ready', false))]] }""")
     head, states, sent, starts, ends, read, offers = r
     assert head == "Settings for jobs.example.test" and states == [True, False]
     assert sent == [{"kind": "settings_set", "host": "jobs.example.test", "auto_digest": False},
                     {"kind": "settings_set", "host": "jobs.example.test", "auto_fill": True}]
     assert starts is True and ends in (True, "other day") and read == [{"kind": "read_posting", "tabId": 5}]
-    assert offers == [False, True, True, False, False, True]
+    # offered on any page with nothing read or shown, whatever the site's setting: detection can miss a posting
+    assert offers == [True, True, False, False, True]
 
 
 # ---- Change: the tab applies for another job

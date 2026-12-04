@@ -4,7 +4,7 @@ import { coverSection } from "./cover";
 import { changePicker, jobsSection, newJobsState } from "./jobs";
 import { recordSection } from "./record";
 import { resumeSection } from "./resume";
-import { pauseText, siteNodes } from "./site";
+import { modelNodes, pauseText, siteNodes } from "./site";
 
 const app = document.getElementById("app")!;
 let port: chrome.runtime.Port;
@@ -235,7 +235,7 @@ function pageNodes(push: PanelPush): HTMLElement[] {
     if (s) nodes.push(el("hr", ""));   // the posting's digest below
   }
   if (!s) {
-    if (!push.app) nodes.push(el("p", "status", "Open a job posting."));
+    if (!push.app) nodes.push(el("p", "status", push.host ? "No job posting detected on this page." : "Open a job posting."));
   } else if (s.status === "reading") {
     nodes.push(el("p", "status", "Reading posting…"));
   } else {
@@ -243,8 +243,11 @@ function pageNodes(push: PanelPush): HTMLElement[] {
     // A helper-down error is already explained above.
     if (s.error && s.error.code !== "helper_disconnected") nodes.push(el("p", "error", resetMessage(s)));
   }
-  // Automatic reading off for the site or paused: the user reads the posting by hand; then the site's settings.
-  nodes.push(...siteNodes(push, (c) => port.postMessage(c)));
+  // Automatic reading off for the site or paused: the user reads the posting by hand; then the site's settings,
+  // then the Claude model.
+  const send = (c: PanelCommand): void => port.postMessage(c);
+  const site = siteNodes(push, send);
+  nodes.push(...site, ...modelNodes(push, send, site.length > 0));
   return nodes;
 }
 

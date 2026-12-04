@@ -1,4 +1,4 @@
-import { isPosting, selectedHint, watchUrl } from "./detect";
+import { isPosting, postingShown, selectedHint, watchUrl } from "./detect";
 import { trackUserEdits } from "./edits";
 import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
@@ -6,14 +6,15 @@ import { FormSession, settled, watchApplyClicks } from "./session";
 import { DOC } from "./fill";
 import { armChange, watchSubmit } from "./submit";
 import { attachCommand, outlineCommand, trackFilePicks, type Later } from "./upload";
-import { waitForNewText } from "./wait";
+import { waitForPosting } from "./wait";
 import type {
   AttachReply, ContentMessage, FileReply, FileRequest, FixAction, FixRequest, FrameCommand, PageMessage,
 } from "../shared/types";
 
 const SETTLE_MS = 800;       // first read after page load
-const POLL_MS = 300;         // after a URL change, wait for the detail pane to show new text
-const NEW_TEXT_TIMEOUT = 5000;
+const POLL_MS = 200;         // then wait for the posting to be on the page (waitForPosting)
+const QUIET_MS = 400;        // its text unchanged this long
+const POSTING_TIMEOUT = 8000;   // read what there is by then
 let lastSent: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let generation = 0;
@@ -29,9 +30,10 @@ function send(m: ContentMessage): void {
 
 async function sendPage(first: boolean): Promise<void> {
   const mine = ++generation;
-  const text = await waitForNewText(() => visibleMainText(document), first ? null : lastSent, POLL_MS, NEW_TEXT_TIMEOUT);
+  const text = await waitForPosting(() => visibleMainText(document), first ? null : lastSent,
+    () => postingShown(document, location.href), POLL_MS, QUIET_MS, POSTING_TIMEOUT);
   if (mine !== generation) return;   // the URL changed again while waiting
-  if (!isPosting(document, location.href)) return;
+  if (!isPosting(document, location.href, text)) return;
   lastSent = text;
   send(pageMessage(text));
 }
