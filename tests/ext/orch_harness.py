@@ -30,7 +30,8 @@ HARNESS = """(cfg) => {
     if (cmd.kind === 'scan') {
       if (!f) return null;
       const seen = tagged[frame + ':' + f.doc] ||= new Set();
-      const fields = cmd.scope === 'fresh' ? f.fields.filter((x) => !seen.has(x.id)) : f.fields;
+      const fields = cmd.scope === 'fresh' ? f.fields.filter((x) => !seen.has(x.id))
+        : cmd.scope && cmd.scope.id ? f.fields.filter((x) => x.id === cmd.scope.id) : f.fields;
       for (const x of fields) seen.add(x.id);
       return {doc: f.doc, frame, url: f.url, fields, has_password: !!f.has_password, ...(f.autofill ? {autofill: true} : {})};
     }

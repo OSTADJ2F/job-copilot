@@ -98,7 +98,17 @@ export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[]; run?:
   | { kind: "scan"; scope: ScanScope; probe: boolean } | { kind: "describe" }
   | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
   | { kind: "page_text" } | { kind: "read_page" }
-  | { kind: "undo"; doc: string; items: { id: string; before: Field["value"] }[] };
+  | { kind: "undo"; doc: string; items: { id: string; before: Field["value"] }[] }
+  | MarksCommand;
+/** What a field's badge shows (spec §6.1), one per ledger entry of the frame's document. */
+export type BadgeKind = "idle" | "working" | "ready" | "filled" | "inferred" | "ask" | "failed" | "skipped" | "yours" | "left";
+export interface BadgeState {
+  id: string; sig: string; state: BadgeKind; label: string; kind: FieldKind;
+  value?: Value; source?: Source; reason?: string; question?: string; error?: string; leftWhy?: string;
+}
+/** Background to a frame: the badges of its document's fields (sent on every change of the tab's ledger), and the
+ *  documents a file field's badge can attach. */
+export interface MarksCommand { kind: "marks"; doc: string; entries: BadgeState[]; docs: DocKind[] }
 // ---- the Documents dock (spec §7.7)
 
 /** The dock's three files: the master résumé as a PDF, a job's tailored résumé, its cover letter. */
@@ -297,9 +307,13 @@ export type IntentAction = "scan" | "scan_fresh" | "suggest" | "fill" | "fill_se
   | "select" | "unselect" | "undo" | "undo_last" | "stop" | "resume" | "never" | "ask_always"
   | "pause_tab" | "unpause_tab" | "set_mode" | "open_panel" | "choose_on" | "choose_off";
 /** Content (a field's badge, the launcher; any frame) to background: what the user asked for on the page. */
-export interface IntentMessage { kind: "intent"; doc: string; action: IntentAction; id?: string; mode?: PresetName; which?: UserCommand["which"] }
+export interface IntentMessage { kind: "intent"; doc: string; action: IntentAction; id?: string; mode?: PresetName; which?: UserCommand["which"]; site?: boolean }
 /** A user command, from the panel (PanelCommand {kind: "cmd", tabId} & UserCommand) or from a page intent. */
 export interface UserCommand {
   action: IntentAction | "edit" | "attach"; ids?: string[]; value?: Value; replaceSite?: boolean;
   mode?: PresetName; which?: "base" | "tailored" | "cover";
+  /** The frame the command came from (a field's badge): a field the ledger does not know yet is scanned there first. */
+  frame?: number;
+  /** A never-fill rule from a badge: for this site only. */
+  site?: boolean;
 }

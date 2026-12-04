@@ -7,6 +7,7 @@ import { RequestTracker } from "./background/requests";
 import { resumeFieldOf, Resumes, type ResumeStatus } from "./background/resume";
 import { areaFlagStore, Ledger } from "./background/ledger";
 import { Linking } from "./background/linking";
+import { Marks } from "./background/marks";
 import { Orchestrator } from "./background/orchestrator";
 import { chromeLocal, chromeSession, SettingsStore } from "./background/settings";
 import { hostOf, toTabError, unionFields } from "./background/util";
@@ -364,7 +365,7 @@ const linking = new Linking({
 
 const orch = new Orchestrator({
   ask, toFrame, behaviour, paused: (tabId) => settings.paused(tabId), skip: skipField, ledger, linking,
-  changed: () => void pushToPanels(),
+  changed: (tabId) => { void pushToPanels(); marks.sync(tabId); },
   log: (tabId, text, why) => activity.add(tabId, text, why),
   beforeSuggest: (tabId, job, frames) => {
     const b = behaviour(tabId);
@@ -375,6 +376,14 @@ const orch = new Orchestrator({
   deliverCover: (tabId) => covers.write(tabId),
 });
 settings.onChange(() => { for (const id of orch.tabIds()) orch.onSettings(id); void pushToPanels(); void replaySkipped(); });
+
+/** The badges on the page: each frame's fields, after every change of the tab's ledger. */
+const marks = new Marks({
+  entries: (tabId) => orch.form(tabId)?.entries ?? [],
+  docs: (tabId) => new Map([...(ledger.frames(tabId) ?? new Map()).entries()].map(([f, m]) => [f, m.doc])),
+  ready: (tabId) => { const d = docsFor(tabId); return (["base", "tailored", "cover"] as DocKind[]).filter((k) => d[k]?.state === "ready"); },
+  send: toFrame,
+});
 
 /** The user's submit, and the page after it (record.ts): what was sent, and whether the application went through. */
 const records = new Records({
@@ -400,6 +409,15 @@ async function userCommand(tabId: number, c: UserCommand): Promise<void> {
   const host = hosts.get(tabId) ?? "";
   if (c.action === "pause_tab" || c.action === "unpause_tab") await settings.setPaused(tabId, c.action === "pause_tab");
   else if (c.action === "set_mode") { if (c.mode && host) await settings.patch({ scope: "preset", host, preset: c.mode }); }
+  else if (c.action === "never" || c.action === "ask_always") {   // a rule for the field's question, from its badge
+    for (const id of c.ids ?? []) {
+      const e = ledger.get(tabId, id);
+      if (!e) continue;
+      await settings.patch({ scope: "rule", add: { sig: e.sig, label: e.field.label, action: c.action === "never" ? "never" : "ask",
+        ...(c.site && host ? { site: host } : {}) } });
+      if (c.action === "never") await orch.command(tabId, { action: "skip", ids: [id] });
+    }
+  } else if (c.which && (c.action === "fill" || c.action === "attach")) await attachDoc(tabId, c.which);   // a file field's badge
   else await orch.command(tabId, c);
 }
 
@@ -439,8 +457,9 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
       orch.onActivity(tabId, frameId, m);
       return undefined;
     case "intent": {   // the user asked for something on the page (a field's badge, the launcher)
-      const { action, id, mode, which } = m;
-      void settingsReady.then(() => userCommand(tabId, { action, ...(id ? { ids: [id] } : {}), ...(mode ? { mode } : {}), ...(which ? { which } : {}) }));
+      const { action, id, mode, which, site } = m;
+      void settingsReady.then(() => userCommand(tabId, { action, frame: frameId, ...(id ? { ids: [id] } : {}), ...(mode ? { mode } : {}),
+        ...(which ? { which } : {}), ...(site ? { site } : {}) }));
       return undefined;
     }
     case "apply_clicked":
@@ -546,6 +565,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   forgetTab(tabId);
   records.remove(tabId);   // first: it still needs the résumé and cover letter state of the tab
   orch.remove(tabId);   // its ledger and link too
+  marks.remove(tabId);
   activity.remove(tabId);
   settings.forgetTab(tabId);
   resumes.remove(tabId);

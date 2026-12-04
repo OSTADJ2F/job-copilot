@@ -51,6 +51,8 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
       // the frames: scan and describe answer from the form the frame shows (__pageForms), fill fills, attach attaches
       sendMessage: async (tabId, cmd, opts) => {
         const f = window.__pageForms[opts.frameId];
+        // the badges' marks go to their own list: the tests of the frames' commands do not see them
+        if (cmd.kind === 'marks') { (window.__marks ||= []).push([tabId, opts.frameId, cmd]); return true; }
         if (cmd.kind !== 'scan' && cmd.kind !== 'describe') window.__toFrames.push([tabId, opts.frameId, cmd]);
         if (cmd.kind === 'read_page') return window.__readPage ?? null;
         if (cmd.kind === 'describe') return f ? {doc: f.doc, url: f.url, title: f.title || '', headings: [], text: f.text || '',

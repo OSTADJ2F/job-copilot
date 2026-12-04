@@ -6,14 +6,16 @@ import { settled, watchApplyClicks } from "./settle";
 import { abortRun, applyItems, DOC, watchActivity } from "./fill";
 import { describeCommand, scanCommand } from "./scan";
 import { isOurs } from "./overlay";
+import { renderMarks, setFrame, setUi, startBadges } from "./overlay/badge";
 import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
 import { watchBehaviour } from "./settings";
 import { attachCommand, outlineCommand, trackFilePicks, type Later } from "./upload";
 import { undoCommand } from "./undo";
 import { waitForPosting } from "./wait";
+import { DEFAULTS, type UiSettings } from "../shared/settings";
 import type {
-  AttachReply, ContentMessage, FileReply, FileRequest, FixAction, FixRequest, FrameCommand, PageMessage,
+  AttachReply, IntentMessage, ContentMessage, FileReply, FileRequest, FixAction, FixRequest, FrameCommand, PageMessage,
 } from "../shared/types";
 
 const SETTLE_MS = 800;       // first read after page load
@@ -26,6 +28,10 @@ let generation = 0;
 /** What the site's settings allow now (settings.ts): anything at all, and reading postings by itself. */
 let enabled = false;
 let readsPostings = false;
+/** How the on-page controls show (the user's UI settings). */
+let ui: UiSettings = DEFAULTS.ui;
+/** A badge's or popover's click: what the user asked for on this field. */
+const intent = (i: Omit<IntentMessage, "kind" | "doc">): void => send({ kind: "intent", doc: DOC, ...i });
 
 /** To the background; a sleeping worker wakes up, a reloaded extension is ignored. */
 function send(m: ContentMessage): void {
@@ -67,7 +73,7 @@ const frame = (): Promise<number> => (frameId ??= chrome.runtime.sendMessage({ k
   .then((id: unknown) => (typeof id === "number" ? id : 0), (e: unknown) => { frameId = null; throw e; }));
 /** This frame's ID once known: asked as soon as the site is on, so a submit click can use it at once. */
 let frameNo: number | undefined;
-const knowFrame = (): void => { if (frameNo === undefined) frame().then((n) => { frameNo = n; }, () => {}); };
+const knowFrame = (): void => { if (frameNo === undefined) frame().then((n) => { frameNo = n; setFrame(n); }, () => {}); };
 
 /** Field fix through the background (Claude via the helper, with the tab's job). */
 async function ask(req: FixRequest): Promise<FixAction[]> {
@@ -127,6 +133,11 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
     reply(pageMessage(visibleMainText(document)));
     return undefined;
   }
+  if (m?.kind === "marks") {   // the badges of this document's fields
+    if (enabled && m.doc === DOC) renderMarks(m.entries, ui, intent, m.docs);
+    reply(true);
+    return undefined;
+  }
   if (m?.kind === "outline") reply(outlineCommand(m));
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));
   return undefined;
@@ -144,6 +155,7 @@ function start(): () => void {
       send({ kind: "submit", ...m });
       armChange((text) => send({ kind: "page_changed", text }));
     }, document, (m) => send({ kind: "step", ...m }), () => frameNo),
+    startBadges(document),
   ];
   return () => { for (const stop of stops) stop(); };
 }
@@ -151,8 +163,10 @@ function start(): () => void {
 let stop: (() => void) | null = null;
 // The site's settings, at once and on every change (no reload): Off stops everything; postings are read by themselves
 // only when the site says so (the panel's Read this posting always works).
-watchBehaviour(location.hostname, (b) => {
+watchBehaviour(location.hostname, (b, u) => {
   enabled = b.enabled;
+  ui = u;
+  if (enabled) setUi(u);
   if (enabled && !stop) stop = start();
   if (!enabled && stop) { stop(); stop = null; }
   const reads = enabled && b.postings === "auto";

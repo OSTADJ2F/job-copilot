@@ -184,6 +184,9 @@ export class Orchestrator {
         return this.enqueue(tabId, t, async () => {
           const ch = this.chain(t, { user: true, origin: "form", why });
           const ids = c.ids ?? [];
+          // a field the page's badge tagged before any scan: read it (that field only) in its frame first
+          const unknown = ids.filter((id) => !l.get(tabId, id));
+          if (unknown.length && c.frame !== undefined) await this.scanIds(tabId, t, c.frame, unknown, ch);
           const missing = ids.filter((id) => { const e = l.get(tabId, id); return e && e.suggestion?.value === undefined; });
           if (missing.length) await this.suggest(tabId, t, missing, ch);   // one field with no suggestion yet: suggest it first
           await this.dispatch(tabId, t, { kind: "user", action: "fill", ids }, ch);
@@ -495,6 +498,21 @@ export class Orchestrator {
     const scanned = new Set(frames);
     const ids = l.all(tabId).filter((e) => scanned.has(e.frame) && e.status === "scanned" && !e.suggestion).map((e) => e.id);
     await this.dispatch(tabId, t, { kind: "scan_done", ids, origin: c.origin, user: c.user }, c);
+  }
+
+  /** Reads these fields of one frame (tagged on the page, unknown to the ledger) and adds them to it. */
+  private async scanIds(tabId: number, t: Tab, frame: number, ids: string[], c: Chain): Promise<void> {
+    const l = this.deps.ledger;
+    for (const id of ids) {
+      const r = await this.deps.toFrame(tabId, frame, { kind: "scan", scope: { id }, probe: false }).catch(() => null) as ScanReply | null;
+      if (c.stopped || !this.alive(tabId, t)) return;
+      if (!r || typeof r !== "object" || !Array.isArray(r.fields) || !r.fields.length) continue;
+      if (l.frames(tabId)?.get(frame)?.doc !== undefined && l.frames(tabId)?.get(frame)?.doc !== r.doc) l.dropFrame(tabId, frame);
+      const top = frame === 0 ? t.page : undefined;
+      l.upsert(tabId, { doc: r.doc, frame, url: r.url, fields: r.fields, has_password: !!r.has_password,
+        title: top?.title ?? "", headings: top?.headings ?? [], text: top?.text ?? "", jsonld: top?.jsonld ?? [] }, "fresh");
+    }
+    this.deps.changed(tabId);
   }
 
   /** Suggestions for these fields from fill_plan, for the tab's job (started now when it has none). */

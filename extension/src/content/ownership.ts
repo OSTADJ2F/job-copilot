@@ -52,14 +52,16 @@ function touchedBy(e: Event): Element | null {
 export function eventTarget(e: Event): { id: string | null; el: Element | null } {
   return { id: fieldOf(e), el: touchedBy(e) };
 }
-export const notAnEdit = (e: Event): boolean => e instanceof KeyboardEvent && NOT_EDITS.has(e.key);
+/** Moving around, or the badge's own key (Alt+J opens a field's popover): not answering. */
+export const notAnEdit = (e: Event): boolean => e instanceof KeyboardEvent
+  && (NOT_EDITS.has(e.key) || (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === "KeyJ" || e.key === "j" || e.key === "J")));
 
 /** Starts recording the user's edits in this frame (once). */
 export function trackUserEdits(): void {
   if (tracking) return;
   tracking = true;
   const note = (e: Event): void => {
-    if (!e.isTrusted || inOurClick() || (e instanceof KeyboardEvent && NOT_EDITS.has(e.key))) return;
+    if (!e.isTrusted || inOurClick() || notAnEdit(e)) return;
     const id = fieldOf(e);
     if (id) edited.add(id);
     const el = touchedBy(e);

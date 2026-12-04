@@ -16,7 +16,7 @@ const PROPS = ["outline", "outline-offset"];
 const saved = new WeakMap<HTMLElement, string[]>();
 
 /** What the user sees of an element: itself, or for a tiny stand-in (a hidden native radio) its label or wrapper. */
-function seen(el: HTMLElement): HTMLElement {
+export function seen(el: HTMLElement): HTMLElement {
   const r = el.getBoundingClientRect();
   if (r.width >= 4 && r.height >= 4) return el;
   return labelsOf(el).find(shown) ?? (el.parentElement && shown(el.parentElement) ? el.parentElement : el);
@@ -42,6 +42,14 @@ function unpaint(e: HTMLElement): void {
   PROPS.forEach((p, i) => (s[2 * i] ? e.style.setProperty(p, s[2 * i], s[2 * i + 1]) : e.style.removeProperty(p)));
   saved.delete(e);
   e.removeAttribute("data-jc-mark");
+}
+
+/** The box the user sees for a field: a group's whole box (its fieldset, or what holds its options), else the field or
+ *  its visible stand-in (a hidden file input's label or wrapper). */
+export function boxOf(el: HTMLElement, kind: Field["kind"], id: string): HTMLElement {
+  if (kind !== "radio" && kind !== "checkbox_group") return seen(el);
+  const members = groupMembers(el, id);
+  return el.matches("fieldset") || !members.length ? seen(el) : commonAncestor(members) as HTMLElement;
 }
 
 export function outline(field: Field, color: OutlineColor): void {
