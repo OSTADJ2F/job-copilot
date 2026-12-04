@@ -264,3 +264,13 @@ def test_focus_and_draft_survive_pushes_and_a_view_switch(panel_page):
     ask(p, [pick])
     ask(p, [phone])                                              # the phone question left the list: its draft went
     assert box.input_value() == ""
+
+
+def test_a_field_left_alone_offers_no_fill_or_edit(panel_page):
+    q = panel_page("form_done_mixed")
+    r = row(q, "Sponsorship?")
+    assert r.get_by_role("button", name="Edit Sponsorship?", exact=False).count() == 0
+    r.get_by_role("button", name="More for Sponsorship?").click()
+    items = [i.inner_text() for i in q.get_by_role("menuitem").all()]
+    assert "Fill" not in items and "Edit value" not in items and "Always ask me" not in items
+    assert "Scroll to field" in items

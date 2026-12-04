@@ -188,7 +188,7 @@ export class Orchestrator {
         return Promise.resolve();
       case "edit": {
         const e = c.ids?.[0] === undefined ? undefined : l.get(tabId, c.ids[0]);
-        if (e && c.value !== undefined) {
+        if (e && c.value !== undefined && e.status !== "left") {   // a field left alone on purpose takes no value
           l.patch(tabId, e.id, { suggestion: { ...(e.suggestion ?? {}), value: c.value, edited: true },
             ...(e.status === "filled" ? {} : { status: "suggested" }) });
           this.deps.changed(tabId);

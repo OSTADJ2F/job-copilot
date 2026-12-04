@@ -91,22 +91,23 @@ export function FieldRow({ e, tabId, send }: RowProps) {
   const st = stateOf(e);
   const mine = e.owner === "user";
   const grey = e.status === "left" || e.skipped;
-  const tickable = !mine && e.status !== "left" && e.kind !== "file";
+  const left = e.status === "left";   // left alone on purpose (a secret, the site's own value): never filled from here
+  const tickable = !mine && !left && e.kind !== "file";
   const items: MenuItem[] = [
-    { label: "Fill", disabled: mine || e.value === undefined, onSelect: () => cmd("fill") },
+    ...(left ? [] : [{ label: "Fill", disabled: mine || e.value === undefined, onSelect: () => cmd("fill") }]),
     e.skipped ? { label: "Include", onSelect: () => cmd("include") } : { label: "Skip", onSelect: () => cmd("skip") },
     ...(e.status === "filled" ? [{ label: "Undo", onSelect: () => cmd("undo") }] : []),
-    ...(mine || e.kind === "file" ? [] : [{ label: "Edit value", onSelect: () => setEditing(true) }]),
+    ...(mine || left || e.kind === "file" ? [] : [{ label: "Edit value", onSelect: () => setEditing(true) }]),
     { label: "Scroll to field", onSelect: () => send({ kind: "scroll_to", tabId, frame: e.frame, id: e.id }) },
     // a rule for the question (kept by its signature), written where the field is known; the field is skipped or asked now
     { label: "Never fill this question on this site", onSelect: () => cmd("never", { site: true }) },
     { label: "Never fill this question anywhere", onSelect: () => cmd("never") },
-    ...(mine || e.kind === "file" ? [] : [{ label: "Always ask me", onSelect: () => cmd("ask_always") }]),
+    ...(mine || left || e.kind === "file" ? [] : [{ label: "Always ask me", onSelect: () => cmd("ask_always") }]),
     ...(e.source || e.reason ? [{ label: why ? "Hide why" : "Why this value", onSelect: () => setWhy(!why) }] : []),
   ];
   let value;
   if (mine) value = <span class="muted">Yours — kept</span>;
-  else if (editing) value = <Editor e={e} cancel={() => setEditing(false)}
+  else if (editing && !left) value = <Editor e={e} cancel={() => setEditing(false)}
     save={(v) => { setEditing(false); send({ kind: "cmd", tabId, action: "edit", ids: [e.id], value: v }); }} />;
   else if (e.status === "left") value = <span class="muted">{e.leftWhy ?? "Left alone"}</span>;
   else {

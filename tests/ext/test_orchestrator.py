@@ -669,3 +669,15 @@ def test_a_badge_fill_on_an_off_site_reads_and_asks_nothing(page_for):
     before = kinds(p)
     cmd(p, {"action": "fill", "ids": ["0:2"], "frame": 0})
     assert kinds(p) == before and "scan" not in before and asks(p, "fill_plan") == []
+
+
+def test_an_edit_of_a_field_left_alone_is_refused(page_for):
+    items = [{"id": "0:1", "action": "fill", "value": "Sam", "source": "profile"},
+             {"id": "0:2", "action": "leave", "source": "profile", "reason": "a secret"},
+             {"id": "0:3", "action": "fill", "value": "x@y.z", "source": "profile"}]
+    p = harness(page_for, "assist", replies={"fill_plan": {"items": items, "counts": {}}})
+    show(p, 0, form(THREE))
+    assert entries(p)["0:2"]["status"] == "left"
+    cmd(p, {"action": "edit", "ids": ["0:2"], "value": "hunter2"})
+    e = entries(p)["0:2"]
+    assert e["status"] == "left" and (e.get("suggestion") or {}).get("value") is None
