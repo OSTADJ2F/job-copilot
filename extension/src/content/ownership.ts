@@ -102,6 +102,8 @@ export const valuesSet = (): ReadonlyMap<string, SetValue> => setByUs;
 export function recordSet(id: string, value: Value, doc: string, source?: Source, edited?: boolean): void {
   setByUs.set(id, { value, doc, ...(source ? { source } : {}), ...(edited ? { edited: true } : {}) });
 }
+/** An undo: the value in the field is no longer the extension's. */
+export function forgetSet(id: string): void { setByUs.delete(id); }
 
 /** Option labels the extension ticked in each checkbox group: the only ones it ever unticks. */
 const ticked = new Map<string, Set<string>>();

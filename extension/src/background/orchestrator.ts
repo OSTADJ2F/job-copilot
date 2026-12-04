@@ -150,6 +150,11 @@ export class Orchestrator {
     const why = `you clicked ${c.action.replace(/_/g, " ")}`;
     switch (c.action) {
       case "stop": this.stop(tabId); return Promise.resolve();
+      case "undo": case "undo_last": {
+        const last = l.lastRun(tabId);
+        const ids = c.action === "undo" ? c.ids ?? [] : last === undefined ? [] : l.idsOfRun(tabId, last);
+        return this.enqueue(tabId, t, () => this.undo(tabId, ids, why));
+      }
       case "resume": return this.resume(tabId);
       case "skip": case "include":
         for (const id of c.ids ?? []) l.patch(tabId, id, { skipped: c.action === "skip" });
@@ -185,6 +190,32 @@ export class Orchestrator {
       default:
         return Promise.resolve();
     }
+  }
+
+  /** Undo: each filled field's frame writes back what the field held before; a field the user changed since stays
+   *  theirs. */
+  private async undo(tabId: number, ids: string[], why: string): Promise<void> {
+    const l = this.deps.ledger;
+    const frames = l.frames(tabId);
+    const byFrame = new Map<number, FieldEntry[]>();
+    for (const id of ids) {
+      const e = l.get(tabId, id);
+      if (!e?.written || e.status !== "filled" || frames?.get(e.frame)?.doc !== e.doc) continue;
+      byFrame.set(e.frame, [...(byFrame.get(e.frame) ?? []), e]);
+    }
+    const undone: string[] = [];
+    for (const [frame, list] of byFrame) {
+      const res = await this.deps.toFrame(tabId, frame,
+        { kind: "undo", doc: list[0].doc, items: list.map((e) => ({ id: e.id, before: e.written!.before })) }).catch(() => null);
+      for (const r of Array.isArray(res) ? res as { id: string; ok: boolean; error?: string }[] : []) {
+        if (r.ok) undone.push(r.id);
+        else l.patch(tabId, r.id, { ...(r.error === "you changed it since" ? { owner: "user" as const } : {}), error: r.error ?? "couldn't undo" });
+      }
+    }
+    if (!byFrame.size) return;
+    l.undone(tabId, undone);
+    this.deps.log(tabId, `Undid ${undone.length} field${undone.length === 1 ? "" : "s"}`, why);
+    this.deps.changed(tabId);
   }
 
   /** Stop: the chain ends, the frames abort its fill, a suggestion that comes back later is dropped. */

@@ -9,6 +9,7 @@ import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
 import { watchBehaviour } from "./settings";
 import { attachCommand, outlineCommand, trackFilePicks, type Later } from "./upload";
+import { undoCommand } from "./undo";
 import { waitForPosting } from "./wait";
 import type {
   AttachReply, ContentMessage, FileReply, FileRequest, FixAction, FixRequest, FrameCommand, PageMessage,
@@ -94,12 +95,19 @@ async function frameNow(tries = 3): Promise<number> {
 const later: Later = { run: (work) => turn(work), report: (restored) => send({ kind: "restored", doc: DOC, restored }) };
 chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   // a site that is Off reads and writes nothing
-  if (!enabled && (m?.kind === "fill" || m?.kind === "scan" || m?.kind === "describe")) { reply(m.kind === "fill" ? [] : null); return undefined; }
+  if (!enabled && (m?.kind === "fill" || m?.kind === "undo" || m?.kind === "scan" || m?.kind === "describe")) {
+    reply(m.kind === "fill" || m.kind === "undo" ? [] : null);
+    return undefined;
+  }
   if (m?.kind === "fill") {
     turn(() => applyItems(m.items, { ask, doc: m.doc, run: m.run, explicit: m.explicit })).then(reply, () => reply([]));
     return true;   // replies once the fills are done (a plan for another document does nothing)
   }
   if (m?.kind === "abort") { abortRun(m.run); reply(true); return undefined; }
+  if (m?.kind === "undo") {   // the earlier values back, in turn with fills (another document's undo does nothing)
+    turn(() => undoCommand(m)).then(reply, () => reply([]));
+    return true;
+  }
   if (m?.kind === "scan") {   // the background's scan: this frame's fields, read in turn with fills
     frameNow().then((n) => turn(() => scanCommand(document, n, m.scope, m.probe))).then(reply, () => reply(null));
     return true;

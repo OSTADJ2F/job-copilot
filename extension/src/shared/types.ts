@@ -97,7 +97,8 @@ export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[]; run?:
   | { kind: "abort"; run: number } | { kind: "scroll_to"; id: string }
   | { kind: "scan"; scope: ScanScope; probe: boolean } | { kind: "describe" }
   | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
-  | { kind: "page_text" } | { kind: "read_page" };
+  | { kind: "page_text" } | { kind: "read_page" }
+  | { kind: "undo"; doc: string; items: { id: string; before: Field["value"] }[] };
 /** A digested posting a form can be linked to. */
 export interface PostingRef { key: string; title?: string; company?: string; }
 /** The job a tab is applying for. */
