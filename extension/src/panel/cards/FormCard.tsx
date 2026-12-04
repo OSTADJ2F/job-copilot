@@ -79,7 +79,7 @@ export function FormCard({ push, send }: { push: PanelPush; send: (c: PanelComma
       {f.run && (
         <div class="form-run">
           <ProgressBar value={f.run.done} max={f.run.total} label={`${RUN[f.run.kind] ?? "Working"} ${f.run.done} / ${f.run.total}`} />
-          <span class="grow muted">{f.run.paused ? `Paused at ${f.run.done} / ${f.run.total}` : `${RUN[f.run.kind] ?? "Working"} ${f.run.done} / ${f.run.total}`}</span>
+          <span class="grow muted" aria-live="polite">{f.run.paused ? `Paused at ${f.run.done} / ${f.run.total}` : `${RUN[f.run.kind] ?? "Working"} ${f.run.done} / ${f.run.total}`}</span>
           <Button kind={f.run.paused ? "primary" : "danger"} icon={f.run.paused ? undefined : "stop"}
             onClick={() => cmd(f.run!.paused ? "resume" : "stop")}>{f.run.paused ? "Resume" : "Stop"}</Button>
         </div>
