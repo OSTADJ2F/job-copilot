@@ -386,3 +386,72 @@ def test_field_fix_goes_to_the_helper_with_the_tabs_job(page_for):
     req = {"field": THREE[0], "html": "<input>", "target": "Ann", "attempts": []}
     assert p.evaluate("(r) => __orch.fieldFix(7, r)", req) == [{"do": "click", "selector": "#x"}]
     assert asks(p, "field_fix")[0]["job_id"] == 42
+
+
+# ---- choosing, skipping and editing before a fill
+
+def test_skip_and_include(page_for):
+    p = harness(page_for, "manual")
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    cmd(p, {"action": "skip", "ids": ["0:1"]})
+    assert entries(p)["0:1"]["skipped"] is True
+    cmd(p, {"action": "fill_all"})
+    assert filled_ids(p) == [["0:2", "0:3"]]
+    cmd(p, {"action": "include", "ids": ["0:1"]})
+    assert entries(p)["0:1"]["skipped"] is False
+    cmd(p, {"action": "fill_all"})
+    assert filled_ids(p)[1:] == [["0:1"]]
+
+
+def test_select_all_by_ids(page_for):
+    six = [fld(f"0:{i}", f"Q{i}") for i in range(6)]
+    p = harness(page_for, "manual")
+    show(p, 0, form(six))
+    cmd(p, {"action": "scan"})
+    cmd(p, {"action": "unselect", "ids": ["0:1", "0:3", "0:5"]})
+    assert [e["selected"] for e in entries(p).values()] == [True, False, True, False, True, False]
+    cmd(p, {"action": "fill_selected"})
+    assert filled_ids(p) == [["0:0", "0:2", "0:4"]]
+    cmd(p, {"action": "select", "ids": ["0:1", "0:3", "0:5"]})
+    cmd(p, {"action": "fill_selected"})
+    assert filled_ids(p)[1:] == [["0:1", "0:3", "0:5"]]
+
+
+def test_edit_changes_what_fill_writes(page_for):
+    p = harness(page_for, "manual")
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    source = entries(p)["0:2"]["suggestion"]["source"]
+    cmd(p, {"action": "edit", "ids": ["0:2"], "value": "Edited"})
+    e = entries(p)["0:2"]
+    assert e["suggestion"]["value"] == "Edited" and e["suggestion"]["edited"] is True and e["suggestion"]["source"] == source
+    cmd(p, {"action": "fill", "ids": ["0:2"]})
+    (_, fill), = sent(p, "fill")
+    assert fill["items"] == [{"id": "0:2", "action": "fill", "value": "Edited", "source": source, "edited": True}]
+    assert asks(p, "fill_plan")[-1]["targets"] == ["0:1", "0:2", "0:3"]     # the edit asked nothing again
+
+
+def test_form_view_shape(page_for):
+    p = harness(page_for, "manual")
+    show(p, 0, form(THREE + [fld("0:4", "Gender", "select", ["Woman", "Man"])]))
+    cmd(p, {"action": "scan"})
+    cmd(p, {"action": "skip", "ids": ["0:3"]})
+    v = p.evaluate("__orch.form(7)")
+    assert set(v) >= {"found", "fields", "fresh", "scanned", "entries", "match"} and "run" not in v
+    assert (v["found"], v["fields"], v["scanned"]) == (True, 4, True)
+    assert v["match"]["key"] == "url:a"
+    first = v["entries"][0]
+    assert {k: first[k] for k in ("id", "label", "kind", "category", "status", "selected", "skipped", "owner", "value",
+                                  "source")} == {"id": "0:1", "label": "First Name", "kind": "text", "category": "contact",
+                                                 "status": "suggested", "selected": True, "skipped": False, "owner": "none",
+                                                 "value": "v:First Name", "source": "profile"}
+    assert [e["skipped"] for e in v["entries"]] == [False, False, True, False]
+    assert v["entries"][3]["category"] == "eeo" and v["entries"][3]["options"] == ["Woman", "Man"]
+    p.evaluate("() => { window.__fillGate = new Promise((r) => { window.__openFill = r; }); }")
+    p.evaluate("() => { window.__filling = __orch.command(7, {action: 'fill_all'}); }")
+    p.evaluate("__until(() => __orch.form(7).run)")
+    assert p.evaluate("__orch.form(7).run") == {"id": p.evaluate("__orch.form(7).run.id"), "kind": "fill", "done": 0,
+                                                "total": 3}
+    p.evaluate("async () => { __openFill(); await __filling; }")
+    assert "run" not in p.evaluate("__orch.form(7)") and p.evaluate("__orch.form(7).lastRun")

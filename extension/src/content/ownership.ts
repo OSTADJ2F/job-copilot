@@ -94,11 +94,13 @@ export function userOwns(field: Field): boolean {
 // ---- what the extension wrote, and whose a value is
 
 /** Each value a fill put in a field (or found there already), with its document: what the résumé upload puts back
- *  when a site's résumé parser overwrites it (upload.ts), and how a value is known to be ours. */
-const setByUs = new Map<string, { value: Value; doc: string; source?: Source }>();
-export const valuesSet = (): ReadonlyMap<string, { value: Value; doc: string; source?: Source }> => setByUs;
-export function recordSet(id: string, value: Value, doc: string, source?: Source): void {
-  setByUs.set(id, { value, doc, ...(source ? { source } : {}) });
+ *  when a site's résumé parser overwrites it (upload.ts), and how a value is known to be ours. `edited`: the user
+ *  edited the value in the panel before it was written, so it is the user's answer. */
+interface SetValue { value: Value; doc: string; source?: Source; edited?: boolean }
+const setByUs = new Map<string, SetValue>();
+export const valuesSet = (): ReadonlyMap<string, SetValue> => setByUs;
+export function recordSet(id: string, value: Value, doc: string, source?: Source, edited?: boolean): void {
+  setByUs.set(id, { value, doc, ...(source ? { source } : {}), ...(edited ? { edited: true } : {}) });
 }
 
 /** Option labels the extension ticked in each checkbox group: the only ones it ever unticks. */

@@ -268,7 +268,7 @@ async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | und
   const value = item.value, color: OutlineColor = STATED.has(item.source) ? "green" : "amber";
   const el = fieldElement(id)!;
   const before = currentValue(field, el);
-  const remember = (): void => { recordSet(id, value!, DOC, item.source); };
+  const remember = (): void => { recordSet(id, value!, DOC, item.source, item.edited); };
   if (!refusal(field, el, value) && checkValue(field, el, value).ok) {
     outline(field, color);
     remember();

@@ -62,6 +62,20 @@ def test_the_plan_source_is_recorded_and_a_user_edit_is_told_apart(page_for):
     assert (first["source"], first["user_edited"]) == ("profile", False)
 
 
+def test_edited_fill_is_captured_as_user_edited(page_for):
+    # a value the user edited in the panel and the extension then wrote is the user's answer
+    p = started(page_for)
+    i = ids(p)
+    p.evaluate("""async (i) => await __jc.fill.applyItems([
+        {id: i['Why Acme?'], action: 'fill', value: 'My own words.', source: 'drafted', edited: true},
+        {id: i['First name'], action: 'fill', value: 'Sam', source: 'profile'}], {doc: __jc.fill.DOC})""", i)
+    p.click("#send")
+    c = p.evaluate("window.caps")[0]
+    why, first = (c["fields"][i[k]] for k in ("Why Acme?", "First name"))
+    assert (why["source"], why["user_edited"], c["values"][i["Why Acme?"]]) == ("drafted", True, "My own words.")
+    assert first["user_edited"] is False
+
+
 def test_a_file_input_is_captured_by_name_only(page_for):
     p = started(page_for)
     p.set_input_files("#resume", files=[{"name": "cv.pdf", "mimeType": "application/pdf", "buffer": b"%PDF secret"}])

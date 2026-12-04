@@ -9,7 +9,7 @@ import { CONSENT, CONSENT_QUESTION, groupMembers } from "./widgets";
 /*
  * Submit capture (spec §6.6). When the user clicks a submit-type button (or a form submits), every filled value of
  * this document is read and handed to `cb`: with each field's label, kind, the plan source the extension filled it
- * from, whether the user edited it, and its options. It listens in the capture phase and never prevents or
+ * from, whether the user edited it (on the page, or in the panel before the extension wrote it), and its options. It listens in the capture phase and never prevents or
  * stops anything: the user's click goes through. Only trusted events count. A click and the submit event it causes
  * count once. "Next" and "Continue" are not submits. Only a submit of a form that holds tagged fields counts (or, for
  * a button outside any form, a document that holds some): the "Apply now" of a posting and a footer's subscribe form
@@ -95,7 +95,8 @@ export function capture(doc: Document = document): Omit<SubmitMessage, "kind"> {
     if (isConsent(f.kind, f.label, value)) continue;
     values[id] = value;
     const mine = set.get(id);
-    fields[id] = { label: f.label, kind: f.kind, user_edited: userEdited(id),
+    const editedInPanel = !!mine?.edited && mine.doc === DOC;   // the user's own value, written by the extension
+    fields[id] = { label: f.label, kind: f.kind, user_edited: userEdited(id) || editedInPanel,
       ...(mine?.source && mine.doc === DOC ? { source: mine.source } : {}), ...(f.options?.length ? { options: f.options } : {}) };
   }
   return { doc: DOC, url: doc.location.href, values, fields };
