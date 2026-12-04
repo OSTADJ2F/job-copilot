@@ -140,7 +140,7 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
     return undefined;
   }
   if (m?.kind === "marks") {   // the badges of this document's fields
-    if (enabled && m.doc === DOC) renderMarks(m.entries, ui, intent, m.docs);
+    if (enabled && m.doc === DOC) renderMarks(m.entries, ui, intent, m.docs, !!m.choosing);
     reply(true);
     return undefined;
   }

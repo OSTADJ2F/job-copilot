@@ -1,6 +1,6 @@
 import type { Behaviour } from "../shared/settings";
 import { APPLIED_STATUSES } from "../shared/status";
-import { fillable, isNeeds } from "../shared/badges";
+import { fillable, isNeeds, tickable } from "../shared/badges";
 import type {
   ActivityMessage, AnswerOutcome, AnswerRequest, AppJob, AppView, DescribeReply, Field, FieldEntry, FixAction, FixRequest, FormView,
   FrameCommand, FrameForm, ItemResult, LauncherState, PlanItem, RunView, ScanReply, SignalMessage, Source, TabError, UserCommand,
@@ -66,6 +66,8 @@ interface Tab {
   answering: string[];
   site?: string;
   restored?: Promise<void>;
+  /** Choose-fields mode (spec §6.3): the page's badges carry ticks. */
+  choosing?: boolean;
 }
 
 const STATED = new Set<Source | undefined>(["profile", "answers", "resume"]);
@@ -168,8 +170,15 @@ export class Orchestrator {
         for (const id of c.ids ?? []) l.patch(tabId, id, { skipped: c.action === "skip" });
         this.deps.changed(tabId);
         return Promise.resolve();
-      case "select": case "unselect":
-        for (const id of c.ids ?? []) l.patch(tabId, id, { selected: c.action === "select" });
+      case "select": case "unselect": {
+        // no IDs: every field a tick fits (the launcher's All and None)
+        const ids = c.ids ?? (this.deps.ledger.view(tabId).entries.filter((e) => tickable(e) && !e.skipped).map((e) => e.id));
+        for (const id of ids) l.patch(tabId, id, { selected: c.action === "select" });
+        this.deps.changed(tabId);
+        return Promise.resolve();
+      }
+      case "choose_on": case "choose_off":
+        t.choosing = c.action === "choose_on";
         this.deps.changed(tabId);
         return Promise.resolve();
       case "edit": {
@@ -701,6 +710,9 @@ export class Orchestrator {
     return out;
   }
 
+  /** Choose-fields mode is on for the tab. */
+  choosing(tabId: number): boolean { return !!this.tabs.get(tabId)?.choosing; }
+
   /** The form part of the page's launcher (spec §6.2): what the tab's frames show and the ledger holds. */
   launcherState(tabId: number): Omit<LauncherState, "enabled" | "paused" | "posting"> | null {
     const f = this.form(tabId);
@@ -709,6 +721,10 @@ export class Orchestrator {
       scanned: f.scanned, ready: f.entries.filter(fillable).length, needs: f.entries.filter(isNeeds).length,
       filled: f.entries.filter((e) => e.status === "filled" && e.owner !== "user").length };
     if (f.lastRun !== undefined) out.lastRun = f.lastRun;
+    if (this.tabs.get(tabId)?.choosing) {
+      out.choosing = true;
+      out.selected = f.entries.filter((e) => tickable(e) && e.selected && !e.skipped).length;
+    }
     if (f.run) out.run = f.run;
     return out;
   }

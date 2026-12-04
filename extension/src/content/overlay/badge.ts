@@ -10,6 +10,7 @@ import type { BadgeKind, BadgeState, DocKind, FieldKind } from "../../shared/typ
 import { boxOf } from "../mark";
 import { deepActive, snapshotFields } from "../snapshot";
 import { fieldElement } from "../widgets";
+import { TICK_CSS, tickableBadge, tickOf } from "./choose";
 import { addStyle, isOurs, overlayHost } from "./host";
 import { closePopover as closePop, popoverBox, popoverOpen, showPopover, type Intent, type PopoverCtx } from "./popover";
 import { track } from "./position";
@@ -43,6 +44,8 @@ const FIELD = "input:not([type=hidden]):not([type=submit]):not([type=button]):no
 let entries = new Map<string, BadgeState>();
 let ui: UiSettings = DEFAULTS.ui;
 let docs: DocKind[] = [];
+/** Choose-fields mode: every scanned field's badge is a tick box. */
+let choosing = false;
 let send: (i: Intent) => void = () => {};
 let frameNo = 0;
 /** The field the keyboard focus is in, and the one under the pointer. */
@@ -100,6 +103,7 @@ function anchorFor(field: HTMLElement, kind: FieldKind, id: string | null): HTML
 function click(key: string, field: HTMLElement): void {
   const id = idOf(field);
   const s = id ? entries.get(id) : undefined;
+  if (choosing && s && id && tickableBadge(s)) { send({ action: tickOf(s).action, id }); return; }
   switch (s?.state ?? "idle") {
     case "idle":
       if (s?.kind === "file") { open(key, field, false); return; }
@@ -124,7 +128,7 @@ function open(key: string, field: HTMLElement, focus: boolean): void {
 const later = (go: () => void, ms = 300): void => { clearTimeout(hoverTimer); hoverTimer = setTimeout(go, ms); };
 
 function badge(key: string, field: HTMLElement): Shown {
-  if (!styled) { addStyle(CSS); styled = true; }
+  if (!styled) { addStyle(CSS + TICK_CSS); styled = true; }
   const { root } = overlayHost(field.ownerDocument);
   const btn = document.createElement("button");
   const s: Shown = { btn, key, field, anchor: field, stop: () => {} };
@@ -149,12 +153,15 @@ function paint(s: Shown, field: HTMLElement): void {
   const id = idOf(field);
   const st = id ? entries.get(id) : undefined;
   const kind: BadgeKind = st?.state ?? "idle";
-  s.btn.className = `jc-badge jc-${kind}`;
-  s.btn.textContent = GLYPH[kind];
+  const tick = choosing && st && tickableBadge(st) ? tickOf(st) : null;
+  const look = tick ? { cls: tick.kind, glyph: tick.glyph, title: tick.title } : { cls: kind, glyph: GLYPH[kind], title: TITLE[kind] };
+  s.btn.className = `jc-badge jc-${look.cls}`;
+  s.btn.textContent = look.glyph;
   const label = st?.label ?? field.getAttribute("aria-label") ?? field.getAttribute("name") ?? "this field";
-  s.btn.setAttribute("aria-label", `Job Copilot — ${label}: ${TITLE[kind]}`);
-  s.btn.title = TITLE[kind];
-  s.btn.dataset.state = kind;
+  s.btn.setAttribute("aria-label", `Job Copilot — ${label}: ${look.title}`);
+  if (tick) s.btn.setAttribute("aria-pressed", String(tick.kind === "tick-on")); else s.btn.removeAttribute("aria-pressed");
+  s.btn.title = look.title;
+  s.btn.dataset.state = look.cls;
   const anchor = anchorFor(field, st?.kind ?? "text", id);
   if (anchor !== s.anchor || !s.btn.dataset.tracked || s.btn.dataset.side !== ui.badgeSide) {
     s.stop();
@@ -172,7 +179,7 @@ function paint(s: Shown, field: HTMLElement): void {
 /** Shows the badges the setting asks for now. */
 function render(): void {
   const want = new Map<string, HTMLElement>();
-  if (ui.badges === "always") {
+  if (ui.badges === "always" || (choosing && ui.badges !== "off")) {
     for (const id of entries.keys()) { const el = fieldElement(id); if (el) want.set(id, el); }
   }
   const current = ui.badges === "off" ? null : hovered ?? focused;
@@ -190,8 +197,10 @@ function render(): void {
 }
 
 /** The badges of this document's fields (the background's `marks`), how they show, and where their clicks go. */
-export function renderMarks(list: BadgeState[], settings: UiSettings, to: (i: Intent) => void, ready: DocKind[] = docs): void {
+export function renderMarks(list: BadgeState[], settings: UiSettings, to: (i: Intent) => void, ready: DocKind[] = docs,
+  choose = false): void {
   entries = new Map(list.map((e) => [e.id, e]));
+  choosing = choose;
   ui = settings;
   send = to;
   docs = ready;
@@ -269,6 +278,7 @@ export function startBadges(doc: Document = document): () => void {
     doc.removeEventListener("keydown", onKey, true);
     focused = hovered = null;
     entries = new Map();
+    choosing = false;
     closePop(false);
     render();
   };

@@ -11,6 +11,8 @@ export interface MarksDeps {
   /** The documents a file field's badge can attach now. */
   ready(tabId: number): DocKind[];
   send(tabId: number, frame: number, cmd: FrameCommand): Promise<unknown>;
+  /** Choose-fields mode: the badges carry ticks. */
+  choosing?(tabId: number): boolean;
   /** What the top frame's launcher shows (null: nothing to show). */
   launcher?(tabId: number): LauncherState | null;
 }
@@ -43,15 +45,16 @@ export class Marks {
     const sent = this.last.get(tabId) ?? new Map<number, { doc: string; key: string }>();
     this.last.set(tabId, sent);
     const ready = this.deps.ready(tabId);
+    const choosing = !!this.deps.choosing?.(tabId);
     const frames = new Set([...byFrame.keys(), ...sent.keys()]);
     for (const frame of frames) {
       const doc = docs.get(frame) ?? sent.get(frame)?.doc;
       if (doc === undefined) continue;
       const entries = (byFrame.get(frame) ?? []).map(badgeStateOf);
-      const key = JSON.stringify([doc, entries, ready]);
+      const key = JSON.stringify([doc, entries, ready, choosing]);
       if (sent.get(frame)?.key === key) continue;
       if (entries.length) sent.set(frame, { doc, key }); else sent.delete(frame);
-      void this.deps.send(tabId, frame, { kind: "marks", doc, entries, docs: ready }).catch(() => {});
+      void this.deps.send(tabId, frame, { kind: "marks", doc, entries, docs: ready, ...(choosing ? { choosing } : {}) }).catch(() => {});
     }
   }
 

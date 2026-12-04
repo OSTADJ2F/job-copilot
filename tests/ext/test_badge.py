@@ -284,3 +284,82 @@ def test_marks_go_to_each_frame_only_when_they_change(page_for):
     assert first == [[0, "d0", ["ready"], ["base"]], [4, "d4", ["idle"], ["base"]]]
     assert same == []
     assert changed == [[0, "d0", ["filled"], ["base"]], [4, "d4", [], ["base"]]]   # frame 4's badges go
+
+
+# ---- choose-fields mode (Task 28)
+
+def choose(p, states, **ui):
+    p.evaluate("([s, ui]) => __jc.badge.renderMarks(s, ui, (i) => window.__intents.push(i), [], true)", [states, {**UI, **ui}])
+
+
+def test_choose_shows_checkbox_on_every_scanned_field(page_for):
+    p = page(page_for)
+    i = ids(p)
+    choose(p, [state(i["First name"], "ready", selected=True), state(i["Email"], "idle", selected=False),
+               state(i["Phone"], "yours", selected=True), state(i["Resume"], "idle", kind="file", selected=True)])
+    got = {b["id"]: b["state"] for b in badges(p)}                       # focus mode, nothing focused: all the same
+    assert got == {i["First name"]: "tick-on", i["Email"]: "tick-off", i["Phone"]: "yours", i["Resume"]: "idle"}
+    choose(p, [state(i["First name"], "ready", selected=True)], badges="off")
+    assert badges(p) == []                                               # badges off: no ticks either
+
+
+def test_tick_on_page_sends_select(page_for):
+    p = page(page_for)
+    i = ids(p)
+    choose(p, [state(i["First name"], "ready", selected=True), state(i["Email"], "idle", selected=False)])
+    click_badge(p, i["First name"])
+    click_badge(p, i["Email"])
+    assert intents(p) == [{"action": "unselect", "id": i["First name"]}, {"action": "select", "id": i["Email"]}]
+    assert p.evaluate("window.__acts") == []
+
+
+def marks_of(p):
+    """The orchestrator's tab 7 through the real Marks: the frames' last marks."""
+    return p.evaluate("""async () => { const sent = [];
+      const m = new __jc.marks.Marks({entries: (t) => __orch.form(t)?.entries ?? [], choosing: (t) => __orch.choosing(t),
+        docs: (t) => new Map([...(__ledger.frames(t) ?? new Map()).entries()].map(([f, x]) => [f, x.doc])), ready: () => [],
+        launcher: (t) => ({enabled: true, paused: false, posting: false, ...__orch.launcherState(t)}),
+        send: async (t, f, c) => { sent.push(c); }});
+      m.now(7); return sent; }""")
+
+
+def test_tick_reaches_the_ledger_and_the_next_marks(page_for):
+    p = harness(page_for, "manual")
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    cmd(p, {"action": "choose_on"})
+    cmd(p, {"action": "unselect", "ids": ["0:2"]})                       # a tick taken off on the page
+    assert entries(p)["0:2"]["selected"] is False                         # the panel's view has it
+    launcher, mk = marks_of(p)
+    assert mk["choosing"] is True and [e["selected"] for e in mk["entries"]] == [True, False, True]
+    assert launcher["state"]["choosing"] is True and launcher["state"]["selected"] == 2
+
+
+def test_all_none_done(page_for):
+    p = harness(page_for, "manual")
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    cmd(p, {"action": "choose_on"})
+    cmd(p, {"action": "unselect"})                                       # None
+    assert [e["selected"] for e in entries(p).values()] == [False] * 3
+    cmd(p, {"action": "select"})                                         # All
+    assert [e["selected"] for e in entries(p).values()] == [True] * 3
+    cmd(p, {"action": "choose_off"})                                     # Done
+    assert p.evaluate("__orch.choosing(7)") is False
+    launcher, mk = marks_of(p)
+    assert "choosing" not in mk and "choosing" not in launcher["state"]
+
+
+def test_fill_selected_from_bar(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate("() => { window.__intents = []; }")
+    s = {"enabled": True, "paused": False, "posting": False, "form": True, "fields": 3, "fresh": 0, "scanned": True,
+         "ready": 2, "needs": 0, "filled": 0, "choosing": True, "selected": 2}
+    p.evaluate("""(s) => __jc.launcher.renderLauncher(s, {badges: 'focus', badgeSide: 'inside', launcher: true, outlines: true},
+      (i) => { window.__intents.push(i); }, () => {})""", s)
+    v = p.evaluate("__jc.launcher.launcherView()")
+    assert v["text"] == "2 selected" and [b["text"] for b in v["buttons"]] == ["▾", "Fill selected", "All", "None", "Done"]
+    for name in ("Fill selected", "All", "None", "Done"):
+        b = next(x for x in p.evaluate("__jc.launcher.launcherView()")["buttons"] if x["text"] == name)
+        p.mouse.click(b["x"], b["y"])
+    assert [x["action"] for x in p.evaluate("window.__intents")] == ["fill_selected", "select", "unselect", "choose_off"]

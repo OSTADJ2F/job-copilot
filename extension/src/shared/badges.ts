@@ -22,8 +22,12 @@ export function badgeKindOf(e: EntryView): BadgeKind {
   }
 }
 
+/** A field choose-fields mode puts a tick on (spec §6.3): as the panel's group tick — not the user's, not one left as it
+ *  was, not a question, not a file. */
+export const tickable = (e: EntryView): boolean => e.owner !== "user" && e.status !== "left" && e.kind !== "file" && e.status !== "question";
+
 export function badgeStateOf(e: EntryView): BadgeState {
-  const s: BadgeState = { id: e.id, sig: e.sig, state: badgeKindOf(e), label: e.label, kind: e.kind };
+  const s: BadgeState = { id: e.id, sig: e.sig, state: badgeKindOf(e), label: e.label, kind: e.kind, selected: e.selected && !e.skipped };
   for (const k of ["value", "source", "reason", "question", "error", "leftWhy"] as const) {
     if (e[k] !== undefined) (s as unknown as Record<string, unknown>)[k] = e[k];
   }

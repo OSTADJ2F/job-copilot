@@ -111,18 +111,20 @@ export interface LauncherState {
   /** Ticked fields with a value to write; fields that need the user; fields filled; the last run that can be undone. */
   ready: number; needs: number; filled: number; lastRun?: number;
   run?: RunView;
-  /** Choose-fields mode is on (Task 28). */
-  choosing?: boolean;
+  /** Choose-fields mode is on (spec §6.3), and how many fields are ticked. */
+  choosing?: boolean; selected?: number;
 }
 /** What a field's badge shows (spec §6.1), one per ledger entry of the frame's document. */
 export type BadgeKind = "idle" | "working" | "ready" | "filled" | "inferred" | "ask" | "failed" | "skipped" | "yours" | "left";
 export interface BadgeState {
   id: string; sig: string; state: BadgeKind; label: string; kind: FieldKind;
   value?: Value; source?: Source; reason?: string; question?: string; error?: string; leftWhy?: string;
+  /** Ticked for Fill selected (the ledger's `selected`, and not skipped). */
+  selected?: boolean;
 }
 /** Background to a frame: the badges of its document's fields (sent on every change of the tab's ledger), and the
  *  documents a file field's badge can attach. */
-export interface MarksCommand { kind: "marks"; doc: string; entries: BadgeState[]; docs: DocKind[] }
+export interface MarksCommand { kind: "marks"; doc: string; entries: BadgeState[]; docs: DocKind[]; choosing?: boolean }
 // ---- the Documents dock (spec §7.7)
 
 /** The dock's three files: the master résumé as a PDF, a job's tailored résumé, its cover letter. */

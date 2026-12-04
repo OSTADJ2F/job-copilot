@@ -63,6 +63,11 @@ export function launcherLine(s: LauncherState): { text: string; buttons: Btn[] }
   if (run) {
     return { text: `${RUNS[run.kind] ?? "Working"} ${run.done} / ${run.total}`, buttons: [{ text: "Stop", intent: { action: "stop" }, kind: "danger" }] };
   }
+  if (s.choosing) {
+    return { text: `${s.selected ?? 0} selected`, buttons: [{ text: "Fill selected", intent: { action: "fill_selected" }, kind: "primary" },
+      { text: "All", intent: { action: "select" } }, { text: "None", intent: { action: "unselect" } },
+      { text: "Done", intent: { action: "choose_off" } }] };
+  }
   if (!s.form) return { text: "Job posting found", buttons: [{ text: "Open side panel", intent: { action: "open_panel" } }] };
   if (!s.scanned) return { text: `Form found · ${plural(s.fields, "field")}`, buttons: [{ text: "Scan", intent: { action: "scan" }, kind: "primary" }] };
   if (s.fresh > 0) return { text: `${plural(s.fresh, "new field")}`, buttons: [{ text: "Scan new", intent: { action: "scan_fresh" }, kind: "primary" }] };

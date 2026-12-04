@@ -66,6 +66,7 @@ async function updateBadges(): Promise<void> {
  *  everything it reads exists by then). */
 const marks = new Marks({
   entries: (tabId) => orch.form(tabId)?.entries ?? [],
+  choosing: (tabId) => orch.choosing(tabId),
   docs: (tabId) => new Map([...(ledger.frames(tabId) ?? new Map()).entries()].map(([f, m]) => [f, m.doc])),
   ready: (tabId) => { const d = docsFor(tabId); return (["base", "tailored", "cover"] as DocKind[]).filter((k) => d[k]?.state === "ready"); },
   send: (tabId, frame, cmd) => toFrame(tabId, frame, cmd),
