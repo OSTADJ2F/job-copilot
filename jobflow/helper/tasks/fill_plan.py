@@ -16,7 +16,8 @@ from jobflow.config import SECRET
 from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.helper.claude import ClaudeTaskError, Runner, data_block
-from jobflow.helper.tasks.fill_prompts import FILL_SCHEMA, FIX_INSTRUCTIONS, FIX_SCHEMA, INSTRUCTIONS, SHORTEN, SOURCES, shorten_schema
+from jobflow.helper.tasks.fill_prompts import (CATEGORIES, FILL_SCHEMA, FIX_INSTRUCTIONS, FIX_SCHEMA, INSTRUCTIONS, SHORTEN,
+                                               SOURCES, shorten_schema)
 from jobflow.resume import resume_map
 from jobflow.resume import tailor_state as state
 from jobflow.resume.blocks import plain_text
@@ -75,14 +76,25 @@ def _resume_texts(home: Path, folder: Path) -> tuple[str, str | None]:
     return master, _docx_text(folder / TAILORED_DOCX) if ready else None
 
 
-async def build_prompt(ctx: Ctx, job_id: int, fields: list[dict]) -> str:
+TARGETS = ('Plan only the fields in "fields". The fields in "context_fields" are the rest of the form, for context; '
+           "never return an item for them.")
+
+
+def _fields_text(fields: list[dict]) -> str:
+    return "[\n" + ",\n".join(json.dumps(f, ensure_ascii=False) for f in fields) + "\n]"
+
+
+async def build_prompt(ctx: Ctx, job_id: int, fields: list[dict], context: list[dict] | None = None) -> str:
+    """The plan's prompt for `fields`; `context`, when given, is the rest of the form, which is never planned."""
     job = db.get_job(ctx.conn, job_id)
     folder = store.job_folder(ctx.conn, job_id)
     data = Path(ctx.home) / "data"
     master, tailored = await asyncio.to_thread(_resume_texts, Path(ctx.home), folder)
     about = f"id: {job_id}\ncompany: {job['company']}\ntitle: {job['title']}\nlocation: {job['location'] or ''}"
-    blocks = [
-        ("fields", "[\n" + ",\n".join(json.dumps(f, ensure_ascii=False) for f in fields) + "\n]"),
+    blocks = [("fields", _fields_text(fields))]
+    if context:
+        blocks.append(("context_fields", _fields_text(context)))
+    blocks += [
         ("job", about),
         ("posting", _read(Path(ctx.home) / job["jd_path"]) if job["jd_path"] else ""),
         ("profile", _read(data / "profile.yaml")),
@@ -93,7 +105,8 @@ async def build_prompt(ctx: Ctx, job_id: int, fields: list[dict]) -> str:
         blocks.append(("tailored_resume", tailored))
     if (folder / "cover-letter.md").exists():
         blocks.append(("cover_letter", _read(folder / "cover-letter.md")))
-    return "\n\n".join([INSTRUCTIONS, *(data_block(name, text) for name, text in blocks)])
+    head = [INSTRUCTIONS, TARGETS] if context else [INSTRUCTIONS]
+    return "\n\n".join([*head, *(data_block(name, text) for name, text in blocks)])
 
 
 def _fold(s: str) -> str:
@@ -206,8 +219,14 @@ def _check(field: dict, item: dict | None) -> dict:
     return _ask(field, item.get("question"))
 
 
+def _category(item: dict | None) -> str:
+    c = item.get("category") if item else None
+    return c if c in CATEGORIES else "other"
+
+
 def check_items(fields: list[dict], planned: list) -> list[dict]:
-    """Exactly one checked item per field, in field order. Claude's first item per id wins; unknown ids drop."""
+    """Exactly one checked item per field, in field order, each with its category (anything Claude did not name as one
+    of the ten is other). Claude's first item per id wins; unknown ids (a context field's included) drop."""
     ids = {f["id"] for f in fields}
     by_id: dict[str, dict] = {}
     duplicate = misnamed = 0
@@ -222,7 +241,7 @@ def check_items(fields: list[dict], planned: list) -> list[dict]:
     if duplicate or misnamed or len(by_id) < len(ids):
         log.warning("fill_plan: Claude's items omit %d, duplicate %d and misname %d field ids",
                     len(ids) - len(by_id), duplicate, misnamed)
-    return [_check(f, by_id.get(f["id"])) for f in fields]
+    return [{**_check(f, by_id.get(f["id"])), "category": _category(by_id.get(f["id"]))} for f in fields]
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -273,15 +292,20 @@ async def enforce_maxlength(runner: Runner, fields: list[dict], items: list[dict
     return results
 
 
-async def fill_plan(ctx: Ctx, job_id: int, fields: list[dict], has_password: bool = False) -> list[dict]:
+async def fill_plan(ctx: Ctx, job_id: int, fields: list[dict], has_password: bool = False,
+                    targets: list[str] | None = None) -> list[dict]:
+    """One item per target field (every field when `targets` is None); the other fields go along as context."""
     if has_password or any(f.get("kind") == "password" for f in fields):
         raise HelperError("this page has a password field, so it is not an application form",
                           "not_application_form")
-    if not fields:
+    wanted = set(targets) if targets is not None else None
+    planned = [f for f in fields if wanted is None or f["id"] in wanted]
+    context = [f for f in fields if wanted is not None and f["id"] not in wanted]
+    if not planned:
         return []
-    reply = await ctx.runner.run("fill_plan", await build_prompt(ctx, job_id, fields), FILL_SCHEMA)
-    items = check_items(fields, reply.get("items") or [])
-    return await enforce_maxlength(ctx.runner, fields, items)
+    reply = await ctx.runner.run("fill_plan", await build_prompt(ctx, job_id, planned, context), FILL_SCHEMA)
+    items = check_items(planned, reply.get("items") or [])
+    return await enforce_maxlength(ctx.runner, planned, items)
 
 
 def counts(items: list[dict]) -> dict:
@@ -295,12 +319,13 @@ def counts(items: list[dict]) -> dict:
 
 @handler("fill_plan")
 async def fill_plan_handler(ctx: Ctx, msg: dict) -> dict:
-    job_id, fields = msg.get("job_id"), msg.get("fields")
+    job_id, fields, targets = msg.get("job_id"), msg.get("fields"), msg.get("targets")
     if (not isinstance(job_id, int) or isinstance(job_id, bool) or not isinstance(fields, list)
-            or not all(isinstance(f, dict) and isinstance(f.get("id"), str) for f in fields)):
-        raise HelperError("fill_plan needs job_id and a list of fields with ids", "bad_request")
+            or not all(isinstance(f, dict) and isinstance(f.get("id"), str) for f in fields)
+            or (targets is not None and (not isinstance(targets, list) or not all(isinstance(t, str) for t in targets)))):
+        raise HelperError("fill_plan needs job_id, a list of fields with ids, and targets as a list of ids", "bad_request")
     try:
-        items = await fill_plan(ctx, job_id, fields, has_password=msg.get("has_password") is True)
+        items = await fill_plan(ctx, job_id, fields, has_password=msg.get("has_password") is True, targets=targets)
     except db.NotFound as e:
         raise HelperError(str(e), "bad_request") from None
     return {"items": items, "counts": counts(items)}

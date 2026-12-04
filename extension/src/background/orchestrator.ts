@@ -498,8 +498,9 @@ export class Orchestrator {
       }
       const now = [...asked.keys()].map(ours).filter((e): e is FieldEntry => !!e);
       if (!now.length) return;
-      const r = (await this.deps.ask("fill_plan", { job_id: job.job_id, fields: now.map((e) => e.field), has_password: password() })) as
-        { items?: PlanItem[] };
+      // only these fields are planned; the rest of the form goes along as context
+      const r = (await this.deps.ask("fill_plan", { job_id: job.job_id, fields: l.all(tabId).map((e) => e.field),
+        targets: now.map((e) => e.id), has_password: password() })) as { items?: PlanItem[] };
       if (c.stopped || !this.alive(tabId, t) || this.deps.linking.job(tabId)?.job_id !== job.job_id) return;
       const cover = new Set(now.filter((e) => isCoverField(e.field)).map((e) => e.id));   // the cover letter has its own card
       const items = (Array.isArray(r?.items) ? r.items : []).filter((i) => typeof i?.id === "string" && ours(i.id))

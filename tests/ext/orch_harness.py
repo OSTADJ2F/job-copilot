@@ -10,7 +10,8 @@ HARNESS = """(cfg) => {
     if (Array.isArray(r)) r = r.shift();
     if (r === undefined) throw Object.assign(new Error('internal: no reply for ' + type), {code: 'internal'});
     if (r.error) throw Object.assign(new Error(r.code + ': ' + r.error), {code: r.code});
-    if (type === 'fill_plan' && r === 'computed') return {items: payload.fields.map((f) => f.kind === 'file'
+    if (type === 'fill_plan' && r === 'computed') return {items: payload.fields
+      .filter((f) => !payload.targets || payload.targets.includes(f.id)).map((f) => f.kind === 'file'
       ? {id: f.id, action: 'leave'} : (window.__cfg.questions || []).includes(f.label)
       ? {id: f.id, action: 'ask_user', question: f.label}
       : {id: f.id, action: 'fill', value: window.__cfg.value ?? 'v:' + f.label, source: 'profile'})};

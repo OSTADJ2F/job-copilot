@@ -321,7 +321,7 @@ def test_change_starts_the_chosen_job_and_plans_the_form_for_it(page_for):
     got = [a for a in p.evaluate("window.__log.asks") if a[0] in ("start_application", "fill_plan")]
     assert [(a[0], a[1].get("key") or a[1]["job_id"]) for a in got] == [
         ("start_application", "url:own"), ("fill_plan", 42), ("start_application", "url:other"), ("fill_plan", 77)]
-    assert [f["id"] for f in got[-1][1]["fields"]] == ["0:1"]
+    assert got[-1][1]["targets"] == ["0:1"]
     view = p.evaluate("window.__apps.view(7)")
     assert view["job"] == {"job_id": 77, "key": "url:other", "title": "Platform Engineer", "company": "Beta", "status": "applying"}
 

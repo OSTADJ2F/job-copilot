@@ -13,7 +13,8 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
     if (m.type === 'site_settings') r = m.get ? (r ?? {settings: {}}) : {host: m.host, auto_digest: m.auto_digest ?? true, auto_fill: m.auto_fill ?? true};
     if (m.type === 'model' && !m.get) r = {model: m.model};
     if (r === undefined) return;
-    const result = m.type === 'fill_plan' && r === 'computed' ? {items: m.fields.map((f) => ({id: f.id,
+    const result = m.type === 'fill_plan' && r === 'computed' ? {items: m.fields
+      .filter((f) => !m.targets || m.targets.includes(f.id)).map((f) => ({id: f.id,
       action: f.kind === 'file' ? 'leave' : 'fill', value: 'v', source: 'profile'})), counts: {}} : r;
     const reply = r.error ? {id: m.id, ok: false, error: r.error, code: r.code, reset_at: r.reset_at} : {id: m.id, ok: true, result};
     setTimeout(() => helperListeners.forEach((f) => f(reply)), r.delay || 0); };

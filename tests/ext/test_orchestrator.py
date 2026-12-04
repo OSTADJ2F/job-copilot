@@ -36,7 +36,8 @@ def test_auto_fills_then_added_fields_touch_only_new(page_for, page_changes, ref
     assert filled_ids(p) == [[f"0:{i}" for i in range(5)]]
     show(p, 0, form(five + [fld("0:5", "Q5"), fld("0:6", "Q6")]))   # fresh=2, kept=5
     assert [c for _, c in sent(p, "scan")][1] == {"kind": "scan", "scope": "fresh", "probe": False}
-    assert [[f["id"] for f in a["fields"]] for a in asks(p, "fill_plan")] == [[f"0:{i}" for i in range(5)], ["0:5", "0:6"]]
+    assert [a["targets"] for a in asks(p, "fill_plan")] == [[f"0:{i}" for i in range(5)], ["0:5", "0:6"]]
+    assert [f["id"] for f in asks(p, "fill_plan")[1]["fields"]] == [f"0:{i}" for i in range(7)]   # the rest as context
     assert filled_ids(p)[1:] == refilled                     # never an earlier field again
     assert {e["status"] for e in entries(p).values()} == ({"filled"} if refilled else {"filled", "suggested"})
 
@@ -46,7 +47,7 @@ def test_added_fields_with_ids_seen_before_are_suggested_once(page_for):
     show(p, 0, form(THREE))
     show(p, 0, form(THREE + [fld("0:4", "Phone"), fld("0:5", "City")]))
     plans = asks(p, "fill_plan")
-    assert [[f["id"] for f in pl["fields"]] for pl in plans] == [["0:1", "0:2", "0:3"], ["0:4", "0:5"]]
+    assert [pl["targets"] for pl in plans] == [["0:1", "0:2", "0:3"], ["0:4", "0:5"]]
     assert filled_ids(p) == [["0:1", "0:2", "0:3"], ["0:4", "0:5"]]
 
 
@@ -72,7 +73,8 @@ def test_user_fill_one_without_suggestion_chains(page_for):
     assert [c for _, c in sent(p, "scan")] == [{"kind": "scan", "scope": "all", "probe": True}]
     assert asks(p, "fill_plan") == []
     cmd(p, {"action": "fill", "ids": ["0:2"]})
-    assert [[f["id"] for f in a["fields"]] for a in asks(p, "fill_plan")] == [["0:2"]]
+    assert [a["targets"] for a in asks(p, "fill_plan")] == [["0:2"]]
+    assert [f["id"] for f in asks(p, "fill_plan")[0]["fields"]] == ["0:1", "0:2", "0:3"]
     (frame, fill), = sent(p, "fill")
     assert frame == 0 and fill["explicit"] is True and [i["id"] for i in fill["items"]] == ["0:2"]
     assert entries(p)["0:2"]["status"] == "filled" and entries(p)["0:1"]["status"] == "scanned"
