@@ -3,7 +3,7 @@ import { trackUserEdits } from "./ownership";
 import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
 import { settled, watchApplyClicks } from "./settle";
-import { applyItems, DOC } from "./fill";
+import { abortRun, applyItems, DOC } from "./fill";
 import { describeCommand, scanCommand } from "./scan";
 import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
@@ -91,9 +91,10 @@ async function sendForm(form: boolean): Promise<void> {
 const later: Later = { run: (work) => turn(work), report: (restored) => send({ kind: "restored", doc: DOC, restored }) };
 chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   if (m?.kind === "fill") {
-    turn(() => applyItems(m.items, { ask, doc: m.doc })).then(reply, () => reply([]));   // a plan for another document does nothing
-    return true;   // replies once the fills are done
+    turn(() => applyItems(m.items, { ask, doc: m.doc, run: m.run, explicit: m.explicit })).then(reply, () => reply([]));
+    return true;   // replies once the fills are done (a plan for another document does nothing)
   }
+  if (m?.kind === "abort") { abortRun(m.run); reply(true); return undefined; }
   if (m?.kind === "attach") {
     frame().then((n) => turn(() => attachCommand(m, filePart, n, { later })))
       .then(reply, (e) => reply({ ok: false, error: String(e), restored: [] } satisfies AttachReply));

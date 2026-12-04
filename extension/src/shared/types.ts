@@ -90,7 +90,8 @@ export interface AttachReply {
 }
 /** Background to one frame: fill these items, planned for document `doc` (the reply is ItemResult[]), scroll a
  *  field into view, attach the résumé (AttachReply), or outline a field of document `doc`. */
-export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[] } | { kind: "scroll_to"; id: string }
+export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[]; run?: number; explicit?: boolean }
+  | { kind: "abort"; run: number } | { kind: "scroll_to"; id: string }
   | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
   | { kind: "page_text" } | { kind: "read_page" };
 /** A digested posting a form can be linked to. */
@@ -248,3 +249,5 @@ export type ScanScope = "all" | "fresh" | { id: string } | { focused: true };
 export interface ScanReply { doc: string; frame: number; url: string; fields: Field[]; has_password: boolean; autofill?: boolean }
 /** The page as linking needs it: no field is read. */
 export interface DescribeReply { doc: string; url: string; title: string; headings: string[]; text: string; jsonld: object[]; has_password: boolean; autofill?: boolean }
+/** Content to background: the user typed or clicked in the form (pause-when-typing, ownership). */
+export interface ActivityMessage { kind: "activity"; doc: string; id?: string }

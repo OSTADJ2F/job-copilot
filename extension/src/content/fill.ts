@@ -1,13 +1,13 @@
 import type { Field, FillResult, FixAction, FixRequest, ItemResult, PlanItem, Source } from "../shared/types";
 import { ROUND_MS, runActions } from "./actions";
-import { currentValue, markTicked, ownerOf, recordSet, tickedByUs, userOwns, valuesSet } from "./ownership";
+import { currentValue, eventTarget, markTicked, notAnEdit, ownerOf, recordSet, tickedByUs, userOwns } from "./ownership";
 import { norm, optionLabel } from "./labels";
 import { outline, type OutlineColor } from "./mark";
 import { scopeOf } from "./scope";
-import { afterFrames, comboValue, describedField } from "./snapshot";
+import { afterFrames, comboValue, deepActive, describedField } from "./snapshot";
 import { checkValue, list, refusal, text, truthy, type Value } from "./verify";
 import {
-  CONSENT, choices, fieldElement, fold, groupMembers, matchText, setChecked, setCombo, setEditable, setSelect, setText,
+  CONSENT, choices, fieldElement, fold, groupMembers, inOurClick, matchText, setChecked, setCombo, setEditable, setSelect, setText,
 } from "./widgets";
 
 export { ownerOf, tickedByUs, trackUserEdits, userEdited, valuesSet } from "./ownership";
@@ -165,13 +165,14 @@ function answerWords(field: Field, target: Target): string[] {
  * fillField: password inputs, submit buttons, consent choices, an empty value.
  */
 export function fixField(field: Field, target: Target, ask: Ask,
-  opts: { attempts?: string[]; onOk?: OutlineColor } = {}): Promise<FillResult> {
+  opts: { attempts?: string[]; onOk?: OutlineColor; stopped?: () => boolean } = {}): Promise<FillResult> {
   const run = queue.then(() => fixOne(field, target, ask, opts));
   queue = run.catch(() => undefined);
   return run;
 }
 
-async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?: string[]; onOk?: OutlineColor }): Promise<FillResult> {
+async function fixOne(field: Field, target: Target, ask: Ask,
+  opts: { attempts?: string[]; onOk?: OutlineColor; stopped?: () => boolean }): Promise<FillResult> {
   const { id } = field;
   const attempts = [...(opts.attempts ?? [])];
   let got: unknown;
@@ -183,8 +184,10 @@ async function fixOne(field: Field, target: Target, ask: Ask, opts: { attempts?:
     const scope = scopeOf(field, el);
     const members = field.kind === "radio" || field.kind === "checkbox_group" ? groupMembers(el, id) : [];
     for (let round = 1; round <= FIX_ROUNDS; round++) {
+      if (opts.stopped?.()) return { id, ok: false, got, error: "stopped" };
       const actions = await ask({ field, html: scope.html, target, attempts: [...attempts] });
       if (!actions.length) { attempts.push(`round ${round}: no actions`); break; }
+      if (opts.stopped?.()) return { id, ok: false, got, error: "stopped" };
       const { skipped } = await runActions(scope.lookup, actions, el, ROUND_MS, { answers: answerWords(field, target), members, question: field.label });
       await afterFrames(el.ownerDocument.defaultView ?? window);
       const r = checkValue(field, el, target);
@@ -225,15 +228,34 @@ export const DOC = [...crypto.getRandomValues(new Uint32Array(2))].map((n) => n.
  * red; leave items are untouched.
  */
 export async function applyItems(items: PlanItem[],
-  opts: { ask?: Ask; fields?: Field[]; doc?: string; explicit?: boolean } = {}): Promise<ItemResult[]> {
+  opts: { ask?: Ask; fields?: Field[]; doc?: string; explicit?: boolean; run?: number } = {}): Promise<ItemResult[]> {
   if (opts.doc !== undefined && opts.doc !== DOC) return [];
   const given = new Map((opts.fields ?? []).map((f) => [f.id, f]));
+  const stopped = (): boolean => opts.run !== undefined && aborted.has(opts.run);
   const out: ItemResult[] = [];
-  for (const item of items) out.push(await applyOne(item, given.get(item.id) ?? describedField(item.id), opts.ask, !!opts.explicit));
+  for (const item of items) {
+    if (stopped()) { out.push({ id: item.id, state: "stopped" }); continue; }
+    out.push(await applyOne(item, given.get(item.id) ?? describedField(item.id), opts.ask, !!opts.explicit, stopped));
+  }
   return out;
 }
 
-async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | undefined, explicit: boolean): Promise<ItemResult> {
+const aborted = new Set<number>();
+/** Stops run `run`: items not yet started come back {state: "stopped"}; the one in progress finishes (a field fix
+ *  stops between its rounds). */
+export function abortRun(run: number): void { aborted.add(run); }
+
+const FOCUS_KINDS = new Set(["combobox", "contenteditable"]);
+const CONTROL = "input, select, textarea, [contenteditable]:not([contenteditable=false]), [role=combobox], [role=textbox]";
+/** The user's focus is in another form control: a fill that needs focus would take it from them. */
+function userIsElsewhere(el: HTMLElement): boolean {
+  const a = deepActive(el.ownerDocument);
+  if (!a || a === el.ownerDocument.body || !a.matches(CONTROL)) return false;
+  return !(a === el || el.contains(a) || a.contains(el) || a.closest("[role=combobox]")?.contains(el));
+}
+
+async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | undefined, explicit: boolean,
+  stopped: () => boolean): Promise<ItemResult> {
   const { id } = item;
   if (item.action === "leave") return { id, state: "left" };
   if (!field || !fieldElement(id)) return { id, state: "failed", error: "not found" };
@@ -253,6 +275,7 @@ async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | und
     return { id, state: "same", before };
   }
   if (!explicit && owner === "site" && !item.replaceSite) return { id, state: "site" };
+  if (FOCUS_KINDS.has(field.kind) && userIsElsewhere(el)) return { id, state: "stopped" };   // tried again on resume
   const r = await fillField(field, value);
   if (r.ok) {
     outline(field, color);
@@ -262,10 +285,25 @@ async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | und
   if (r.error === "no value") return { id, state: "left" };
   if (ask && !NO_FIX.has(r.error ?? "") && (explicit || !userOwns(field))) {
     const shown = r.got === undefined ? "" : `; the field shows ${JSON.stringify(r.got)}`;
-    const fixed = await fixField(field, value!, ask, { onOk: color, attempts: [`fill: ${r.error}${shown}`] });
+    const fixed = await fixField(field, value!, ask, { onOk: color, attempts: [`fill: ${r.error}${shown}`], stopped });
     if (fixed.ok) remember();
     return fixed.ok ? { id, state: "filled", before } : { id, state: "failed", error: fixed.error ?? "value did not stick", before };
   }
   if (r.error !== "not found") outline(field, "red");
   return { id, state: "failed", error: r.error ?? "value did not stick", before };
+}
+
+/** Reports the user's trusted keydown or pointerdown in a form control or a tagged field (with its ID when it has
+ *  one): pause-when-typing and ownership. Never our own clicks; Tab, modifier keys and Escape are moving around.
+ *  Returns stop. */
+export function watchActivity(doc: Document, report: (id?: string) => void): () => void {
+  const on = (e: Event): void => {
+    if (!e.isTrusted || inOurClick() || notAnEdit(e)) return;
+    const { id, el } = eventTarget(e);
+    if (id) report(id);
+    else if (el) report();
+  };
+  doc.addEventListener("keydown", on, true);
+  doc.addEventListener("pointerdown", on, true);
+  return () => { doc.removeEventListener("keydown", on, true); doc.removeEventListener("pointerdown", on, true); };
 }

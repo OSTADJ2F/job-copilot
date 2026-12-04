@@ -401,3 +401,50 @@ def test_scroll_to_field(page_for):
     p.wait_for_function("() => { const r = document.getElementById('input-7').getBoundingClientRect();"
                         " return r.top >= 0 && r.bottom <= innerHeight; }")
     assert p.evaluate("(id) => __jc.mark.scrollToField(id)", "0:999") is False
+
+
+# ---- stopping a fill, and the user's activity (Task 8)
+
+def test_abort_stops_before_the_next_field(page_for):                         # G4
+    p = page_for("lever_apply.html")
+    ids = [f["id"] for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0)") if f["kind"] in ("text", "email", "tel")][:3]
+    out = p.evaluate("""async (ids) => {
+      const items = ids.map((id) => ({id, action: 'fill', value: 'x@y.test', source: 'profile'}));
+      const run = __jc.fill.applyItems(items, {run: 7});
+      __jc.fill.abortRun(7);                       // before the first await resolves
+      return (await run).map((r) => r.state); }""", ids)
+    assert out[0] in ("filled", "failed") and out[1:] == ["stopped", "stopped"]
+    # another run is not affected
+    out = p.evaluate("""(ids) => __jc.fill.applyItems(ids.slice(1).map((id) => ({id, action: 'fill', value: 'a@b.test',
+        source: 'profile'})), {run: 8}).then((r) => r.map((x) => x.state))""", ids)
+    assert out == ["filled", "filled"]
+
+
+def test_focus_needing_fill_waits_while_user_is_in_another_field(page_for):
+    p = page_for("workday_step.html", WORKDAY)
+    by = {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0)")}   # passive: nothing opened
+    p.focus("#input-5")                                                      # the user is typing a name
+    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Canada', source: 'profile'}])",
+                     by["Country"]["id"])
+    assert out == [{"id": by["Country"]["id"], "state": "stopped"}]
+    assert p.evaluate("document.activeElement.id") == "input-5"
+    assert p.evaluate("window.__listboxOpens || 0") == 0
+    # a text field still fills (no focus needed), and with focus on nothing the combobox fills too
+    p.evaluate("document.activeElement.blur()")
+    out = p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Canada', source: 'profile'}])",
+                     by["Country"]["id"])
+    assert out[0]["state"] == "filled"
+
+
+def test_activity_reports_user_typing_not_ours(page_for):
+    p = page_for("lever_apply.html")
+    by = fields(p)
+    p.evaluate("() => { window.__act = []; __jc.fill.watchActivity(document, (id) => window.__act.push(id ?? null)); }")
+    p.evaluate("(id) => __jc.fill.applyItems([{id, action: 'fill', value: 'Sam', source: 'profile'}])", by["Full name"]["id"])
+    assert p.evaluate("window.__act.length") == 0
+    p.click("input[name=email]")
+    p.keyboard.type("ab")
+    acts = p.evaluate("window.__act")
+    assert len(acts) >= 1 and set(acts) == {by["Email"]["id"]}
+    p.click("h1, h2, h3, p >> nth=0")                                        # a click outside any field: no report
+    assert p.evaluate("window.__act.length") == len(acts)

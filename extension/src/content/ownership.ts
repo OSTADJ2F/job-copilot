@@ -48,6 +48,12 @@ function touchedBy(e: Event): Element | null {
   return null;
 }
 
+/** The field (by ID, once tagged) and the control an event belongs to. */
+export function eventTarget(e: Event): { id: string | null; el: Element | null } {
+  return { id: fieldOf(e), el: touchedBy(e) };
+}
+export const notAnEdit = (e: Event): boolean => e instanceof KeyboardEvent && NOT_EDITS.has(e.key);
+
 /** Starts recording the user's edits in this frame (once). */
 export function trackUserEdits(): void {
   if (tracking) return;
