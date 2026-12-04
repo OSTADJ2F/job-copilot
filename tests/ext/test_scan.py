@@ -120,3 +120,13 @@ def test_describe_reads_no_field(page_for):
     assert d["title"] == "Lever apply" and d["headings"] == ["Software Engineer"]
     assert "Full name" not in d["text"] and d["doc"] and d["has_password"] is False
     assert p.evaluate("document.querySelectorAll('[data-jc-id]').length") == 0
+
+
+def test_watcher_reports_again_when_asked(page_for):
+    # a restarted worker knows nothing of the page: the frame says again what it shows, though nothing changed
+    p = page_for("lever_apply.html")
+    p.evaluate(WATCH, [100])
+    p.wait_for_function("window.__sig.length === 1")
+    p.evaluate("window.__stop.again()")
+    assert p.evaluate("window.__sig.length") == 2
+    assert p.evaluate("window.__sig[1]") == p.evaluate("window.__sig[0]")

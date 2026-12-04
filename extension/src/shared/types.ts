@@ -109,7 +109,10 @@ export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[]; run?:
   | { kind: "undo"; doc: string; items: { id: string; before: Field["value"] }[] }
   | MarksCommand | { kind: "launcher"; state: LauncherState | null }
   /** The field the focus is in, or the one last right-clicked: its ID (tagged now if needed), null if none. */
-  | { kind: "focused_field" } | { kind: "context_field" };
+  | { kind: "focused_field" } | { kind: "context_field" }
+  /** The worker (re)started and knows nothing of the page: say again what the form looks like; the badges and the
+   *  launcher it drew before go until it says what they are now. */
+  | { kind: "resignal" };
 /** What the page's launcher shows (spec §6.2), for the top frame. */
 export interface LauncherState {
   /** The site is on, and this tab is not paused. */

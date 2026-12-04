@@ -31,6 +31,7 @@ JOIN = """() => {
     return deliver(on.message, m, {tab: {id: 7, url: location.href}, frameId: 0}); };
   const toFrames = chrome.tabs.sendMessage;
   chrome.tabs.sendMessage = async (tabId, cmd, opts) => {
+    if (!opts) return toFrames(tabId, cmd, opts);
     if (cmd.kind !== 'scan' && cmd.kind !== 'describe') window.__toFrames.push([tabId, opts.frameId, cmd]);
     return opts.frameId === 0 ? deliver(content, cmd, {}) : toFrames(tabId, cmd, opts);
   };
@@ -262,3 +263,12 @@ def test_always_ask_writes_the_rule_and_makes_a_question(page_for, dom_bundle):
     (rule,) = p.evaluate("window.__local.settings.rules")
     assert rule["action"] == "ask" and rule["sig"] == first["sig"] and "site" not in rule
     assert p.evaluate("window.__posted.filter((m) => m.type === 'fill_plan').length") == plans   # no new plan for it
+
+
+def test_a_restarted_worker_hears_again_what_each_frame_shows(page_for, dom_bundle):
+    p = joined(page_for, dom_bundle)
+    # the worker asked every tab's frames at its start (it may have been restarted with forms on screen)
+    assert p.evaluate("window.__resignals") == [[7, {"kind": "resignal"}]]
+    n = p.evaluate("window.__contentSent.filter((m) => m.kind === 'signal').length")
+    p.evaluate("__toContent({kind: 'resignal'})")
+    p.wait_for_function("(n) => window.__contentSent.filter((m) => m.kind === 'signal').length > n", arg=n, timeout=3000)

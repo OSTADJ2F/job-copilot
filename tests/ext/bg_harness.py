@@ -54,6 +54,7 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
       get: async (id) => ({ id, openerTabId: (window.__openerOf || {})[id] }),
       // the frames: scan and describe answer from the form the frame shows (__pageForms), fill fills, attach attaches
       sendMessage: async (tabId, cmd, opts) => {
+        if (!opts) { (window.__resignals ||= []).push([tabId, cmd]); return true; }   // to every frame of the tab
         const f = window.__pageForms[opts.frameId];
         // the badges' marks go to their own list: the tests of the frames' commands do not see them
         if (cmd.kind === 'marks' || cmd.kind === 'launcher') { (window.__marks ||= []).push([tabId, opts.frameId, cmd]); return true; }

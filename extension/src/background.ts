@@ -654,3 +654,8 @@ chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionT
 });
 
 connect();
+// A worker that starts again (Chrome stops an idle one) knows nothing of the pages open: each tab's frames say again
+// what their forms look like, and drop the badges and launcher the last worker drew.
+void chrome.tabs.query({}).then((tabs) => {
+  for (const tab of tabs) if (tab.id !== undefined) void chrome.tabs.sendMessage(tab.id, { kind: "resignal" }).catch(() => {});
+}, () => {});

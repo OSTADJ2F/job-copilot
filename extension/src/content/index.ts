@@ -168,6 +168,15 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
     reply(true);
     return undefined;
   }
+  if (m?.kind === "resignal") {   // a restarted worker: what it drew is stale until it hears the form again
+    if (enabled) {
+      renderMarks([], ui, intent, [], false);
+      if (window === window.top) renderLauncher(null, ui, intentReply, launcherPos, hideLauncher);
+      watching?.again();
+    }
+    reply(true);
+    return undefined;
+  }
   if (m?.kind === "outline") reply(outlineCommand(m));
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));
   return undefined;
@@ -176,10 +185,11 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
  *  pauses a fill; and the user's submit: what this frame held goes to the background (with a passive scan of the form,
  *  so a form filled by hand counts too); a page that changes a lot without navigating (a confirmation shown in place)
  *  is reported too. A Next or Continue click sends what that step held. */
+let watching: ReturnType<typeof watchForm> | undefined;
 function start(): () => void {
   knowFrame();
   const stops = [
-    watchForm(document, (s) => send({ kind: "signal", doc: DOC, ...s }), { ignore: isOurs }),
+    (watching = watchForm(document, (s) => send({ kind: "signal", doc: DOC, ...s }), { ignore: isOurs })),
     watchActivity(document, (id, focus) => send({ kind: "activity", doc: DOC, ...(id ? { id } : {}), ...(focus ? { focus } : {}) })),
     watchSubmit((m) => {
       send({ kind: "submit", ...m });

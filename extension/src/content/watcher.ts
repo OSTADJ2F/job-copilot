@@ -13,9 +13,10 @@ export const WATCH_QUIET_MS = 800;
 type Signal = Omit<SignalMessage, "kind" | "doc">;
 
 /** Reports once after the first quiet period (when the page shows a form) and again whenever form, fields, fresh or
- *  kept change. Changes under a node `ignore` accepts (the extension's own overlay) do not count. Returns stop. */
+ *  kept change. Changes under a node `ignore` accepts (the extension's own overlay) do not count. Returns stop, with
+ *  `again()`: report now, changed or not (a restarted worker asks). */
 export function watchForm(doc: Document, report: (s: Signal) => void,
-  { quietMs = WATCH_QUIET_MS, ignore }: { quietMs?: number; ignore?: (n: Node) => boolean } = {}): () => void {
+  { quietMs = WATCH_QUIET_MS, ignore }: { quietMs?: number; ignore?: (n: Node) => boolean } = {}): (() => void) & { again(): void } {
   let last = "";
   let held = false;   // this document has shown a form
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -42,5 +43,7 @@ export function watchForm(doc: Document, report: (s: Signal) => void,
   });
   obs.observe(doc, { childList: true, subtree: true });
   later();
-  return () => { obs.disconnect(); clearTimeout(timer); };
+  let stopped = false;
+  return Object.assign(() => { stopped = true; obs.disconnect(); clearTimeout(timer); },
+    { again: (): void => { if (stopped) return; clearTimeout(timer); last = ""; check(); } });
 }
