@@ -1,22 +1,15 @@
-/** The Preact panel. Task 17 lays the foundation: connect to the background, say hello with the window, keep the
- *  last push and render the app root. The shell (Task 18) replaces the body. */
+/** The Preact panel: the shell over the store. */
 import { render } from "preact";
 import { useEffect, useState } from "preact/hooks";
-import type { PanelCommand, PanelPush } from "../shared/types";
+import { Shell } from "./Shell";
+import { connect, type PanelConnection, type PanelStore } from "./store";
 
 function App() {
-  const [push, setPush] = useState<PanelPush>({ state: null, connected: true });
-  useEffect(() => {
-    const port = chrome.runtime.connect({ name: "panel" });
-    chrome.windows.getCurrent().then((w) => {
-      if (w.id !== undefined) port.postMessage({ kind: "hello", windowId: w.id } satisfies PanelCommand);
-    });
-    port.onMessage.addListener((m: PanelPush | { kind?: string }) => {
-      if ("connected" in m) setPush(m as PanelPush);
-    });
-    return () => port.disconnect();
-  }, []);
-  return <main id="app" data-connected={String(push.connected)} />;
+  const [store, setStore] = useState<PanelStore>({ push: { state: null, connected: true }, view: "page" });
+  const [conn, setConn] = useState<PanelConnection | null>(null);
+  useEffect(() => { setConn(connect(setStore)); }, []);
+  if (!conn) return <main id="app" data-connected="true" />;
+  return <Shell store={store} conn={conn} />;
 }
 
 render(<App />, document.getElementById("root") ?? document.body);

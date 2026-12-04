@@ -100,3 +100,25 @@ code { font-family: var(--mono); }
   border: 1px solid var(--border); border-radius: var(--r1); }
 .field textarea { min-height: 72px; resize: vertical; }
 .muted { color: var(--muted); }
+
+/* Panel shell */
+body { margin: 0; background: var(--bg); color: var(--fg); font: var(--t2) var(--font); }
+#app { display: flex; flex-direction: column; min-height: 100vh; }
+.panel-head { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3); border-bottom: 1px solid var(--border); }
+.head-row { display: flex; align-items: center; gap: var(--s2); flex-wrap: wrap; }
+.head-row .grow, .picker .grow { flex: 1; min-width: 0; }
+.product { font-size: var(--t4); }
+.dot { width: 8px; height: 8px; border-radius: 50%; }
+.dot-ok { background: var(--ok); }
+.dot-err { background: var(--err); }
+.host { margin-left: auto; font-size: var(--t1); }
+.picker { padding: var(--s2); border: 1px solid var(--border); border-radius: var(--r1); }
+.picker ul { list-style: none; margin: 0 0 var(--s2); padding: 0; }
+.error { color: var(--err-fg); }
+.tabs { display: flex; gap: var(--s1); padding: 0 var(--s3); border-bottom: 1px solid var(--border); }
+.tabs [role="tab"] { padding: var(--s2) var(--s3); border: 0; border-bottom: 2px solid transparent; background: none;
+  color: var(--muted); font: var(--t2) var(--font); cursor: pointer; }
+.tabs [role="tab"][aria-selected="true"] { color: var(--fg); border-bottom-color: var(--accent); font-weight: 600; }
+.view { flex: 1; padding: var(--s3); overflow: auto; }
+.panel-head + .banner, #app > .banner { margin: var(--s2) var(--s3); }
+.dock { position: sticky; bottom: 0; background: var(--bg); }
