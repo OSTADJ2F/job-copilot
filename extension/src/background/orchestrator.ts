@@ -29,6 +29,8 @@ export interface OrchDeps {
   paused(tabId: number): boolean;
   /** A field the user's categories or rules keep out of bulk and automatic fills. */
   skip(tabId: number, e: FieldEntry): boolean;
+  /** A field the user's rules say to always ask about: it becomes a question, and Claude is not asked for it. */
+  asks?(tabId: number, e: FieldEntry): boolean;
   ledger: Ledger;
   linking: Linking;
   changed(tabId: number): void;
@@ -436,7 +438,7 @@ export class Orchestrator {
       const unseen = m.scanned.filter((f) => !known.has(f.id));
       if (unseen.length) {
         const base = prev ?? { title: "", headings: [], text: "", jsonld: [], has_password: false };
-        l.upsert(tabId, { ...base, doc: m.doc, frame: frameId, url: m.url, fields: unseen }, "fresh");
+        l.upsert(tabId, { ...base, doc: m.doc, frame: frameId, url: m.url, fields: unseen }, "fresh", this.skipper(tabId));
         this.deps.changed(tabId);
       }
     }
@@ -528,7 +530,7 @@ export class Orchestrator {
       const form: FrameForm = { doc: r.doc, frame, url: r.url, fields: r.fields, has_password: !!r.has_password,
         title: top?.title ?? "", headings: top?.headings ?? [], text: top?.text ?? "", jsonld: top?.jsonld ?? [],
         ...(r.autofill ? { autofill: true } : {}) };
-      l.upsert(tabId, form, scope);
+      l.upsert(tabId, form, scope, this.skipper(tabId));
       this.deps.changed(tabId);
     }
     this.end(t, run);
@@ -538,6 +540,21 @@ export class Orchestrator {
     const scanned = new Set(frames);
     const ids = l.all(tabId).filter((e) => scanned.has(e.frame) && e.status === "scanned" && !e.suggestion).map((e) => e.id);
     await this.dispatch(tabId, t, { kind: "scan_done", ids, origin: c.origin, user: c.user }, c);
+  }
+
+  /** The user said to always be asked about these fields: each not filled yet becomes a question now. */
+  askAbout(tabId: number, ids: string[]): void {
+    const l = this.deps.ledger;
+    const items = ids.map((id) => l.get(tabId, id)).filter((e): e is FieldEntry => !!e && e.status !== "filled" && e.status !== "filling")
+      .map((e): PlanItem => ({ id: e.id, action: "ask_user", question: e.field.label }));
+    if (!items.length) return;
+    l.setSuggestions(tabId, items);
+    this.deps.changed(tabId);
+  }
+
+  /** The user's rules for a field the ledger meets for the first time (it starts unticked when they keep it untouched). */
+  private skipper(tabId: number): (e: FieldEntry) => boolean {
+    return (e) => this.deps.skip(tabId, e);
   }
 
   /** Reads these fields of one frame (tagged on the page, unknown to the ledger) and adds them to it. */
@@ -550,7 +567,7 @@ export class Orchestrator {
       if (l.frames(tabId)?.get(frame)?.doc !== undefined && l.frames(tabId)?.get(frame)?.doc !== r.doc) l.dropFrame(tabId, frame);
       const top = frame === 0 ? t.page : undefined;
       l.upsert(tabId, { doc: r.doc, frame, url: r.url, fields: r.fields, has_password: !!r.has_password,
-        title: top?.title ?? "", headings: top?.headings ?? [], text: top?.text ?? "", jsonld: top?.jsonld ?? [] }, "fresh");
+        title: top?.title ?? "", headings: top?.headings ?? [], text: top?.text ?? "", jsonld: top?.jsonld ?? [] }, "fresh", this.skipper(tabId));
     }
     this.deps.changed(tabId);
   }
@@ -589,11 +606,22 @@ export class Orchestrator {
         const before = new Map(frames);
         await this.deps.beforeSuggest(tabId, job, frames);
         // a frame read again afterwards (the résumé's parser filled fields): its entries take what it shows now
-        for (const [frame, f] of l.frames(tabId) ?? []) if (before.get(frame) !== f) l.upsert(tabId, f, "all");
+        for (const [frame, f] of l.frames(tabId) ?? []) if (before.get(frame) !== f) l.upsert(tabId, f, "all", this.skipper(tabId));
         if (c.stopped || !this.alive(tabId, t)) return;
       }
-      const now = [...asked.keys()].map(ours).filter((e): e is FieldEntry => !!e);
-      if (!now.length) return;
+      const mine = [...asked.keys()].map(ours).filter((e): e is FieldEntry => !!e);
+      if (!mine.length) return;
+      // a field the user always wants to be asked about is a question at once: Claude is not asked for it
+      const asking = mine.filter((e) => this.deps.asks?.(tabId, e));
+      l.setSuggestions(tabId, asking.map((e) => ({ id: e.id, action: "ask_user", question: e.field.label })));
+      const now = mine.filter((e) => !asking.includes(e));
+      if (!now.length) {
+        back();
+        this.end(t, run);
+        this.deps.changed(tabId);
+        await this.dispatch(tabId, t, { kind: "suggest_done", ids: asking.map((e) => e.id), origin: c.origin, user: c.user }, c);
+        return;
+      }
       // only these fields are planned; the rest of the form goes along as context. A field the job's plan cache knows
       // by its sig is not asked of Claude again.
       const all = l.all(tabId);
@@ -608,7 +636,7 @@ export class Orchestrator {
       back();
       this.end(t, run);
       this.deps.changed(tabId);
-      await this.dispatch(tabId, t, { kind: "suggest_done", ids: now.map((e) => e.id), origin: c.origin, user: c.user }, c);
+      await this.dispatch(tabId, t, { kind: "suggest_done", ids: mine.map((e) => e.id), origin: c.origin, user: c.user }, c);
     } catch (e) {
       if (c.stopped || !this.alive(tabId, t)) return;
       const err = toTabError(e);

@@ -11,6 +11,7 @@ import { Marks } from "./background/marks";
 import { wireCommands } from "./background/commands";
 import { Orchestrator } from "./background/orchestrator";
 import { chromeLocal, chromeSession, SettingsStore } from "./background/settings";
+import { fieldRule } from "./shared/settings";
 import { hostOf, toTabError, unionFields } from "./background/util";
 import {
   clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteApplyClick, noteOpener, openerPostingOf, patchState,
@@ -340,10 +341,7 @@ const settings = new SettingsStore(chromeLocal, chromeSession,
   async () => ((await ask("site_settings", { get: true })) as { settings?: Record<string, { auto_digest?: boolean; auto_fill?: boolean }> } | null)?.settings ?? {});
 const settingsReady = settings.ready().catch(() => { /* the defaults */ });
 const behaviour = (tabId: number) => settings.behaviour(hosts.get(tabId) ?? "");
-function skipField(tabId: number, e: FieldEntry): boolean {
-  const s = settings.all(), host = hosts.get(tabId) ?? "";
-  return s.categories[e.category] === "skip" || s.rules.some((r) => r.sig === e.sig && r.action === "never" && (!r.site || r.site === host));
-}
+const ruleOf = (tabId: number, e: FieldEntry) => fieldRule(settings.all(), hosts.get(tabId) ?? "", e);
 
 const ledger = new Ledger(areaFlagStore(chromeSession));
 const activity = new Activity();   // what the extension did on each tab, and why
@@ -386,7 +384,7 @@ const linking = new Linking({
 });
 
 const orch = new Orchestrator({
-  ask, toFrame, behaviour, paused: (tabId) => settings.paused(tabId), skip: skipField, ledger, linking,
+  ask, toFrame, behaviour, paused: (tabId) => settings.paused(tabId), skip: (tabId, e) => ruleOf(tabId, e) === "never", asks: (tabId, e) => ruleOf(tabId, e) === "ask", ledger, linking,
   changed: (tabId) => { void pushToPanels(); marks.sync(tabId); },
   log: (tabId, text, why) => activity.add(tabId, text, why),
   beforeSuggest: (tabId, job, frames) => {
@@ -435,6 +433,7 @@ async function userCommand(tabId: number, c: UserCommand): Promise<void> {
       await settings.patch({ scope: "rule", add: { sig: e.sig, label: e.field.label, action: c.action === "never" ? "never" : "ask",
         ...(c.site && host ? { site: host } : {}) } });
       if (c.action === "never") await orch.command(tabId, { action: "skip", ids: [id] });
+      else orch.askAbout(tabId, [id]);
     }
   } else if (c.which && (c.action === "fill" || c.action === "attach")) await attachDoc(tabId, c.which);   // a file field's badge
   else await orch.command(tabId, c);

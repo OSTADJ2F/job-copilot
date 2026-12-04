@@ -145,3 +145,20 @@ def test_skip_callback_removes_from_non_explicit_fills(page_for):
     assert got[0] == [{"do": "fill", "ids": ["a"], "explicit": False, "auto": False}]
     assert got[1] == [{"do": "fill", "ids": ["a"], "explicit": False, "auto": True}]
     assert got[2] == [{"do": "fill", "ids": ["b"], "explicit": True, "auto": False}]
+
+
+def test_site_scoped_rule_only_on_that_site(page_for):
+    p = page_for("plain_article.html")
+    got = p.evaluate("""() => {
+        const S = __jc.settings;
+        const s = S.clean({rules: [{sig: 'a', label: 'A', site: 'jobs.acme.test', action: 'never'},
+                                   {sig: 'b', label: 'B', action: 'ask'},
+                                   {sig: 'c', label: 'C', site: 'jobs.acme.test', action: 'ask'},
+                                   {sig: 'c', label: 'C', action: 'never'}],
+                           categories: {eeo: 'skip'}});
+        const f = (sig, category = 'contact') => ({sig, category});
+        return [S.fieldRule(s, 'jobs.acme.test', f('a')), S.fieldRule(s, 'other.test', f('a')) ?? null,
+                S.fieldRule(s, 'other.test', f('b')), S.fieldRule(s, 'jobs.acme.test', f('c')), S.fieldRule(s, 'other.test', f('c')),
+                S.fieldRule(s, 'other.test', f('z', 'eeo')), S.fieldRule(s, 'other.test', f('b', 'eeo'))]; }""")
+    # this site's rule wins over the one for every site; a rule for the question wins over its category
+    assert got == ["never", None, "ask", "ask", "never", "never", "ask"]

@@ -98,8 +98,10 @@ export function FieldRow({ e, tabId, send }: RowProps) {
     ...(e.status === "filled" ? [{ label: "Undo", onSelect: () => cmd("undo") }] : []),
     ...(mine || e.kind === "file" ? [] : [{ label: "Edit value", onSelect: () => setEditing(true) }]),
     { label: "Scroll to field", onSelect: () => send({ kind: "scroll_to", tabId, frame: e.frame, id: e.id }) },
-    { label: "Never fill this question", onSelect: () => send({ kind: "settings_patch",
-      patch: { scope: "rule", add: { sig: e.sig, label: e.label, action: "never" } } }) },
+    // a rule for the question (kept by its signature), written where the field is known; the field is skipped or asked now
+    { label: "Never fill this question on this site", onSelect: () => cmd("never", { site: true }) },
+    { label: "Never fill this question anywhere", onSelect: () => cmd("never") },
+    ...(mine || e.kind === "file" ? [] : [{ label: "Always ask me", onSelect: () => cmd("ask_always") }]),
     ...(e.source || e.reason ? [{ label: why ? "Hide why" : "Why this value", onSelect: () => setWhy(!why) }] : []),
   ];
   let value;

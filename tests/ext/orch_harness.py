@@ -49,13 +49,16 @@ HARNESS = """(cfg) => {
   };
   const S = __jc.settings;
   window.__b = {...S.withPreset(S.DEFAULTS.defaults, cfg.preset || 'manual'), ...(cfg.behaviour || {})};
+  window.__settings = S.clean(cfg.settings || {}); window.__host = 'acme.example.test';
   const ledger = new __jc.ledger.Ledger();
   const hooks = window.__hooks = {};
   const linking = new __jc.linking.Linking({ask, openerPosting: async () => null,
     ownPosting: async () => window.__cfg.own === undefined ? {key: 'url:a'} : window.__cfg.own,
     prepare: () => true, changed: () => {}, linked: (t, job) => hooks.linked?.(t, job),
     unlinked: (t) => hooks.unlinked?.(t)});
-  window.__deps = {ask, toFrame, behaviour: () => window.__b, paused: () => !!window.__paused, skip: () => false,
+  window.__deps = {ask, toFrame, behaviour: () => window.__b, paused: () => !!window.__paused,
+    skip: (t, e) => S.fieldRule(window.__settings, window.__host, e) === 'never',
+    asks: (t, e) => S.fieldRule(window.__settings, window.__host, e) === 'ask',
     ledger, linking, changed: () => {}, log: (t, text, why) => log.logs.push([text, why]),
     beforeSuggest: (t, job, frames) => hooks.beforeSuggest ? hooks.beforeSuggest(t, job, frames) : Promise.resolve(),
     attachResume: (t) => hooks.attachResume ? hooks.attachResume(t) : Promise.resolve(),

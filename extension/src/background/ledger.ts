@@ -88,7 +88,7 @@ export class Ledger {
 
   /** A frame's scan. "all" replaces the frame's entries; "fresh" adds. Entries whose sig was known keep suggestion,
    *  selected, skipped, owner, autoFilled, written. Returns the ids that are new to the ledger. */
-  upsert(tabId: number, form: FrameForm, scope: "all" | "fresh"): string[] {
+  upsert(tabId: number, form: FrameForm, scope: "all" | "fresh", skip?: (e: FieldEntry) => boolean): string[] {
     const t = this.tab(tabId);
     t.scanned = true;
     const old = [...t.entries.values()].filter((e) => e.frame === form.frame);
@@ -115,6 +115,7 @@ export class Ledger {
         e.status = known.status === "suggesting" || known.status === "filling" ? (known.suggestion ? "suggested" : "scanned") : known.status;
         if (known.error) e.error = known.error;
       } else {
+        if (skip?.(e)) e.selected = false;   // a field the user's rules keep untouched starts unticked
         this.applyFlags(e, t.flags[sig]);
       }
       if (!known) fresh.push(field.id);   // a re-rendered field (new ID, known sig) is not new to the ledger

@@ -102,11 +102,14 @@ def test_row_menu_actions(panel_page):
     menu(p, "Email", "Scroll to field")
     menu(p, "Sponsorship?", "Why this value")
     p.wait_for_selector("text=You are a Canadian citizen (profile).")
-    menu(p, "Gender", "Never fill this question")
-    assert cmds(p) == [{"action": "fill", "ids": ["0:1"]}, {"action": "skip", "ids": ["0:3"]}]
+    menu(p, "Gender", "Never fill this question on this site")
+    menu(p, "Gender", "Never fill this question anywhere")
+    menu(p, "Why Acme?", "Always ask me")
+    assert cmds(p) == [{"action": "fill", "ids": ["0:1"]}, {"action": "skip", "ids": ["0:3"]},
+                       {"action": "never", "ids": ["0:7"], "site": True}, {"action": "never", "ids": ["0:7"]},
+                       {"action": "ask_always", "ids": ["0:6"]}]
     assert sent(p, "scroll_to") == [{"kind": "scroll_to", "tabId": 7, "frame": 0, "id": "0:2"}]
-    assert sent(p, "settings_patch") == [{"kind": "settings_patch", "patch": {"scope": "rule",
-                                          "add": {"sig": "s-Gender", "label": "Gender", "action": "never"}}}]
+    assert sent(p, "settings_patch") == []                   # the rule is written where the field is known
     q = panel_page("form_done_mixed")
     menu(q, "First name", "Undo")
     menu(q, "Phone", "Include")

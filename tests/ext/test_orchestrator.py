@@ -483,3 +483,74 @@ def test_every_write_is_attributed(page_for):
     for label in ("First Name", "Last Name", "Email"):
         assert [f'Filled "{label}"', "Auto mode"] in logs
     assert ["Filling 3 fields", "Auto mode"] in logs
+
+
+# ---- rules: never fill, always ask, whole categories
+
+def sig_of(p, f):
+    return p.evaluate("(f) => __jc.sig.withSigs([f])[0].sig", f)
+
+
+def rules(p, *rs, categories=None):
+    p.evaluate("(s) => { window.__settings = __jc.settings.clean(s); }", {"rules": list(rs), "categories": categories or {}})
+
+
+def test_never_rule_excludes_from_bulk_and_auto_but_not_explicit(page_for):
+    p = harness(page_for, "auto")
+    rules(p, {"sig": sig_of(p, THREE[1]), "label": "Last Name", "action": "never"})
+    show(p, 0, form(THREE))
+    p.evaluate("__until(() => __log.sent.some((s) => s[2].kind === 'fill'))")
+    assert filled_ids(p) == [["0:1", "0:3"]]                       # Auto never writes it
+    assert entries(p)["0:2"]["selected"] is False                  # and it starts unticked
+    cmd(p, {"action": "select", "ids": ["0:2"]})
+    cmd(p, {"action": "fill_selected"})
+    cmd(p, {"action": "fill_all"})
+    assert all("0:2" not in ids for ids in filled_ids(p))           # nor does a bulk fill, even ticked
+    cmd(p, {"action": "fill", "ids": ["0:2"]})
+    assert filled_ids(p)[-1] == ["0:2"]                            # the user's own fill of it does
+
+
+def test_category_skip_starts_unticked(page_for):
+    p = harness(page_for, "auto")
+    gender = fld("0:4", "Gender", kind="select", options=["Woman", "Man", "Decline"])
+    cat = p.evaluate("(f) => __jc.sig.categoryOf(f)", gender)
+    rules(p, categories={cat: "skip"})
+    show(p, 0, form(THREE + [gender]))
+    p.evaluate("__until(() => __log.sent.some((s) => s[2].kind === 'fill'))")
+    assert filled_ids(p) == [["0:1", "0:2", "0:3"]]
+    e = entries(p)
+    assert e["0:4"]["selected"] is False and all(e[i]["selected"] for i in ("0:1", "0:2", "0:3"))
+
+
+def test_ask_rule_makes_a_question(page_for):
+    p = harness(page_for, "manual")
+    rules(p, {"sig": sig_of(p, THREE[2]), "label": "Email", "action": "ask"})
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    e = entries(p)
+    assert e["0:3"]["status"] == "question" and e["0:3"]["suggestion"] == {"question": "Email"}
+    assert e["0:1"]["status"] == "suggested"
+    plan = asks(p, "fill_plan")[-1]
+    assert "0:3" not in plan["targets"]                            # Claude is not asked for it
+    cmd(p, {"action": "fill_all"})
+    assert all("0:3" not in ids for ids in filled_ids(p))
+
+
+def test_rule_survives_rerender_and_reload(page_for):
+    p = harness(page_for, "manual")
+    rules(p, {"sig": sig_of(p, THREE[1]), "label": "Last Name", "action": "never"})
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    rerendered = [fld("0:4", "First Name"), fld("0:5", "Last Name"), fld("0:6", "Email")]
+    show(p, 0, form(rerendered))                                   # the same document draws its fields again
+    cmd(p, {"action": "scan"})
+    assert entries(p)["0:5"]["selected"] is False
+    cmd(p, {"action": "fill_all"})
+    assert filled_ids(p) == [["0:4", "0:6"]]
+    again = [fld("0:7", "First Name"), fld("0:8", "Last Name"), fld("0:9", "Email")]
+    show(p, 0, form(again, doc="d1"))                              # the next page load: new IDs, the same questions
+    cmd(p, {"action": "scan"})
+    assert entries(p)["0:8"]["selected"] is False
+    cmd(p, {"action": "select", "ids": ["0:8"]})
+    cmd(p, {"action": "fill_all"})
+    assert filled_ids(p)[-1] == ["0:7", "0:9"]

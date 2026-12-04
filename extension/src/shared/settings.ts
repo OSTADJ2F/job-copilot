@@ -179,3 +179,12 @@ export function fromLegacy(sites: Record<string, { auto_digest?: boolean; auto_f
   for (const [host, v] of Object.entries(sites ?? {})) if (v && v.auto_digest === false) out[host] = { postings: "manual" };
   return out;
 }
+
+/** What the user's rules say of one field on a site: a rule for this site wins over one for every site, and a rule for
+ *  the question wins over its category's switch. undefined: nothing, the field is filled as usual. */
+export function fieldRule(s: Settings, host: string, f: { sig: string; category: Category }): "never" | "ask" | undefined {
+  const mine = s.rules.filter((r) => r.sig === f.sig && (!r.site || r.site === host));
+  const rule = mine.find((r) => r.site) ?? mine[0];
+  if (rule) return rule.action;
+  return s.categories[f.category] === "skip" ? "never" : undefined;
+}

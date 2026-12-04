@@ -246,3 +246,19 @@ def test_shortcuts_do_nothing_on_off_site(page_for, dom_bundle):
     p.wait_for_timeout(300)
     assert p.evaluate("window.__toFrames").__len__() == n and p.input_value("input[name=email]") == ""
     assert not p.evaluate("window.__pushes.at(-1).form && window.__pushes.at(-1).form.scanned")
+
+
+def test_always_ask_writes_the_rule_and_makes_a_question(page_for, dom_bundle):
+    p = joined(page_for, dom_bundle)
+    p.evaluate("() => window.__panelSays({kind: 'cmd', tabId: 7, action: 'scan'})")
+    # the posting's own read comes in after the scan and suggests the form again: wait for that to settle first
+    p.wait_for_function("""window.__posted.filter((m) => m.type === 'fill_plan').length >= 2
+      && window.__pushes.at(-1).form.entries.some((e) => e.status === 'suggested')
+      && !window.__pushes.at(-1).form.entries.some((e) => e.status === 'suggesting')""")
+    first = p.evaluate("window.__pushes.at(-1).form.entries.find((e) => e.status === 'suggested')")
+    plans = p.evaluate("window.__posted.filter((m) => m.type === 'fill_plan').length")
+    p.evaluate("(id) => window.__panelSays({kind: 'cmd', tabId: 7, action: 'ask_always', ids: [id]})", first["id"])
+    p.wait_for_function("(id) => window.__pushes.at(-1).form.entries.find((e) => e.id === id).status === 'question'", arg=first["id"])
+    (rule,) = p.evaluate("window.__local.settings.rules")
+    assert rule["action"] == "ask" and rule["sig"] == first["sig"] and "site" not in rule
+    assert p.evaluate("window.__posted.filter((m) => m.type === 'fill_plan').length") == plans   # no new plan for it
