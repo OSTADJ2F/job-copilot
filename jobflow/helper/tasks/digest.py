@@ -185,10 +185,20 @@ def _job_for(ctx: Ctx, key: str, status: str) -> int:
     return job_id
 
 
+def _prepare(msg: dict, task: str) -> bool:
+    """Whether to start tailoring the résumé too (the extension's `tailor` setting); true when not given."""
+    value = msg.get("prepare", True)
+    if not isinstance(value, bool):
+        raise HelperError(f"{task}: prepare must be true or false", "bad_request")
+    return value
+
+
 @handler("save")
 async def save_handler(ctx: Ctx, msg: dict) -> dict:
+    prepare = _prepare(msg, "save")
     job_id = _job_for(ctx, _key(msg, "save"), "saved")
-    await documents.prepare(ctx, job_id)
+    if prepare:
+        await documents.prepare(ctx, job_id)
     return {"job_id": job_id}
 
 
@@ -212,8 +222,10 @@ async def link_handler(ctx: Ctx, msg: dict) -> dict:
 @handler("start_application")
 async def start_application_handler(ctx: Ctx, msg: dict) -> dict:
     """The job (a cached digest's key, or a tracker job's dedupe key) moves to `applying` and its documents
-    start; the reply names it for the panel."""
+    start (unless `prepare` is false); the reply names it for the panel."""
+    prepare = _prepare(msg, "start_application")
     job_id = _job_for(ctx, _key(msg, "start_application"), "applying")
-    await documents.prepare(ctx, job_id)
+    if prepare:
+        await documents.prepare(ctx, job_id)
     job = db.get_job(ctx.conn, job_id)
     return {"job_id": job_id, "title": job["title"], "company": job["company"], "status": job["status"]}

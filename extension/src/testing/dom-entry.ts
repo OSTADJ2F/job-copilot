@@ -31,11 +31,12 @@ import * as settings from "../shared/settings";
 import * as sig from "../shared/sig";
 import * as ledger from "../background/ledger";
 import * as policy from "../background/policy";
+import * as linking from "../background/linking";
 import * as bgSettings from "../background/settings";
 import * as contentSettings from "../content/settings";
 
 const { isInFlight, requestKey } = tabs;
 (window as any).__jc = {
-  actions, ownership, settings, sig, ledger, policy, bgSettings, contentSettings, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, settle, watcher, scan, snapshot, submit, tabs, upload, RequestTracker,
+  actions, ownership, settings, sig, ledger, policy, linking, bgSettings, contentSettings, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, settle, watcher, scan, snapshot, submit, tabs, upload, RequestTracker,
   waitForPosting, isInFlight, requestKey,
 };

@@ -265,3 +265,81 @@ def test_following_apply_while_the_posting_is_still_read_keeps_it(page_for, dom_
     p.evaluate("(u) => window.__on.updated[0](7, {url: u})", ATS)
     p.wait_for_timeout(1200)
     assert next_form_links_to(p) == 42
+
+
+# ---- two-stage linking (Linking): match is free, start is the application
+
+LINK = """(cfg) => { window.__cfg = cfg; window.__asks = []; window.__events = [];
+  window.__L = new __jc.linking.Linking({
+    ask: async (type, payload) => { __asks.push([type, payload]); const r = (__cfg.replies || {})[type];
+      if (r && r.error) throw Object.assign(new Error(r.error), {code: r.code}); return r; },
+    ownPosting: async () => __cfg.own ?? null, openerPosting: async () => __cfg.opener ?? null,
+    prepare: () => __cfg.prepare ?? true, changed: () => {},
+    linked: (t, j) => __events.push(['linked', j.key]), unlinked: () => __events.push(['unlinked']) }); }"""
+LPAGE = {"doc": "d0", "url": "https://acme.example.test/apply", "title": "Backend Developer - Acme",
+        "headings": ["Backend Developer"], "text": "Backend Developer at Acme", "jsonld": [], "has_password": False}
+LSTARTED = {"job_id": 42, "title": "Backend Developer", "company": "Acme", "status": "applying"}
+
+
+def linking(page_for, **cfg):
+    p = page_for("plain_article.html")
+    p.evaluate(LINK, cfg)
+    return p
+
+
+def test_match_changes_nothing(page_for):
+    p = linking(page_for, replies={"link": {"found": True, "key": "k1", "title": "Backend Developer", "company": "Acme"}})
+    ref = p.evaluate("(page) => __L.match(7, page)", LPAGE)
+    assert ref == {"key": "k1", "title": "Backend Developer", "company": "Acme"}
+    assert [a[0] for a in p.evaluate("__asks")] == ["link"]
+    assert p.evaluate("__L.job(7) ?? null") is None and p.evaluate("__L.matched(7)")["key"] == "k1"
+
+
+def test_start_sends_prepare_flag(page_for):
+    p = linking(page_for, own={"key": "url:own"}, prepare=False, replies={"start_application": LSTARTED})
+    job = p.evaluate("(page) => __L.start(7, page, false)", LPAGE)
+    assert job == {"job_id": 42, "key": "url:own", "title": "Backend Developer", "company": "Acme", "status": "applying"}
+    assert p.evaluate("__asks") == [["start_application", {"key": "url:own", "prepare": False}]]
+    assert p.evaluate("__events") == [["linked", "url:own"]]
+
+
+def test_start_without_match_digests_only_when_allowed(page_for):
+    replies = {"link": {"found": False}, "digest": {"found": True, "key": "url:page", "digest": {"title": "T"}},
+               "start_application": LSTARTED}
+    p = linking(page_for, replies=replies)
+    assert p.evaluate("(page) => __L.start(7, page, false)", LPAGE) is None
+    assert [a[0] for a in p.evaluate("__asks")] == ["link"]
+    p = linking(page_for, replies=replies)
+    assert p.evaluate("(page) => __L.start(7, page, true)", LPAGE)["key"] == "url:page"
+    assert [a[0] for a in p.evaluate("__asks")] == ["link", "digest", "start_application"]
+
+
+@pytest.mark.parametrize("cfg, steps, key", [
+    ({"opener": {"key": "linkedin:1"}, "own": {"key": "url:own"}}, [], "url:own"),
+    ({"opener": {"key": "linkedin:1"}}, [], "linkedin:1"),
+    ({"replies": {"link": {"found": True, "key": "k1", "job_id": 42}}}, ["link"], "k1"),
+    ({"replies": {"link": {"found": False}, "digest": {"found": True, "key": "url:page", "digest": {}}}},
+     ["link", "digest"], "url:page"),
+], ids=["own-digest-wins-over-opener", "opener", "saved-job", "digest-the-page"])
+def test_linking_order_two_stage(page_for, cfg, steps, key):
+    cfg.setdefault("replies", {}).update(start_application=LSTARTED)
+    p = linking(page_for, **cfg)
+    job = p.evaluate("(page) => __L.start(7, page, true)", LPAGE)
+    got = p.evaluate("__asks")
+    assert [a[0] for a in got] == [*steps, "start_application"]
+    assert got[len(steps)][1] == {"key": key, "prepare": True}
+    if "link" in steps:
+        assert got[0][1] == {"url": LPAGE["url"], "title": LPAGE["title"], "headings": LPAGE["headings"], "text": LPAGE["text"]}
+    if "digest" in steps:
+        assert got[1][1] == {"url": LPAGE["url"], "text": LPAGE["text"], "jsonld": [], "selected_hint": None}
+    assert job["job_id"] == 42 and job["key"] == key
+
+
+def test_relink_drops_a_start_in_flight_and_change_keeps_the_old_job_on_failure(page_for):
+    p = linking(page_for, own={"key": "url:a"}, replies={"start_application": LSTARTED})
+    r = p.evaluate("""async (page) => { const s = __L.start(7, page, false); __L.relink(7); return await s; }""", LPAGE)
+    assert r is None and p.evaluate("__L.job(7) ?? null") is None
+    assert p.evaluate("(page) => __L.start(7, page, false).then((j) => j.key)", LPAGE) == "url:a"
+    p.evaluate("() => { __cfg.replies.start_application = {error: 'nope', code: 'bad_request'}; }")
+    assert p.evaluate("__L.change(7, 'url:b')") == "failed"
+    assert p.evaluate("__L.job(7).key") == "url:a"
