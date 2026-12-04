@@ -10,7 +10,7 @@ dependencies = ["PyYAML", "claude-agent-sdk>=0.2.189", "jsonschema", "python-doc
 dev = ["pytest", "pytest-asyncio", "playwright"]   # playwright: the extension tests (tests/ext)
 
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools.dynamic]
