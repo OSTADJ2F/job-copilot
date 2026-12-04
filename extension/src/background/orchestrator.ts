@@ -38,7 +38,8 @@ export interface OrchDeps {
   log(tabId: number, text: string, why: string): void;
   /** Just before a suggest (the résumé may go in first; the cover letter starts). May replace a frame's form in
    *  `frames` with what the frame shows afterwards; never throws. */
-  beforeSuggest?(tabId: number, job: AppJob, frames: Map<number, FrameForm>): Promise<void>;
+  /** `paused`: the tab is paused, so nothing automatic writes to the page (no résumé or cover letter attached). */
+  beforeSuggest?(tabId: number, job: AppJob, frames: Map<number, FrameForm>, paused: boolean): Promise<void>;
   attachResume?(tabId: number): Promise<void>;
   deliverCover?(tabId: number): Promise<void>;
 }
@@ -616,7 +617,7 @@ export class Orchestrator {
       const frames = l.frames(tabId);
       if (frames && this.deps.beforeSuggest) {
         const before = new Map(frames);
-        await this.deps.beforeSuggest(tabId, job, frames);
+        await this.deps.beforeSuggest(tabId, job, frames, this.deps.paused(tabId));
         // a frame read again afterwards (the résumé's parser filled fields): its entries take what it shows now
         for (const [frame, f] of l.frames(tabId) ?? []) if (before.get(frame) !== f) l.upsert(tabId, f, "all", this.skipper(tabId));
         if (c.stopped || !this.alive(tabId, t)) return;

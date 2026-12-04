@@ -61,7 +61,7 @@ HARNESS = """(cfg) => {
     skip: (t, e) => S.fieldRule(window.__settings, window.__host, e) === 'never',
     asks: (t, e) => S.fieldRule(window.__settings, window.__host, e) === 'ask',
     ledger, linking, changed: () => {}, log: (t, text, why) => log.logs.push([text, why]),
-    beforeSuggest: (t, job, frames) => hooks.beforeSuggest ? hooks.beforeSuggest(t, job, frames) : Promise.resolve(),
+    beforeSuggest: (t, job, frames, paused) => hooks.beforeSuggest ? hooks.beforeSuggest(t, job, frames, paused) : Promise.resolve(),
     attachResume: (t) => hooks.attachResume ? hooks.attachResume(t) : Promise.resolve(),
     deliverCover: (t) => hooks.deliverCover ? hooks.deliverCover(t) : Promise.resolve()};
   window.__orch = new __jc.orch.Orchestrator(window.__deps);
@@ -76,9 +76,9 @@ HARNESS = """(cfg) => {
     const covers = new __jc.bgCover.Covers({ask, fill, attach: (t, job, field, doc) => resumes.attachCover(t, job, field, doc),
       job: (t) => linking.job(t), frames: (t) => ledger.frames(t), changed: () => {}});
     hooks.linked = (t, job) => resumes.linked(t, job);
-    hooks.beforeSuggest = (t, job, frames) => { const b = window.__b;
-      if (b.coverLetter === 'auto') covers.onPlan(t, job, frames);
-      return resumes.beforePlan(t, job, frames, b.attachResume === 'auto'); };
+    hooks.beforeSuggest = (t, job, frames, paused) => { const b = window.__b;   // as background.ts wires it
+      if (b.coverLetter === 'auto' && !paused) covers.onPlan(t, job, frames);
+      return resumes.beforePlan(t, job, frames, b.attachResume === 'auto' && !paused); };
     hooks.attachResume = (t) => resumes.attachNow(t);
     hooks.deliverCover = (t) => covers.write(t);
     window.__resumes = resumes; window.__covers = covers;

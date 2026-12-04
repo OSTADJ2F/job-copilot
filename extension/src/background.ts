@@ -389,10 +389,10 @@ const orch = new Orchestrator({
   ask, toFrame, behaviour, paused: (tabId) => settings.paused(tabId), skip: (tabId, e) => ruleOf(tabId, e) === "never", asks: (tabId, e) => ruleOf(tabId, e) === "ask", ledger, linking,
   changed: (tabId) => { void pushToPanels(); marks.sync(tabId); },
   log: (tabId, text, why) => activity.add(tabId, text, why),
-  beforeSuggest: (tabId, job, frames) => {
+  beforeSuggest: (tabId, job, frames, paused) => {
     const b = behaviour(tabId);
-    if (b.coverLetter === "auto") covers.onPlan(tabId, job, frames);   // the cover letter is written meanwhile, never waited for
-    return resumes.beforePlan(tabId, job, frames, b.attachResume === "auto");   // the résumé first, when ready
+    if (b.coverLetter === "auto" && !paused) covers.onPlan(tabId, job, frames);   // written meanwhile, never waited for
+    return resumes.beforePlan(tabId, job, frames, b.attachResume === "auto" && !paused);   // the résumé first, when ready
   },
   attachResume: (tabId) => resumes.attachNow(tabId),
   deliverCover: (tabId) => covers.write(tabId),

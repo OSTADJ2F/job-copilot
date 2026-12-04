@@ -820,3 +820,13 @@ def test_background_asks_after_a_parser_by_default(page_for, dom_bundle, button)
     else:
         assert restores == []
         p.wait_for_function("window.__pushes.at(-1).form.entries.find((e) => e.id === '3:1').owner === 'site'")
+
+
+def test_a_paused_tab_attaches_nothing_by_itself(page_for):
+    # paused: the user's Suggest still runs, but nothing automatic writes to the page (no résumé, no cover letter)
+    p = harness(page_for, {"resume_diff": {"state": "ready", "changes": 2, "edits": EDITS, "reorders": []}})
+    p.evaluate("window.__paused = true")
+    on_form(p, form([RESUME, NAME]))
+    p.evaluate("([t, c]) => window.__orch.command(t, c)", [7, {"action": "scan"}])
+    assert "fill_plan" in p.evaluate("window.__log.order")
+    assert sent(p, "attach") == []
