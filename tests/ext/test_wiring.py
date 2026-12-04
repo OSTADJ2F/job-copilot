@@ -205,9 +205,9 @@ def test_stop_shortcut_toggles_stop_and_resume(page_for, dom_bundle):
     # a fill held in flight: the frame's fill waits until __release
     p.evaluate("""() => { const send = chrome.tabs.sendMessage; window.__gate = new Promise((r) => { window.__release = r; });
       chrome.tabs.sendMessage = async (t, c, o) => { if (c.kind === 'fill') await window.__gate; return send(t, c, o); }; }""")
-    p.evaluate("""() => { const o = window.__pushes.at(-1).form.entries;
-      window.__panelSays({kind: 'cmd', tabId: 7, action: 'edit', ids: [o[0].id], value: 'Sam'});
-      window.__panelSays({kind: 'cmd', tabId: 7, action: 'fill', ids: [o[0].id]}); }""")
+    p.evaluate("""() => { const o = window.__pushes.at(-1).form.entries.find((e) => e.status !== 'left');
+      window.__panelSays({kind: 'cmd', tabId: 7, action: 'edit', ids: [o.id], value: 'Sam'});
+      window.__panelSays({kind: 'cmd', tabId: 7, action: 'fill', ids: [o.id]}); }""")
     p.wait_for_function("window.__pushes.at(-1).form.run && window.__pushes.at(-1).form.run.kind === 'fill'")
     shortcut(p, "stop")
     p.wait_for_function("window.__pushes.at(-1).form.run && window.__pushes.at(-1).form.run.paused === true")

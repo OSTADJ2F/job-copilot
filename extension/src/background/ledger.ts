@@ -1,4 +1,4 @@
-import type { Category } from "../shared/settings";
+import { CATEGORIES, type Category } from "../shared/settings";
 import { categoryOf, withSigs } from "../shared/sig";
 import type { EntryStatus, EntryView, Field, FieldEntry, FormView, FrameForm, ItemResult, Owner, PlanItem } from "../shared/types";
 import { isCoverField } from "./cover-fields";
@@ -192,10 +192,14 @@ export class Ledger {
   all(tabId: number): FieldEntry[] { return [...(this.tabs.get(tabId)?.entries.values() ?? [])]; }
 
   /** fill -> suggested; ask_user -> question; leave -> left (with why). */
-  setSuggestions(tabId: number, items: PlanItem[]): void {
+  /** Returns the ids whose category changed: Claude took the field for another kind of question than its label said. */
+  setSuggestions(tabId: number, items: PlanItem[]): string[] {
+    const moved: string[] = [];
     for (const it of items) {
       const e = this.get(tabId, it.id);
       if (!e) continue;
+      const cat = it.category as Category | undefined;
+      if (cat && cat !== "other" && cat !== e.category && CATEGORIES.includes(cat)) { e.category = cat; moved.push(e.id); }
       if (it.action === "fill") {
         const s: FieldEntry["suggestion"] = { value: it.value };
         if (it.source) s.source = it.source;
@@ -214,6 +218,7 @@ export class Ledger {
       }
       delete e.error;
     }
+    return moved;
   }
 
   patch(tabId: number, id: string, p: Partial<Pick<FieldEntry, "status" | "selected" | "skipped" | "owner" | "error" | "suggestion">>): void {

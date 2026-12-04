@@ -654,7 +654,14 @@ export class Orchestrator {
       const cover = new Set(now.filter((e) => isCoverField(e.field)).map((e) => e.id));   // the cover letter has its own card
       const items = (Array.isArray(r?.items) ? r.items : []).filter((i) => typeof i?.id === "string" && ours(i.id))
         .map((i): PlanItem => cover.has(i.id) ? { id: i.id, action: "leave", reason: "the cover letter goes in from its card" } : i);
-      l.setSuggestions(tabId, items);
+      // a field Claude took for another kind of question: that category's rule applies now (skipped: unticked;
+      // always ask: a question)
+      for (const id of l.setSuggestions(tabId, items)) {
+        const e = l.get(tabId, id);
+        if (!e) continue;
+        if (this.deps.skip(tabId, e)) l.patch(tabId, id, { selected: false });
+        else if (this.deps.asks?.(tabId, e) && e.status !== "filled") l.setSuggestions(tabId, [{ id, action: "ask_user", question: e.field.label }]);
+      }
       back();
       this.end(t, run);
       this.deps.changed(tabId);

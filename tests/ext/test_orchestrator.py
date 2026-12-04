@@ -681,3 +681,18 @@ def test_an_edit_of_a_field_left_alone_is_refused(page_for):
     cmd(p, {"action": "edit", "ids": ["0:2"], "value": "hunter2"})
     e = entries(p)["0:2"]
     assert e["status"] == "left" and (e.get("suggestion") or {}).get("value") is None
+
+
+def test_claudes_category_brings_the_category_rule(page_for):
+    # the label alone does not say it is an equal-opportunity question; Claude's plan does, and the user skips those
+    odd = fld("0:4", "Which community do you belong to?", kind="select", options=["A", "B", "Prefer not to say"])
+    items = [{"id": f["id"], "action": "fill", "value": "v", "source": "profile", "category": "contact"} for f in THREE]
+    items.append({"id": "0:4", "action": "fill", "value": "Prefer not to say", "source": "answers", "category": "eeo"})
+    p = harness(page_for, "auto", replies={"fill_plan": {"items": items, "counts": {}}})
+    assert p.evaluate("(f) => __jc.sig.categoryOf(f)", odd) != "eeo"
+    rules(p, categories={"eeo": "skip"})
+    show(p, 0, form(THREE + [odd]))
+    p.evaluate("__until(() => __log.sent.some((s) => s[2].kind === 'fill'))")
+    assert filled_ids(p) == [["0:1", "0:2", "0:3"]]
+    e = entries(p)["0:4"]
+    assert e["category"] == "eeo" and e["selected"] is False
