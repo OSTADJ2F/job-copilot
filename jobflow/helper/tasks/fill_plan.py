@@ -16,6 +16,7 @@ from jobflow.config import SECRET
 from jobflow.helper import store
 from jobflow.helper.app import Ctx, HelperError, handler
 from jobflow.helper.claude import ClaudeTaskError, Runner, data_block
+from jobflow.helper.tasks import plan_cache
 from jobflow.helper.tasks.fill_prompts import (CATEGORIES, FILL_SCHEMA, FIX_INSTRUCTIONS, FIX_SCHEMA, INSTRUCTIONS, SHORTEN,
                                                SOURCES, shorten_schema)
 from jobflow.resume import resume_map
@@ -317,18 +318,66 @@ def counts(items: list[dict]) -> dict:
     return out
 
 
+def _reuse(field: dict, item: dict) -> dict | None:
+    """A cached item, checked again against the field as sent now: None when the check changes it (an option gone,
+    another kind) or its value no longer fits the field's maxlength."""
+    checked = _check(field, {**item, "id": field["id"]})
+    if checked["action"] != item.get("action"):
+        return None
+    if checked["action"] == "fill":
+        limit = field.get("maxlength")
+        if _key(checked["value"]) != _key(item.get("value")):
+            return None
+        if isinstance(checked["value"], str) and isinstance(limit, int) and not isinstance(limit, bool) and 0 < limit < len(checked["value"]):
+            return None
+    return {**checked, "category": _category(item)}
+
+
+async def plan_with_cache(ctx: Ctx, job_id: int, fields: list[dict], sigs: dict[str, str], has_password: bool,
+                          targets: list[str] | None) -> tuple[list[dict], list[str]]:
+    """fill_plan for the targets, reusing what the job's plan cache holds for a field's sig; what Claude plans now
+    (fill and leave, never ask_user) goes into the cache. Returns the items in field order and the ids reused."""
+    if has_password or any(f.get("kind") == "password" for f in fields):
+        return await fill_plan(ctx, job_id, fields, has_password, targets), []   # refused there
+    wanted = set(targets) if targets is not None else {f["id"] for f in fields}
+    planned = [f for f in fields if f["id"] in wanted]
+    folder = store.job_folder(ctx.conn, job_id)
+    inputs = plan_cache.inputs_hash(ctx, job_id)   # small files; the database stays on its own thread
+    cache = await asyncio.to_thread(plan_cache.load, folder, inputs)
+    reused: dict[str, dict] = {}
+    for f in planned:
+        hit = cache.get(sigs.get(f["id"], ""))
+        item = _reuse(f, hit) if hit else None
+        if item:
+            reused[f["id"]] = item
+    rest = [f["id"] for f in planned if f["id"] not in reused]
+    fresh = await fill_plan(ctx, job_id, fields, targets=rest if reused or targets is not None else None) if rest else []
+    by_id = {**reused, **{i["id"]: i for i in fresh}}
+    new = {sigs[i["id"]]: {k: v for k, v in i.items() if k != "id"} for i in fresh
+           if i["action"] in ("fill", "leave") and isinstance(sigs.get(i["id"]), str)}
+    if new:
+        await asyncio.to_thread(plan_cache.store, folder, inputs, {**cache, **new})
+    return [by_id[f["id"]] for f in planned if f["id"] in by_id], [f["id"] for f in planned if f["id"] in reused]
+
+
 @handler("fill_plan")
 async def fill_plan_handler(ctx: Ctx, msg: dict) -> dict:
-    job_id, fields, targets = msg.get("job_id"), msg.get("fields"), msg.get("targets")
+    job_id, fields, targets, sigs = msg.get("job_id"), msg.get("fields"), msg.get("targets"), msg.get("sigs")
     if (not isinstance(job_id, int) or isinstance(job_id, bool) or not isinstance(fields, list)
             or not all(isinstance(f, dict) and isinstance(f.get("id"), str) for f in fields)
-            or (targets is not None and (not isinstance(targets, list) or not all(isinstance(t, str) for t in targets)))):
-        raise HelperError("fill_plan needs job_id, a list of fields with ids, and targets as a list of ids", "bad_request")
+            or (targets is not None and (not isinstance(targets, list) or not all(isinstance(t, str) for t in targets)))
+            or (sigs is not None and (not isinstance(sigs, dict) or not all(isinstance(v, str) for v in sigs.values())))):
+        raise HelperError("fill_plan needs job_id, a list of fields with ids, targets as a list of ids and sigs as "
+                          "{id: sig}", "bad_request")
+    has_password = msg.get("has_password") is True
     try:
-        items = await fill_plan(ctx, job_id, fields, has_password=msg.get("has_password") is True, targets=targets)
+        if sigs:
+            items, cached = await plan_with_cache(ctx, job_id, fields, sigs, has_password, targets)
+        else:
+            items, cached = await fill_plan(ctx, job_id, fields, has_password=has_password, targets=targets), []
     except db.NotFound as e:
         raise HelperError(str(e), "bad_request") from None
-    return {"items": items, "counts": counts(items)}
+    return {"items": items, "counts": counts(items), "cached": cached}
 
 
 FIX_HTML_LIMIT = 8000

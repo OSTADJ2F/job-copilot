@@ -469,7 +469,7 @@ async def test_handler_rejects_bad_requests(ctx_job):
         assert reply["ok"] is False and reply["code"] == "bad_request", msg
     reply = await app.dispatch(ctx_job, {"id": 2, "type": "fill_plan", "job_id": ctx_job.job_id, "fields": []})
     assert reply["result"] == {"items": [], "counts": {"fill": 0, "ask_user": 0, "leave": 0, "inferred": 0,
-                                                       "drafted": 0}}
+                                                       "drafted": 0}, "cached": []}
 
 
 # ---- field_fix

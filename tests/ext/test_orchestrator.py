@@ -75,6 +75,8 @@ def test_user_fill_one_without_suggestion_chains(page_for):
     cmd(p, {"action": "fill", "ids": ["0:2"]})
     assert [a["targets"] for a in asks(p, "fill_plan")] == [["0:2"]]
     assert [f["id"] for f in asks(p, "fill_plan")[0]["fields"]] == ["0:1", "0:2", "0:3"]
+    sigs = asks(p, "fill_plan")[0]["sigs"]                        # the plan cache's keys, one per field
+    assert sorted(sigs) == ["0:1", "0:2", "0:3"] and sigs["0:2"] == entries(p)["0:2"]["sig"]
     (frame, fill), = sent(p, "fill")
     assert frame == 0 and fill["explicit"] is True and [i["id"] for i in fill["items"]] == ["0:2"]
     assert entries(p)["0:2"]["status"] == "filled" and entries(p)["0:1"]["status"] == "scanned"
