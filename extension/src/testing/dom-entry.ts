@@ -24,9 +24,10 @@ import * as bgResume from "../background/resume";
 import * as bg from "../background/session";
 import * as siteId from "../background/site-identity";
 import * as tabs from "../background/tabs";
+import * as settings from "../shared/settings";
 
 const { isInFlight, requestKey } = tabs;
 (window as any).__jc = {
-  actions, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, session, snapshot, submit, tabs, upload, RequestTracker,
+  actions, settings, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, session, snapshot, submit, tabs, upload, RequestTracker,
   waitForPosting, isInFlight, requestKey,
 };
