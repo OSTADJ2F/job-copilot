@@ -36,6 +36,10 @@ interface Tab {
   runs: Map<number, string[]>;
   lastRun?: number;
   scanned: boolean;
+  /** The job the flags were made for (once a suggest linked one): another job's application starts with none. */
+  flagsJob?: number;
+  /** Entries whose skipped / unticked / owned / auto-filled state came from the flags, not from this page. */
+  fromFlags: Set<string>;
 }
 
 export const isEmpty = (v: Field["value"]): boolean =>
@@ -51,7 +55,7 @@ export class Ledger {
   private tab(tabId: number): Tab {
     let t = this.tabs.get(tabId);
     if (!t) {
-      t = { entries: new Map(), frames: new Map(), flags: {}, runs: new Map(), scanned: false };
+      t = { entries: new Map(), frames: new Map(), flags: {}, runs: new Map(), scanned: false, fromFlags: new Set() };
       this.tabs.set(tabId, t);
     }
     return t;
@@ -63,15 +67,35 @@ export class Ledger {
     if (!flags) return;
     const t = this.tab(tabId);
     t.flags = { ...flags, ...t.flags };
-    for (const e of t.entries.values()) this.applyFlags(e, t.flags[e.sig]);
+    for (const e of t.entries.values()) if (this.applyFlags(e, t.flags[e.sig])) t.fromFlags.add(e.id);
   }
 
-  private applyFlags(e: FieldEntry, f: Flags[string] | undefined): void {
-    if (!f) return;
+  private applyFlags(e: FieldEntry, f: Flags[string] | undefined): boolean {
+    if (!f) return false;
     if (f.skipped) e.skipped = true;
     if (f.selected === false) e.selected = false;
     if (f.owner === "user") e.owner = "user";
     if (f.autoFilled) e.autoFilled = true;
+    return true;
+  }
+
+  /** The tab's application is for this job now. The flags belong to one application (its re-renders and reloads):
+   *  when the job is another one, they go, and so does what they set on the entries of the form shown now. */
+  useJob(tabId: number, jobId: number, skip?: (e: FieldEntry) => boolean): void {
+    const t = this.tab(tabId);
+    if (t.flagsJob === jobId) return;
+    const first = t.flagsJob === undefined;
+    t.flagsJob = jobId;
+    if (first) return;   // the flags so far were made before any job was known: this one's
+    t.flags = {};
+    this.store?.save(tabId, {});
+    for (const id of t.fromFlags) {
+      const e = t.entries.get(id);
+      if (!e) continue;
+      Object.assign(e, { skipped: false, selected: !skip?.(e), autoFilled: false });
+      if (e.owner === "user") e.owner = "none";
+    }
+    t.fromFlags.clear();
   }
 
   private saveFlag(tabId: number, e: FieldEntry): void {
@@ -116,7 +140,7 @@ export class Ledger {
         if (known.error) e.error = known.error;
       } else {
         if (skip?.(e)) e.selected = false;   // a field the user's rules keep untouched starts unticked
-        this.applyFlags(e, t.flags[sig]);
+        if (this.applyFlags(e, t.flags[sig])) t.fromFlags.add(field.id);
       }
       if (!known) fresh.push(field.id);   // a re-rendered field (new ID, known sig) is not new to the ledger
       frameEntries.push(e);

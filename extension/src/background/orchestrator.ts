@@ -608,6 +608,7 @@ export class Orchestrator {
       const job = await this.deps.linking.start(tabId, t.page ?? NO_PAGE, c.user || b.scan === "auto");
       if (c.stopped || !this.alive(tabId, t)) return;
       if (!job) { t.unlinked = true; return; }
+      l.useJob(tabId, job.job_id, this.skipper(tabId));   // another job's application keeps nothing of the last one's
       if (APPLIED_STATUSES.includes(job.status ?? "")) return;   // nothing left to fill (a page after the submit)
       const frames = l.frames(tabId);
       if (frames && this.deps.beforeSuggest) {

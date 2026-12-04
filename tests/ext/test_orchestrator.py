@@ -596,3 +596,42 @@ def test_quick_values_failing_falls_back_to_claude(page_for):
     cmd(p, {"action": "scan"})
     assert asks(p, "fill_plan")[0]["targets"] == ["0:1", "0:2", "0:3"]
     assert {e["status"] for e in entries(p).values()} == {"suggested"}
+
+
+# ---- final review: what the ledger keeps belongs to one application
+
+def test_the_next_application_in_the_tab_is_auto_filled_again(page_for):
+    p = harness(page_for, "auto", replies={"start_application": [STARTED, {"job_id": 43, "title": "Data", "company": "Globex"}]})
+    show(p, 0, form(THREE))
+    assert filled_ids(p) == [["0:1", "0:2", "0:3"]]
+    p.evaluate("() => { __cfg.own = {key: 'url:b'}; return __orch.relink(7); }")    # another posting in the same tab
+    show(p, 0, form([fld("0:1", "First Name"), fld("0:2", "Last Name"), fld("0:3", "Email")], doc="d1"))
+    p.evaluate("__until(() => __log.sent.filter((s) => s[2].kind === 'fill').length >= 2)")
+    assert filled_ids(p)[1] == ["0:1", "0:2", "0:3"]
+    assert p.evaluate("__orch.app(7).job.job_id") == 43
+
+
+def test_a_field_taken_in_one_application_is_not_yours_in_the_next(page_for):
+    p = harness(page_for, "manual", replies={"start_application": [STARTED, {"job_id": 43, "title": "Data", "company": "Globex"}]})
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    p.evaluate("__orch.onActivity(7, 0, {kind: 'activity', doc: 'd0', id: '0:3'})")
+    cmd(p, {"action": "skip", "ids": ["0:2"]})
+    assert entries(p)["0:3"]["owner"] == "user"
+    p.evaluate("() => { __cfg.own = {key: 'url:b'}; return __orch.relink(7); }")
+    show(p, 0, form(THREE, doc="d1"))
+    cmd(p, {"action": "scan"})
+    e = entries(p)
+    assert (e["0:3"]["owner"], e["0:2"]["skipped"], e["0:2"]["selected"]) == ("none", False, True)
+    cmd(p, {"action": "fill_all"})
+    assert filled_ids(p)[-1] == ["0:1", "0:2", "0:3"]
+
+
+def test_a_reload_of_the_same_application_keeps_its_flags(page_for):
+    p = harness(page_for, "manual")
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    cmd(p, {"action": "skip", "ids": ["0:2"]})
+    show(p, 0, form(THREE, doc="d1"))                               # the same job's form, reloaded
+    cmd(p, {"action": "scan"})
+    assert entries(p)["0:2"]["skipped"] is True
