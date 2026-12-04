@@ -51,3 +51,86 @@ def test_rules_add_and_remove(page_for):
     assert s["rules"] == [r]
     s = p.evaluate(f"(s) => {S}.applyPatch(s, {{scope: 'rule', remove: {{sig: 's1'}}}})", s)
     assert s["rules"] == []
+
+
+# ---- Task 2: the store over extension storage
+
+FAKE = """() => { window.fakeArea = () => { const m = new Map(); const subs = [];
+  return { m, get: async (k) => structuredClone(m.get(k)),
+    set: async (k, v) => { m.set(k, structuredClone(v)); for (const cb of subs) cb(k, structuredClone(v)); },
+    subscribe: (cb) => { subs.push(cb); } }; };
+  window.A = { local: fakeArea(), session: fakeArea() }; }"""
+
+
+def store_page(page_for):
+    p = page_for("plain_article.html")
+    p.evaluate(FAKE)
+    return p
+
+
+def new_store(p, legacy="async () => ({})"):
+    p.evaluate(f"async () => {{ window.st = new __jc.bgSettings.SettingsStore(A.local, A.session, {legacy}); await st.ready(); }}")
+
+
+def test_store_defaults_then_patch_persists(page_for):
+    p = store_page(page_for)
+    new_store(p)
+    assert p.evaluate("st.behaviour('a.com').fill") == "manual"
+    p.evaluate("() => st.patch({scope: 'preset', host: 'a.com', preset: 'auto'})")
+    new_store(p)
+    assert p.evaluate("st.behaviour('a.com').fill") == "auto"
+
+
+def test_migration_runs_once(page_for):
+    p = store_page(page_for)
+    new_store(p, "async () => ({'a.com': {auto_digest: false}})")
+    assert p.evaluate("st.behaviour('a.com').postings") == "manual"
+    assert p.evaluate("st.all().migrated") is True
+    new_store(p, "async () => { throw new Error('down') }")
+    assert p.evaluate("st.behaviour('a.com').postings") == "manual"
+    assert p.evaluate("st.all().migrated") is True
+
+
+def test_migration_failure_retries(page_for):
+    p = store_page(page_for)
+    new_store(p, "async () => { throw new Error('down') }")
+    assert p.evaluate("st.all().migrated") is False
+    assert p.evaluate("st.behaviour('a.com').postings") == "auto"
+    new_store(p, "async () => ({'a.com': {auto_digest: false}})")
+    assert p.evaluate("st.all().migrated") is True
+    assert p.evaluate("st.behaviour('a.com').postings") == "manual"
+
+
+def test_change_elsewhere_fires_onChange(page_for):
+    p = store_page(page_for)
+    new_store(p)
+    p.evaluate("() => { window.fired = 0; st.onChange(() => fired++); }")
+    p.evaluate("""async () => { const s = __jc.settings.applyPatch(__jc.settings.DEFAULTS,
+        {scope: 'preset', host: 'a.com', preset: 'assist'}); await A.local.set('settings', s); }""")
+    assert p.evaluate("fired") == 1
+    assert p.evaluate("st.behaviour('a.com').scan") == "auto"
+    p.evaluate("() => st.patch({scope: 'onboarded'})")
+    assert p.evaluate("fired") == 2                 # own patch: once, not again for its own write
+
+
+def test_pause_is_per_tab(page_for):
+    p = store_page(page_for)
+    new_store(p)
+    p.evaluate("() => st.setPaused(1, true)")
+    assert p.evaluate("st.paused(1)") is True
+    assert p.evaluate("st.paused(2)") is False
+    new_store(p)
+    assert p.evaluate("st.paused(1)") is True
+    p.evaluate("() => st.forgetTab(1)")
+    assert p.evaluate("st.paused(1)") is False
+
+
+def test_watchBehaviour_calls_now_and_on_change(page_for):
+    p = store_page(page_for)
+    p.evaluate("""() => { window.got = [];
+        __jc.contentSettings.watchBehaviour('a.com', (b, ui) => got.push([b.fill, ui.badges]), A.local); }""")
+    p.wait_for_function("got.length === 1")
+    assert p.evaluate("got") == [["manual", "focus"]]
+    p.evaluate("""async () => { await A.local.set('settings', __jc.settings.applyPatch(__jc.settings.DEFAULTS,
+        {scope: 'site', host: 'a.com', patch: {fill: 'auto'}})); }""")
+    assert p.evaluate("got[got.length - 1]") == ["auto", "focus"]
