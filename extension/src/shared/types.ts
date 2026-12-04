@@ -1,9 +1,10 @@
+import type { Category } from "./settings";
 export type FieldKind = "text"|"textarea"|"email"|"tel"|"number"|"date"|"select"|"radio"|"checkbox_group"|"checkbox"|"file"|"combobox"|"contenteditable";
 export interface Field { id: string; frame: number; kind: FieldKind; label: string; section?: string; help?: string;
   required: boolean; value: string | string[] | boolean | null; maxlength?: number; options?: string[]; accept?: string; }
 export type Source = "profile"|"answers"|"resume"|"inferred"|"drafted";
 export interface PlanItem { id: string; action: "fill"|"ask_user"|"leave"; value?: string|string[]|boolean;
-  source?: Source; reason?: string; question?: string; }
+  source?: Source; reason?: string; question?: string; /** The user edited the value in the panel. */ edited?: boolean; }
 export interface FillResult { id: string; ok: boolean; got?: unknown; error?: string; }
 export interface FixAction { do: "click"|"type"|"key"|"wait_for"|"choose"; selector: string; text?: string; key?: string; timeout_ms?: number; }
 export interface FixRequest { field: Field; html: string; target: string | string[] | boolean; attempts: string[]; }
@@ -33,7 +34,9 @@ export interface TabState {
 
 /** What a frame did with one plan item: filled it (or it already showed the value: "same"), left it to the
  *  user who edited it ("user"), could not fill it, outlined it as a question, or left it alone. */
-export interface ItemResult { id: string; state: "filled" | "same" | "user" | "failed" | "ask" | "left"; error?: string; }
+export interface ItemResult { id: string; state: "filled" | "same" | "user" | "site" | "failed" | "ask" | "left" | "stopped"; error?: string;
+  /** What the field held before the write (for undo). */
+  before?: Field["value"]; }
 /** Content (any frame) to background: an application form's fields, and for linking the page title, its first
  *  headings and its text without what form controls and labels say. `doc` names the frame's document: field
  *  IDs restart in every document, so a plan only ever goes back to the document it was made for. */
@@ -211,3 +214,26 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | { kind: "model_set"; model: ClaudeModel }
   | { kind: "change_job"; tabId: number; key: string }
   | { kind: "read_posting"; tabId: number };
+
+// ---- the field ledger (spec §5.2)
+
+export type Owner = "none" | "extension" | "user" | "site";
+export type EntryStatus = "scanned" | "suggesting" | "suggested" | "question" | "filling" | "filled" | "failed" | "left";
+export type Value = string | string[] | boolean;
+export interface Suggestion { value?: Value; source?: Source; reason?: string; question?: string; edited?: boolean }
+export interface FieldEntry {
+  id: string; frame: number; doc: string; field: Field; sig: string; category: Category; status: EntryStatus;
+  suggestion?: Suggestion; selected: boolean; skipped: boolean; owner: Owner; autoFilled: boolean;
+  written?: { value: Value; before: Field["value"]; at: number; run: number }; error?: string; leftWhy?: string;
+}
+/** What FormMessage carried, kept per frame by the ledger (record.ts, resume.ts, cover.ts read it). */
+export type FrameForm = Omit<FormMessage, "kind">;
+export interface RunView { id: number; kind: "scan" | "suggest" | "fill"; done: number; total: number; paused?: boolean }
+export interface EntryView {
+  id: string; frame: number; sig: string; label: string; kind: FieldKind; section?: string; required: boolean;
+  options?: string[]; category: Category; status: EntryStatus; selected: boolean; skipped: boolean; owner: Owner;
+  value?: Value; source?: Source; reason?: string; question?: string; edited?: boolean; error?: string; leftWhy?: string;
+}
+export interface FormView {
+  found: boolean; fields: number; fresh: number; scanned: boolean; entries: EntryView[]; run?: RunView; lastRun?: number; match?: PostingRef;
+}
