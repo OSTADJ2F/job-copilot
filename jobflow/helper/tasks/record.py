@@ -235,7 +235,6 @@ async def mark_applied(ctx: Ctx, msg: dict) -> dict:
 
 LISTED = ("saved", "applying", "applied", *sorted(db.OUTCOMES))   # what My jobs shows
 MAX_JOBS = 200
-MAX_HOST = 253
 SITE_SETTINGS = "site-settings.json"
 
 
@@ -306,21 +305,9 @@ def _both(entry) -> dict:
 
 @handler("site_settings")
 async def site_settings(ctx: Ctx, msg: dict) -> dict:
-    """{get: true} -> {settings: {host: {auto_digest, auto_fill}}}; {host, auto_digest?, auto_fill?} sets them (both
-    default to true) and replies {host, auto_digest, auto_fill}."""
+    """{get: true} -> {settings: {host: {auto_digest, auto_fill}}}: the old per-site settings, read once by the
+    extension, which keeps its settings itself now. Read-only for one release, then removed (spec §5.4)."""
+    if msg.get("get") is not True:
+        raise HelperError("site settings are kept by the extension now; this only reads the old ones", "bad_request")
     path = Path(ctx.home) / "data" / SITE_SETTINGS
-    if msg.get("get") is True:
-        return {"settings": {h: _both(e) for h, e in _site_settings(path).items()}}
-    host = msg.get("host")
-    host = host.strip().lower() if isinstance(host, str) else ""
-    if not host or len(host) > MAX_HOST:
-        raise HelperError(f"site_settings needs a host of 1-{MAX_HOST} characters", "bad_request")
-    given = {k: msg[k] for k in ("auto_digest", "auto_fill") if k in msg}
-    if any(not isinstance(v, bool) for v in given.values()):
-        raise HelperError("auto_digest and auto_fill must be true or false", "bad_request")
-    settings = _site_settings(path)
-    merged = {**_both(settings.get(host)), **given}
-    settings[host] = merged
-    path.parent.mkdir(parents=True, exist_ok=True)
-    _write_json(path, settings)
-    return {"host": host, **merged}
+    return {"settings": {h: _both(e) for h, e in _site_settings(path).items()}}

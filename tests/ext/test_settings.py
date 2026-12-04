@@ -134,3 +134,12 @@ def test_watchBehaviour_calls_now_and_on_change(page_for):
     p.evaluate("""async () => { await A.local.set('settings', __jc.settings.applyPatch(__jc.settings.DEFAULTS,
         {scope: 'site', host: 'a.com', patch: {fill: 'auto'}})); }""")
     assert p.evaluate("got[got.length - 1]") == ["auto", "focus"]
+
+
+def test_a_helper_without_the_old_settings_counts_as_migrated(page_for):
+    p = store_page(page_for)
+    new_store(p, "async () => { throw Object.assign(new Error('bad_request: unknown message type: site_settings'), {code: 'bad_request'}) }")
+    assert p.evaluate("st.all().migrated") is True                   # nothing to move over, ever: not asked again
+    p2 = store_page(page_for)
+    new_store(p2, "async () => { throw Object.assign(new Error('helper_disconnected: not connected'), {code: 'helper_disconnected'}) }")
+    assert p2.evaluate("st.all().migrated") is False                 # only not there yet: tried again later

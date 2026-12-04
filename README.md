@@ -31,11 +31,12 @@ guarantees matter (what gets clicked, what gets saved, what counts as a fact abo
 | | |
 |---|---|
 | **Posting digest** | Open a posting on LinkedIn, Indeed, Glassdoor or a company careers page and the side panel shows the essentials in seconds: title, company, location, work mode, salary, seniority, years required, stack, must-haves, nice-to-haves, restrictions and red flags. |
-| **Form autofill** | Fills text fields, dropdowns, comboboxes, radio groups, checkboxes and file uploads, across iframes, shadow DOM and multi-step forms (LinkedIn Easy Apply, Indeed Apply, Greenhouse, Lever, Ashby, Workday and similar). Hard widgets are handled by a Claude-planned fix confined to that one field. |
+| **Form filling, on your command** | Scan a form, see a suggested value for every field, then fill one field, the ones you tick, or all of them, from the side panel, from the icon beside each field, from a right-click, or with a keyboard shortcut. Works on text fields, dropdowns, comboboxes, radio groups, checkboxes and file uploads, across iframes, shadow DOM and multi-step forms (LinkedIn Easy Apply, Indeed Apply, Greenhouse, Lever, Ashby, Workday and similar). Hard widgets are handled by a Claude-planned fix confined to that one field. Stop, Pause and Undo work at any point. |
+| **Your way, per site** | Four presets (Manual, Assist, Auto, Off), set for every site or for one: Manual does nothing until you click; Auto reads, suggests and fills empty fields by itself. Rules keep a question untouched ("never fill") or always ask you, and whole kinds of question (equal opportunity, salary…) can stay unticked. Name, contact details and exact saved answers are suggested at once, without waiting for Claude. |
 | **Infer everything, mark it** | Every value is outlined by where it came from: **green** for facts you stated, **amber** for anything inferred or drafted (with the reason shown in the panel), **red** for what is left to you. Your own edits are never overwritten. |
 | **Tailored résumé** | Small, keyword-aware edits to the bullets, summary and skills of your master `.docx`, attached to the form as a PDF. Every change is listed in the panel and can be reverted one by one. |
 | **Cover letters** | Drafted from the posting and your profile when a form asks for one (under 250 words), fact-checked, and delivered as text or as a PDF. |
-| **Answers that learn** | The answers you submit are saved to your answers bank and reused for the same question on the next form. |
+| **Answers that learn** | The answers you submit are saved to your answers bank and reused for the same question on the next form. The **Answers** view lists them, with search, edit and delete. |
 | **Application record** | Detects your submit, confirms it from the confirmation page (or one click on **Mark applied**), and files the posting, digest, résumé, cover letter and answers sent under `applications/<job>/`. |
 | **My jobs** | A tracker in the panel for saved, in-progress and applied jobs, with outcomes (interview, offer, rejected, ghosted) and notes. It also keeps a CSV and an HTML dashboard up to date. |
 
@@ -45,6 +46,9 @@ These are enforced in code, not only in prompts, and they are covered by the tes
 
 - **You submit every application.** The extension never clicks Submit, Next or Continue, never ticks a
   consent box, and never touches a password field or a CAPTCHA.
+- **Nothing is written unasked.** The extension writes to a page only on your command, unless you put the
+  site in Auto. A value you typed is never replaced, and after a site reads your résumé you decide whose
+  values stay.
 - **No invented facts.** Facts about you come only from your profile, the answers you marked as
   factual, and your master résumé. The résumé and cover letter are fact-checked against those sources
   before you see them, and the check fails closed.
@@ -123,14 +127,15 @@ npm --prefix extension run build
 
 1. **Read.** Open a posting and the digest appears in the side panel. **Save** it to the tracker, or
    just click the site's Apply button.
-2. **Fill.** On the application form the panel shows "Applying for: *title* at *company*", fills the
-   form, and lists what it inferred, what it drafted and what it left for you. Answer those questions
-   in the panel and they go straight into the form.
+2. **Fill.** On the application form the panel shows "Applying for: *title* at *company*". Press
+   **Scan** to see a suggestion for every field, then fill one, the ones you tick, or all of them (in
+   Auto, empty fields are filled by themselves). The panel lists what it inferred, what it drafted and
+   what it left for you; answer those questions in the panel and they go straight into the form.
 3. **Review.** Check the tailored résumé's changes and the cover letter in the panel, and revert or
    regenerate anything.
 4. **Submit.** You press Submit. The application is recorded and the job moves to *applied*.
-5. **Track.** Use **My jobs** to set outcomes and add notes. Per-site switches turn automatic reading
-   or filling off for any site.
+5. **Track.** Use **Jobs** to set outcomes and add notes. **Settings** chooses a preset for every site
+   or for this one, the field icons and shortcuts, and which kinds of question stay untouched.
 
 ## Command line
 

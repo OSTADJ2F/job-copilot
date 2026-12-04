@@ -1,4 +1,5 @@
 import { applyPatch, clean, DEFAULTS, fromLegacy, resolve, type Behaviour, type Settings, type SettingsPatch } from "../shared/settings";
+import { toTabError } from "./util";
 
 /** A key-value storage area: chrome.storage.local or .session, or a fake in tests. `subscribe` hears every
  *  write, this store's own included. */
@@ -77,7 +78,13 @@ export class SettingsStore {
       this.s = { ...this.s, sites, migrated: true };
       this.fire();
       await this.local.set(KEY, this.s);
-    } catch { /* the helper is not there yet: retryMigration tries again */ }
+    } catch (e) {
+      // a helper that no longer has the old settings (bad_request: an unknown message): nothing will ever move over
+      if (toTabError(e).code !== "bad_request") return;   // else it is not there yet: retryMigration tries again
+      this.s = { ...this.s, migrated: true };
+      this.fire();
+      await this.local.set(KEY, this.s);
+    }
   }
 
   all(): Settings { return this.s; }

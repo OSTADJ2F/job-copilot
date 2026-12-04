@@ -1,5 +1,7 @@
 # Job Copilot: Browser Extension Design
 
+Amended by 2026-12-03-user-control-overhaul-design.md §13.
+
 Date: 2026-12-01. Replaces the search-and-fill workflow in
 `docs/superpowers/plans/2026-11-28-job-search-workflow.md`.
 
