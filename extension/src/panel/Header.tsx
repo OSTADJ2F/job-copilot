@@ -1,10 +1,10 @@
 import { useEffect, useState } from "preact/hooks";
 import { presetOf, type PresetName } from "../shared/settings";
-import { OPEN_STATUSES } from "../shared/status";
-import type { JobRow, PanelPush } from "../shared/types";
+import type { PanelPush } from "../shared/types";
 import { Button } from "../ui/components/Button";
 import { Menu, type MenuItem } from "../ui/components/Menu";
 import { Toggle } from "../ui/components/Toggle";
+import { JobPicker } from "./JobPicker";
 import type { PanelConnection } from "./store";
 
 const MODES: { preset: PresetName; label: string }[] = [
@@ -12,33 +12,6 @@ const MODES: { preset: PresetName; label: string }[] = [
   { preset: "off", label: "Off" },
 ];
 const MODE_LABEL: Record<PresetName | "custom", string> = { manual: "Manual", assist: "Assist", auto: "Auto", off: "Off", custom: "Custom" };
-
-const rowsOf = (r: unknown): JobRow[] => (Array.isArray((r as { jobs?: unknown })?.jobs) ? (r as { jobs: JobRow[] }).jobs : []);
-
-/** Apply for a different job: the user's open jobs other than this one. */
-function Picker({ tabId, current, conn, close }: { tabId: number; current: string; conn: PanelConnection; close: () => void }) {
-  const [rows, setRows] = useState<JobRow[] | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  useEffect(() => {
-    let live = true;
-    conn.call((rid) => ({ kind: "jobs_load", rid })).then((r) => { if (live) setRows(rowsOf(r)); },
-      (e: Error) => { if (live) setError(e.message); });
-    return () => { live = false; };
-  }, [tabId]);
-  const open = (rows ?? []).filter((j) => OPEN_STATUSES.includes(j.status) && j.key !== current);
-  return (
-    <div class="picker" role="group" aria-label="Apply for a different job">
-      {error ? <p class="error">Couldn't load your jobs: {error}</p>
-        : !rows ? <p class="muted">Loading…</p>
-        : !open.length ? <p class="muted">No other saved jobs.</p>
-        : <ul>{open.map((j) => (
-          <li><Button kind="ghost" onClick={() => { conn.send({ kind: "change_job", tabId, key: j.key }); close(); }}>
-            {`${j.company} — ${j.title}`}</Button> <span class="muted">({j.status})</span></li>
-        ))}</ul>}
-      <Button kind="ghost" onClick={close}>Cancel</Button>
-    </div>
-  );
-}
 
 export function Header({ push, conn }: { push: PanelPush; conn: PanelConnection }) {
   const [picking, setPicking] = useState(false);
@@ -67,7 +40,10 @@ export function Header({ push, conn }: { push: PanelPush; conn: PanelConnection 
           <Button kind="ghost" onClick={() => setPicking(!picking)}>Change</Button>
         </div>
       )}
-      {picking && job && tabId !== undefined && <Picker tabId={tabId} current={job.key} conn={conn} close={() => setPicking(false)} />}
+      {picking && job && tabId !== undefined && (
+        <JobPicker title="Apply for a different job" except={job.key} conn={conn} close={() => setPicking(false)}
+          pick={(j) => conn.send({ kind: "change_job", tabId, key: j.key })} />
+      )}
       {match && (
         <div class="head-row job">
           <span class="grow muted">Looks like: <strong>{match.title ?? "a saved job"}</strong>{match.company ? ` · ${match.company}` : ""}</span>

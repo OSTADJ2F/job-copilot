@@ -5,7 +5,8 @@ export interface MenuItem { label: string; checked?: boolean; disabled?: boolean
 
 /** A button that opens a list of actions. The arrow keys move through it; Escape, a pick or a click outside closes it,
  *  and the focus goes back to the button. */
-export function Menu({ label, items, children, title }: { label: string; items: MenuItem[]; title?: string; children?: ComponentChildren }) {
+export function Menu({ label, items, children, title, iconOnly }:
+  { label: string; items: MenuItem[]; title?: string; children?: ComponentChildren; iconOnly?: boolean }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLUListElement>(null);
@@ -31,7 +32,8 @@ export function Menu({ label, items, children, title }: { label: string; items: 
   };
   return (
     <div class="menu" onKeyDown={keys}>
-      <button type="button" class="btn btn-secondary" ref={trigger} aria-haspopup="menu" aria-expanded={open} title={title}
+      <button type="button" class={iconOnly ? "icon-btn" : "btn btn-secondary"} ref={trigger} aria-haspopup="menu"
+        aria-expanded={open} title={title ?? (iconOnly ? label : undefined)} aria-label={iconOnly ? label : undefined}
         onClick={() => setOpen(!open)}>{children ?? label}</button>
       {open && (
         <ul class="menu-list" role="menu" aria-label={label} ref={list}>

@@ -122,3 +122,20 @@ body { margin: 0; background: var(--bg); color: var(--fg); font: var(--t2) var(-
 .view { flex: 1; padding: var(--s3); overflow: auto; }
 .panel-head + .banner, #app > .banner { margin: var(--s2) var(--s3); }
 .dock { position: sticky; bottom: 0; background: var(--bg); }
+
+/* Documents dock */
+.dock-box { border-top: 1px solid var(--border); padding: var(--s2) var(--s3); background: var(--bg); }
+.dock-head { display: flex; align-items: center; gap: var(--s2); }
+.dock-toggle { border: 0; background: none; padding: 0; color: var(--fg); font: 600 var(--t2) var(--font); cursor: pointer; }
+.dock-job { font-size: var(--t1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tiles { display: grid; gap: var(--s2); margin-top: var(--s2); }
+.tile { display: flex; flex-direction: column; gap: var(--s1); padding: var(--s2); border: 1px solid var(--border);
+  border-radius: var(--r1); background: var(--surface); }
+.tile[draggable="true"] { cursor: grab; }
+.tile-title { display: flex; align-items: center; gap: var(--s1); font-weight: 600; }
+.tile-title .grow { flex: 1; }
+.tile-body { display: flex; flex-wrap: wrap; align-items: center; gap: var(--s2); font-size: var(--t2); }
+.tile-name { word-break: break-word; color: var(--accent); }
+.tile-meta { width: 100%; font-size: var(--t1); }
+.tile-actions { display: flex; align-items: center; gap: var(--s1); flex-wrap: wrap; }
+.dock-hint { margin: var(--s2) 0 0; font-size: var(--t1); }

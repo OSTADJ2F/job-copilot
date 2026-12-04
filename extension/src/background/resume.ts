@@ -291,6 +291,17 @@ export class Resumes {
     }
   }
 
+  /** The dock's Attach: the tailored résumé (or the master, `original`) into the tab's résumé field. It replaces a file
+   *  there only when that file is one the extension attached in this document; the user's own is kept. Null: the
+   *  page has no résumé field. */
+  attachDoc(tabId: number, original: boolean): Promise<AttachReply | null> {
+    const frames = this.deps.frames(tabId);
+    const field = frames && resumeFieldOf(unionFields(frames));
+    const doc = field && frames?.get(field.frame)?.doc;
+    const mine = !!field && doc !== undefined && this.tabs.get(tabId)?.attachedIn?.at === `${field.frame}:${doc}`;
+    return this.attachTab(tabId, { original, restore: true, snapshot: false, force: mine });
+  }
+
   /** Attaches the job's tailored résumé to the tab's résumé field now, putting back what a parser overwrote. */
   async attachNow(tabId: number): Promise<void> {
     await this.attachTab(tabId, { original: false, restore: true, snapshot: false, force: false });

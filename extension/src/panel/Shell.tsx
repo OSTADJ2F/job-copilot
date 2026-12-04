@@ -4,6 +4,7 @@ import { Banner } from "../ui/components/Banner";
 import { Button } from "../ui/components/Button";
 import { EmptyState } from "../ui/components/EmptyState";
 import { TextField } from "../ui/components/TextField";
+import { Dock } from "./dock/Dock";
 import { Header } from "./Header";
 import type { PanelConnection, PanelStore, View } from "./store";
 
@@ -61,7 +62,7 @@ export function Shell({ store, conn }: { store: PanelStore; conn: PanelConnectio
       <section id="view" class="view" role="tabpanel" aria-labelledby={`tab-${view}`}>
         {view === "page" ? <PageView /> : view === "jobs" ? <JobsView /> : view === "answers" ? <AnswersView /> : <SettingsView />}
       </section>
-      <div id="dock" class="dock" />
+      <div id="dock" class="dock"><Dock push={push} conn={conn} /></div>
     </main>
   );
 }

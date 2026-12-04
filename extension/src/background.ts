@@ -1,21 +1,22 @@
 import { Activity } from "./background/activity";
-import { Covers } from "./background/cover";
+import { coverFieldsOf, Covers } from "./background/cover";
+import { Documents } from "./background/documents";
 import { Pause, type PauseStore } from "./background/pause";
 import { Records } from "./background/record";
 import { RequestTracker } from "./background/requests";
-import { Resumes, type ResumeStatus } from "./background/resume";
+import { resumeFieldOf, Resumes, type ResumeStatus } from "./background/resume";
 import { areaFlagStore, Ledger } from "./background/ledger";
 import { Linking } from "./background/linking";
 import { Orchestrator } from "./background/orchestrator";
 import { chromeLocal, chromeSession, SettingsStore } from "./background/settings";
-import { hostOf, toTabError } from "./background/util";
+import { hostOf, toTabError, unionFields } from "./background/util";
 import {
   clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteApplyClick, noteOpener, openerPostingOf, patchState,
   postingOf, postingStarted, rememberPosting, requestKey, setState, tabIdsWithState, topCommitted,
 } from "./background/tabs";
 import {
   isClaudeModel, type ClaudeModel, type ContentMessage, type DigestResult, type FixRequest, type FrameCommand, type HelperResponse,
-  type ItemResult, type PageMessage, type PanelCommand, type PanelPush, type PanelReply, type PlanItem, type PostingRef,
+  type DocKind, type DocsView, type ItemResult, type PageMessage, type PanelCommand, type PanelPush, type PanelReply, type PlanItem, type PostingRef,
   type FieldEntry, type UserCommand,
 } from "./shared/types";
 
@@ -68,11 +69,11 @@ async function pushToPanels(): Promise<void> {
     const until = pause.until();
     let msg: PanelPush;
     if (id === undefined) {
-      msg = { state: null, connected };
+      msg = { state: null, connected, docs: documents.view(undefined) };
     } else {
       const host = noteHost(id, tab?.url);   // empty for a page that is not a web page: no settings, no Read button
       msg = { state: getState(id), connected, tabId: id, app: records.decorate(id, covers.decorate(id, resumes.decorate(id, orch.app(id)))),
-        form: orch.form(id), activity: activity.list(id), host, ...(host ? { behaviour: settings.behaviour(host) } : {}), paused: settings.paused(id) };
+        form: orch.form(id), activity: activity.list(id), docs: docsFor(id), host, ...(host ? { behaviour: settings.behaviour(host) } : {}), paused: settings.paused(id) };
     }
     if (until !== null) msg.pausedUntil = until;
     if (connected && model) msg.model = model;
@@ -85,6 +86,43 @@ function setConnected(value: boolean): void {
   connected = value;
   void pushToPanels();
 }
+
+// ---- the Documents dock ----------------------------------------------------
+
+/** The dock's view for a tab, with what the tab adds when it shows the tab's own job: which documents its form
+ *  holds (attached here), and which have a file field to attach to. */
+function docsFor(tabId: number): DocsView {
+  const v = documents.view(tabId);
+  const job = linking.job(tabId);
+  if (!v.own || !job) return v;
+  const fields = unionFields(ledger.frames(tabId) ?? new Map());
+  const resumeField = !!resumeFieldOf(fields), coverField = coverFieldsOf(fields).some((f) => f.kind === "file");
+  const used = resumes.used(tabId, job.job_id);
+  return { ...v, base: { ...v.base, inForm: used === "original", attach: resumeField },
+    tailored: { ...v.tailored, inForm: used === "tailored", attach: resumeField },
+    cover: { ...v.cover, inForm: covers.delivery(tabId, job.job_id) === "pdf", attach: coverField } };
+}
+
+/** The dock's Attach: the document into the tab's form, for the tab's job. */
+async function attachDoc(tabId: number, which: DocKind): Promise<void> {
+  const job = linking.job(tabId), frames = ledger.frames(tabId);
+  if (!job || !frames) return;
+  let reply;
+  if (which === "cover") {
+    const field = coverFieldsOf(unionFields(frames)).find((f) => f.kind === "file");
+    const doc = field && frames.get(field.frame)?.doc;
+    if (!field || doc === undefined) return;
+    // over a file only when it is the letter the extension attached here
+    reply = await resumes.attachCover(tabId, job.job_id, field, doc, covers.delivery(tabId, job.job_id) === "pdf");
+  } else {
+    reply = await resumes.attachDoc(tabId, which === "base");
+  }
+  if (reply?.ok) activity.add(tabId, `Attached "${reply.name ?? which}"`, "you clicked Attach");
+  void pushToPanels();
+}
+
+/** The jobs the open tabs are applying for. */
+const tabJobs = (): number[] => orch.tabIds().map((id) => linking.job(id)?.job_id).filter((j): j is number => j !== undefined);
 
 // ---- helper ---------------------------------------------------------------
 
@@ -114,7 +152,12 @@ function connect(): void {
     if (m.event) {
       const ev = m as { code?: unknown; reset_at?: unknown };
       if (ev.code === "usage_limit") pause.note(typeof ev.reset_at === "string" ? ev.reset_at : undefined);   // tailoring hit the limit
-      if (m.event === "resume_status") resumes.onStatus(m as ResumeStatus);
+      if (m.event === "resume_status") {
+        resumes.onStatus(m as ResumeStatus);
+        const jobId = (m as { job_id?: unknown }).job_id;
+        if (typeof jobId === "number") void documents.refresh(jobId);
+      }
+      if (m.event === "documents_changed") documents.refreshAll(tabJobs());
       for (const panel of panels.keys()) panel.postMessage(m);
     } else {
       tracker.receive(m);
@@ -129,7 +172,8 @@ function connect(): void {
     backoff = Math.min(backoff * 2, 30000);
   });
   ask("ping", {}).then(
-    () => { backoff = 2000; setConnected(true); void settings.retryMigration().catch(() => {}); askModel({ get: true }); },
+    () => { backoff = 2000; setConnected(true); void settings.retryMigration().catch(() => {}); askModel({ get: true });
+      documents.refreshAll(tabJobs()); },
     () => { /* the disconnect handler deals with it */ },
   );
 }
@@ -294,12 +338,23 @@ const covers = new Covers({
   changed: () => void pushToPanels(),
 });
 
+/** The documents the dock shows; the last job it showed is kept for a restarted worker. */
+const documents = new Documents({
+  ask, job: (tabId) => linking.job(tabId), changed: () => void pushToPanels(),
+  lastJob: {
+    get: async () => (await chrome.storage.session.get("docsLastJob")).docsLastJob as number | undefined,
+    set: async (jobId) => { await chrome.storage.session.set({ docsLastJob: jobId }); },
+  },
+});
+/** After a cover letter request: its PDF in data/upload is made current. */
+const coverDone = (tabId: number) => () => { const j = linking.job(tabId)?.job_id; if (j !== undefined) void documents.refresh(j); };
+
 const linking = new Linking({
   ask, ownPosting,
   openerPosting: openerPostingOf,   // what the opener showed when this tab opened, never a later posting
   prepare: (tabId) => behaviour(tabId).tailor === "auto",
   changed: () => void pushToPanels(),
-  linked: (tabId, job) => resumes.linked(tabId, job),
+  linked: (tabId, job) => { resumes.linked(tabId, job); void documents.refresh(job.job_id); },
   unlinked: (tabId) => records.dropSteps(tabId),
 });
 
@@ -441,9 +496,16 @@ chrome.runtime.onConnect.addListener((p) => {
     else if (c?.kind === "resume_revert") void resumes.revert(c.tabId, c.block_id);
     else if (c?.kind === "resume_retry") void resumes.retry(c.tabId);
     else if (c?.kind === "resume_original") void resumes.useOriginal(c.tabId);
-    else if (c?.kind === "cover_write") void covers.write(c.tabId);
-    else if (c?.kind === "cover_regenerate") void covers.regenerate(c.tabId);
-    else if (c?.kind === "cover_save" && typeof c.text === "string") void covers.save(c.tabId, c.text);
+    else if (c?.kind === "cover_write") void covers.write(c.tabId).then(coverDone(c.tabId));
+    else if (c?.kind === "cover_regenerate") void covers.regenerate(c.tabId).then(coverDone(c.tabId));
+    else if (c?.kind === "cover_save" && typeof c.text === "string") void covers.save(c.tabId, c.text).then(coverDone(c.tabId));
+    else if (c?.kind === "docs_load") {
+      if (c.pin !== undefined) documents.pin(typeof c.pin === "number" ? c.pin : null);
+      else documents.refreshAll(tabJobs());
+    }
+    else if (c?.kind === "doc_file") answerPanel(p, c.rid, documents.filePart(c.which, c.job_id, c.format, c.part));
+    else if (c?.kind === "doc_reveal") void documents.reveal(c.which, c.job_id).catch(() => { /* the panel shows nothing */ });
+    else if (c?.kind === "doc_attach") void attachDoc(c.tabId, c.which);
     else if (c?.kind === "jobs_load") answerPanel(p, c.rid, ask("jobs_list", {}));
     else if (c?.kind === "job_update") {
       const { job_id, status, note } = c;

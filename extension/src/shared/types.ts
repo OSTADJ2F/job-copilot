@@ -99,6 +99,25 @@ export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[]; run?:
   | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
   | { kind: "page_text" } | { kind: "read_page" }
   | { kind: "undo"; doc: string; items: { id: string; before: Field["value"] }[] };
+// ---- the Documents dock (spec §7.7)
+
+/** The dock's three files: the master résumé as a PDF, a job's tailored résumé, its cover letter. */
+export type DocKind = "base" | "tailored" | "cover";
+/** One of them, as the helper's `documents` says (path and name are its upload copy in data/upload). "unknown": not
+ *  heard from the helper yet. The tab decorates it: `inForm`, the form's field holds it (attached here); `attach`,
+ *  the form has a file field for it. */
+export interface DocView {
+  state: "ready" | "none" | "running" | "failed" | "unknown";
+  name?: string; path?: string; version?: string; bytes?: number; note?: string; error?: string;
+  inForm?: boolean; attach?: boolean;
+}
+/** The documents the dock shows: the job's (`jobId`, its `title` and `company` when known), and whether it is the
+ *  tab's own job (`own`: Tailor now and Write one act on it) or one the user pinned. */
+export interface DocsView {
+  jobId?: number; title?: string; company?: string; own?: boolean; pinned?: boolean; folder?: string;
+  base: DocView; tailored: DocView; cover: DocView;
+}
+
 /** A digested posting a form can be linked to. */
 export interface PostingRef { key: string; title?: string; company?: string; }
 /** The job a tab is applying for. */
@@ -196,6 +215,8 @@ export interface PanelPush {
   form?: FormView | null;
   /** What the extension did on the tab, newest first. */
   activity?: ActivityLine[];
+  /** The Documents dock: the base résumé, and the tailored résumé and cover letter of the job it shows. */
+  docs?: DocsView;
   /** Automatic reading is paused until this time (ms since the epoch): Claude's usage limit was reached. */
   pausedUntil?: number;
   /** The Claude model every task uses, once the helper has said (the helper's `model`). */
@@ -221,6 +242,11 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | { kind: "mark_applied"; tabId: number; job_id: number }
   | { kind: "cover_write" | "cover_regenerate"; tabId: number } | { kind: "cover_save"; tabId: number; text: string }
   | { kind: "jobs_load"; rid: number }
+  /** The dock: shows a job's documents (`pin`; null: the tab's job again) and asks the helper for them again. */
+  | { kind: "docs_load"; pin?: number | null }
+  | { kind: "doc_file"; rid: number; which: DocKind; job_id?: number; format: "pdf" | "docx"; part: number }
+  | { kind: "doc_reveal"; which: DocKind; job_id?: number }
+  | { kind: "doc_attach"; tabId: number; which: DocKind }
   | { kind: "job_update"; rid: number; job_id: number; status?: string; note?: string }
   | { kind: "job_mark_applied"; rid: number; job_id: number; key: string }
   | { kind: "model_set"; model: ClaudeModel }
