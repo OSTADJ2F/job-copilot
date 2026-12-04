@@ -272,3 +272,26 @@ def test_a_restarted_worker_hears_again_what_each_frame_shows(page_for, dom_bund
     n = p.evaluate("window.__contentSent.filter((m) => m.kind === 'signal').length")
     p.evaluate("__toContent({kind: 'resignal'})")
     p.wait_for_function("(n) => window.__contentSent.filter((m) => m.kind === 'signal').length > n", arg=n, timeout=3000)
+
+
+def test_an_embedded_form_follows_the_tab_sites_setting(browser, dom_bundle):
+    # a Lever form embedded in a company's careers page: the site the user set Off is the company's (the tab's)
+    ctx = browser.new_context()
+    top, embed = "https://careers.acme.example/jobs/1234", LEVER
+    body = (FIX / "forms" / "lever_apply.html").read_text(encoding="utf-8")
+    ctx.route(top, lambda r: r.fulfill(status=200, content_type="text/html",
+                                       body=f"<h1>Careers</h1><iframe src='{embed}' width=900 height=900></iframe>"))
+    ctx.route(embed, lambda r: r.fulfill(status=200, content_type="text/html", body=body))
+    try:
+        p = ctx.new_page()
+        p.goto(top)
+        p.add_script_tag(path=str(dom_bundle))
+        off = settings_for(p, "off", host="careers.acme.example")
+        f = p.frame(url=embed)
+        f.wait_for_load_state()
+        f.evaluate(CONTENT_CHROME, {"settings": off})
+        f.add_script_tag(path=str(dom_bundle.parent / "content.js"))
+        f.wait_for_timeout(1500)                                   # past the watcher's quiet time
+        assert f.evaluate("window.__msgs") == []
+    finally:
+        ctx.close()

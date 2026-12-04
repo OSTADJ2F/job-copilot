@@ -661,3 +661,11 @@ def test_a_next_step_in_manual_leaves_nothing_of_the_last_one(page_for):
     cmd(p, {"action": "scan"})
     cmd(p, {"action": "fill_all"})
     assert filled_ids(p) == [["0:7", "0:8"]]
+
+
+def test_a_badge_fill_on_an_off_site_reads_and_asks_nothing(page_for):
+    p = harness(page_for, "off")
+    show(p, 0, form(THREE))
+    before = kinds(p)
+    cmd(p, {"action": "fill", "ids": ["0:2"], "frame": 0})
+    assert kinds(p) == before and "scan" not in before and asks(p, "fill_plan") == []

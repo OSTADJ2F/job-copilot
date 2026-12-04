@@ -11,7 +11,7 @@ import { deepActive } from "./snapshot";
 import { renderLauncher, setLauncherUi } from "./overlay/launcher";
 import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
-import { watchBehaviour } from "./settings";
+import { siteHost, watchBehaviour } from "./settings";
 import { attachCommand, outlineCommand, restoreCommand, trackFilePicks, type Later } from "./upload";
 import { undoCommand } from "./undo";
 import { waitForPosting } from "./wait";
@@ -203,7 +203,7 @@ function start(): () => void {
 let stop: (() => void) | null = null;
 // The site's settings, at once and on every change (no reload): Off stops everything; postings are read by themselves
 // only when the site says so (the panel's Read this posting always works).
-watchBehaviour(location.hostname, (b, u) => {
+watchBehaviour(siteHost(), (b, u) => {
   enabled = b.enabled;
   ui = u;
   if (enabled) { setUi(u); setLauncherUi(u); } else renderLauncher(null, u, intentReply, launcherPos, hideLauncher);

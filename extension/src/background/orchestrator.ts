@@ -195,6 +195,7 @@ export class Orchestrator {
         return Promise.resolve();
       }
       case "fill":
+        if (!this.deps.behaviour(tabId).enabled) return Promise.resolve();   // an Off site: nothing read, nothing asked
         return this.enqueue(tabId, t, async () => {
           const ch = this.chain(t, { user: true, origin: "form", why });
           const ids = c.ids ?? [];
@@ -296,7 +297,7 @@ export class Orchestrator {
     const t = this.tab(tabId);
     const l = this.deps.ledger;
     const unknown = ids.filter((id) => !l.get(tabId, id));
-    if (!unknown.length) return Promise.resolve();
+    if (!unknown.length || !this.deps.behaviour(tabId).enabled) return Promise.resolve();
     return this.enqueue(tabId, t, () => this.scanIds(tabId, t, frame, unknown, this.chain(t, { user: true, origin: "form", why: "you asked for this field" })));
   }
 
