@@ -579,6 +579,9 @@ chrome.runtime.onConnect.addListener((p) => {
     else if (c?.kind === "doc_reveal") void documents.reveal(c.which, c.job_id).catch(() => { /* the panel shows nothing */ });
     else if (c?.kind === "doc_attach") void attachDoc(c.tabId, c.which);
     else if (c?.kind === "jobs_load") answerPanel(p, c.rid, ask("jobs_list", {}));
+    else if (c?.kind === "answers_load") answerPanel(p, c.rid, ask("answers_list", {}));
+    else if (c?.kind === "answer_update") answerPanel(p, c.rid, ask("answer_update", { q: c.q, scope: c.scope, answer: c.answer }));
+    else if (c?.kind === "answer_delete") answerPanel(p, c.rid, ask("answer_delete", { q: c.q, scope: c.scope }));
     else if (c?.kind === "job_update") {
       const { job_id, status, note } = c;
       answerPanel(p, c.rid, ask("job_update", { job_id, ...(status ? { status } : {}), ...(note ? { note } : {}) }).then((row) => {

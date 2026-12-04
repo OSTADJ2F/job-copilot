@@ -1,8 +1,8 @@
-import { EmptyState } from "../ui/components/EmptyState";
 import { Dock } from "./dock/Dock";
 import { FirstRun } from "./FirstRun";
 import { Header } from "./Header";
 import { Notices } from "./states";
+import { AnswersView } from "./views/AnswersView";
 import { JobsView } from "./views/JobsView";
 import { PageView } from "./views/PageView";
 import { SettingsView } from "./views/SettingsView";
@@ -13,8 +13,6 @@ const TABS: { view: View; label: string }[] = [
   { view: "settings", label: "Settings" },
 ];
 
-// The Answers view until Task 31 builds it.
-function AnswersView() { return <EmptyState title="Your answers">The answers you saved show here.</EmptyState>; }
 
 export function Shell({ store, conn }: { store: PanelStore; conn: PanelConnection }) {
   const { push, view } = store;
@@ -38,7 +36,7 @@ export function Shell({ store, conn }: { store: PanelStore; conn: PanelConnectio
         ))}
       </nav>
       <section id="view" class="view" role="tabpanel" aria-labelledby={`tab-${view}`}>
-        {view === "page" ? <PageView push={push} conn={conn} /> : view === "jobs" ? <JobsView conn={conn} /> : view === "answers" ? <AnswersView /> : <SettingsView push={push} conn={conn} />}
+        {view === "page" ? <PageView push={push} conn={conn} /> : view === "jobs" ? <JobsView conn={conn} /> : view === "answers" ? <AnswersView push={push} conn={conn} /> : <SettingsView push={push} conn={conn} />}
       </section>
       <div id="dock" class="dock"><Dock push={push} conn={conn} /></div>
     </main>

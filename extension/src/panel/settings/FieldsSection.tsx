@@ -1,9 +1,9 @@
 import { CATEGORIES, type Category, type Settings } from "../../shared/settings";
 import type { PanelCommand } from "../../shared/types";
-import { Button } from "../../ui/components/Button";
 import { Segmented } from "../../ui/components/Segmented";
 import { GROUPS } from "../cards/FormCard";
 import { Row, Section } from "./common";
+import { RuleList } from "./RuleList";
 
 const TITLE = Object.fromEntries(GROUPS.map((g) => [g.category, g.title])) as Record<Category, string>;
 
@@ -19,18 +19,7 @@ export function FieldsSection({ s, send }: { s: Settings; send: (c: PanelCommand
         </Row>
       ))}
       <h3>Questions with a rule</h3>
-      {!s.rules.length ? <p class="muted">None yet. "Never fill this question" in a field's menu adds one.</p> : (
-        <ul class="rules">
-          {s.rules.map((r) => (
-            <li>
-              <span class="grow">{r.label} <span class="muted">— {r.action === "never" ? "never fill" : "always ask"}
-                {r.site ? ` on ${r.site}` : " on every site"}</span></span>
-              <Button kind="ghost" onClick={() => send({ kind: "settings_patch",
-                patch: { scope: "rule", remove: { sig: r.sig, ...(r.site ? { site: r.site } : {}) } } })}>Remove</Button>
-            </li>
-          ))}
-        </ul>
-      )}
+      <RuleList rules={s.rules} send={send} />
     </Section>
   );
 }

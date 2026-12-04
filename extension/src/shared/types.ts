@@ -261,6 +261,11 @@ export const isClaudeModel = (v: unknown): v is ClaudeModel => v === "haiku" || 
 /** A job of the My jobs view (the helper's `jobs_list`). `key` is the job's dedupe key. */
 export interface JobRow { id: number; key: string; company: string; title: string; status: string; applied_at: string | null; url: string | null; }
 /** Background to panel: the answer to a panel command that carried a `rid`. */
+/** A saved answer's value: text, a list of texts (a multi-choice), or yes/no (a consent). */
+export type AnswerValue = string | string[] | boolean;
+/** One entry of the answers bank as the helper lists it (secrets never). */
+export interface AnswerRow { q: string; answer: AnswerValue; kind: "factual" | "freetext" | "eeo" | "consent"; scope: string;
+  source: "user" | "profile" | "model-approved" | "inferred"; options_seen: string[]; }
 export interface PanelReply { kind: "reply"; rid: number; ok: boolean; result?: unknown; error?: string; }
 /** Panel to background. */
 export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save"; key: string }
@@ -273,6 +278,10 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | { kind: "mark_applied"; tabId: number; job_id: number }
   | { kind: "cover_write" | "cover_regenerate"; tabId: number } | { kind: "cover_save"; tabId: number; text: string }
   | { kind: "jobs_load"; rid: number }
+  /** The Answers view: the answers bank (helper answers_list / answer_update / answer_delete). */
+  | { kind: "answers_load"; rid: number }
+  | { kind: "answer_update"; rid: number; q: string; scope: string; answer: AnswerValue }
+  | { kind: "answer_delete"; rid: number; q: string; scope: string }
   /** The dock: shows a job's documents (`pin`; null: the tab's job again) and asks the helper for them again. */
   | { kind: "docs_load"; pin?: number | null }
   | { kind: "doc_file"; rid: number; which: DocKind; job_id?: number; format: "pdf" | "docx"; part: number }
