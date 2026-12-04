@@ -635,3 +635,14 @@ def test_a_reload_of_the_same_application_keeps_its_flags(page_for):
     show(p, 0, form(THREE, doc="d1"))                               # the same job's form, reloaded
     cmd(p, {"action": "scan"})
     assert entries(p)["0:2"]["skipped"] is True
+
+
+def test_a_click_into_a_field_pauses_but_does_not_take_it(page_for):
+    p = harness(page_for, "auto")
+    p.evaluate("() => { window.__fillGate = new Promise((r) => { window.__openFill = r; }); }")
+    show(p, 0, form(THREE), wait=False)
+    p.evaluate("__until(() => __log.sent.some(([, , c]) => c.kind === 'fill'))")
+    p.evaluate("__orch.onActivity(7, 0, {kind: 'activity', doc: 'd0', id: '0:2', focus: true})")
+    assert len(sent(p, "abort")) == 1
+    p.evaluate("async () => { __openFill(); await __pending; }")
+    assert entries(p)["0:2"]["owner"] != "user"

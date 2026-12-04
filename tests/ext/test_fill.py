@@ -448,3 +448,18 @@ def test_activity_reports_user_typing_not_ours(page_for):
     assert len(acts) >= 1 and set(acts) == {by["Email"]["id"]}
     p.click("h1, h2, h3, p >> nth=0")                                        # a click outside any field: no report
     assert p.evaluate("window.__act.length") == len(acts)
+
+
+def test_a_click_into_a_text_field_is_not_an_edit(page_for):
+    # clicking (or tabbing) into a text field to read or select it leaves it the extension's to fill; typing takes it
+    p = page_for("lever_apply.html")
+    by = fields(p)
+    email = by["Email"]["id"]
+    p.evaluate("""() => { __jc.fill.trackUserEdits(); window.__act = [];
+      __jc.fill.watchActivity(document, (id, focus) => window.__act.push([id ?? null, !!focus])); }""")
+    p.click("input[name=email]")
+    assert p.evaluate("window.__act") == [[email, True]]            # still reported: a running fill pauses
+    assert not p.evaluate("(id) => __jc.fill.userEdited(id)", email)
+    p.keyboard.type("a")
+    assert p.evaluate("window.__act")[-1] == [email, False]
+    assert p.evaluate("(id) => __jc.fill.userEdited(id)", email)

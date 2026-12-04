@@ -336,7 +336,9 @@ export interface ScanReply { doc: string; frame: number; url: string; fields: Fi
 /** The page as linking needs it: no field is read. */
 export interface DescribeReply { doc: string; url: string; title: string; headings: string[]; text: string; jsonld: object[]; has_password: boolean; autofill?: boolean }
 /** Content to background: the user typed or clicked in the form (pause-when-typing, ownership). */
-export interface ActivityMessage { kind: "activity"; doc: string; id?: string }
+/** The user's key or click in the form. `focus`: only a click into a text field, which pauses a fill but leaves the
+ *  field the extension's (typing takes it). */
+export interface ActivityMessage { kind: "activity"; doc: string; id?: string; focus?: boolean }
 
 // ---- commands from the page and the panel (spec §8.1)
 

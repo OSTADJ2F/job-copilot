@@ -303,7 +303,7 @@ export class Orchestrator {
     const t = this.tabs.get(tabId);
     if (!t) return;
     const l = this.deps.ledger;
-    if (m.id) {
+    if (m.id && !m.focus) {
       const e = l.get(tabId, m.id);
       if (e && e.frame === frameId && e.doc === m.doc && e.owner !== "user") l.patch(tabId, e.id, { owner: "user" });
     }

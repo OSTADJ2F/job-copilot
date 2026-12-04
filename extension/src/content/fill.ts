@@ -1,6 +1,6 @@
 import type { Field, FillResult, FixAction, FixRequest, ItemResult, PlanItem, Source } from "../shared/types";
 import { ROUND_MS, runActions } from "./actions";
-import { currentValue, eventTarget, markTicked, notAnEdit, ownerOf, recordSet, tickedByUs, userOwns } from "./ownership";
+import { currentValue, eventTarget, markTicked, notAnEdit, onlyFocus, ownerOf, recordSet, tickedByUs, userOwns } from "./ownership";
 import { norm, optionLabel } from "./labels";
 import { outline, type OutlineColor } from "./mark";
 import { scopeOf } from "./scope";
@@ -296,12 +296,13 @@ async function applyOne(item: PlanItem, field: Field | undefined, ask: Ask | und
 /** Reports the user's trusted keydown or pointerdown in a form control or a tagged field (with its ID when it has
  *  one): pause-when-typing and ownership. Never our own clicks; Tab, modifier keys and Escape are moving around.
  *  Returns stop. */
-export function watchActivity(doc: Document, report: (id?: string) => void): () => void {
+export function watchActivity(doc: Document, report: (id?: string, focus?: boolean) => void): () => void {
   const on = (e: Event): void => {
     if (!e.isTrusted || inOurClick() || notAnEdit(e)) return;
     const { id, el } = eventTarget(e);
-    if (id) report(id);
-    else if (el) report();
+    const focus = onlyFocus(e);   // a click into a text field: a fill pauses, the field stays the extension's
+    if (id) report(id, focus);
+    else if (el) report(undefined, focus);
   };
   doc.addEventListener("keydown", on, true);
   doc.addEventListener("pointerdown", on, true);

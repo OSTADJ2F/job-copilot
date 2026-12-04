@@ -180,7 +180,7 @@ function start(): () => void {
   knowFrame();
   const stops = [
     watchForm(document, (s) => send({ kind: "signal", doc: DOC, ...s }), { ignore: isOurs }),
-    watchActivity(document, (id) => send({ kind: "activity", doc: DOC, ...(id ? { id } : {}) })),
+    watchActivity(document, (id, focus) => send({ kind: "activity", doc: DOC, ...(id ? { id } : {}), ...(focus ? { focus } : {}) })),
     watchSubmit((m) => {
       send({ kind: "submit", ...m });
       armChange((text) => send({ kind: "page_changed", text }));

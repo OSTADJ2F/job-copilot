@@ -7,7 +7,7 @@ import { fieldElement, groupMembers, inOurClick } from "./widgets";
  * Who a field's value belongs to (spec §5.3): the user's value always wins.
  *
  * The user's own edits, so a fill or refill leaves them alone. trackUserEdits (started at content-script load)
- * records trusted input, change, click and keydown events: by field ID once a snapshot tagged the field, and by
+ * records trusted input, change, click (not one into a text field) and keydown events: by field ID once a snapshot tagged the field, and by
  * element whenever, so an edit made before the first snapshot counts too (and its ID joins the edited ones when a
  * snapshot tags it). Tab, modifier keys and Escape don't count; events inside one of our own clicks are ours.
  */
@@ -52,6 +52,18 @@ function touchedBy(e: Event): Element | null {
 export function eventTarget(e: Event): { id: string | null; el: Element | null } {
   return { id: fieldOf(e), el: touchedBy(e) };
 }
+const NOT_TEXT = new Set(["checkbox", "radio", "file", "button", "submit", "reset", "image", "range", "color", "hidden"]);
+/** A control the user types into: clicking into one is moving the caret or reading it, not answering. */
+export function typedInto(el: Element | null): boolean {
+  if (!el) return false;
+  if (el instanceof HTMLTextAreaElement) return true;
+  if (el instanceof HTMLInputElement) return !NOT_TEXT.has(el.type);
+  if (el instanceof HTMLElement && el.isContentEditable) return true;
+  return ["textbox", "spinbutton"].includes(el.getAttribute("role") ?? "");
+}
+/** A pointer press that only puts the caret in a text field (spec §5.3 amended: typing takes a field, a click does not). */
+export const onlyFocus = (e: Event): boolean => (e.type === "pointerdown" || e.type === "click") && typedInto(touchedBy(e));
+
 /** Moving around, or the badge's own key (Alt+J opens a field's popover): not answering. */
 export const notAnEdit = (e: Event): boolean => e instanceof KeyboardEvent
   && (NOT_EDITS.has(e.key) || (e.altKey && !e.ctrlKey && !e.metaKey && (e.code === "KeyJ" || e.key === "j" || e.key === "J")));
@@ -61,7 +73,7 @@ export function trackUserEdits(): void {
   if (tracking) return;
   tracking = true;
   const note = (e: Event): void => {
-    if (!e.isTrusted || inOurClick() || notAnEdit(e)) return;
+    if (!e.isTrusted || inOurClick() || notAnEdit(e) || onlyFocus(e)) return;
     const id = fieldOf(e);
     if (id) edited.add(id);
     const el = touchedBy(e);
