@@ -8,6 +8,7 @@ import { resumeFieldOf, Resumes, type ResumeStatus } from "./background/resume";
 import { areaFlagStore, Ledger } from "./background/ledger";
 import { Linking } from "./background/linking";
 import { Marks } from "./background/marks";
+import { wireCommands } from "./background/commands";
 import { Orchestrator } from "./background/orchestrator";
 import { chromeLocal, chromeSession, SettingsStore } from "./background/settings";
 import { hostOf, toTabError, unionFields } from "./background/util";
@@ -421,6 +422,10 @@ async function onApplyClicked(tabId: number): Promise<void> {
  *  goes to the tab's form. */
 async function userCommand(tabId: number, c: UserCommand): Promise<void> {
   const host = hosts.get(tabId) ?? "";
+  // a field a frame tagged just now (a right-click, a badge) that no scan has read: read it before acting on it
+  if (c.frame !== undefined && c.ids?.length && c.action !== "fill" && c.ids.some((id) => !ledger.get(tabId, id))) {
+    await orch.learn(tabId, c.frame, c.ids);
+  }
   if (c.action === "pause_tab" || c.action === "unpause_tab") await settings.setPaused(tabId, c.action === "pause_tab");
   else if (c.action === "set_mode") { if (c.mode && host) await settings.patch({ scope: "preset", host, preset: c.mode }); }
   else if (c.action === "never" || c.action === "ask_always") {   // a rule for the field's question, from its badge
@@ -434,6 +439,25 @@ async function userCommand(tabId: number, c: UserCommand): Promise<void> {
   } else if (c.which && (c.action === "fill" || c.action === "attach")) await attachDoc(tabId, c.which);   // a file field's badge
   else await orch.command(tabId, c);
 }
+
+/** The field the keyboard focus is in: asked of every frame of the tab; only the focused one answers. */
+async function focusedField(tabId: number): Promise<{ frame: number; id: string } | null> {
+  for (const frame of orch.frameIds(tabId)) {
+    const id = await toFrame(tabId, frame, { kind: "focused_field" }).catch(() => null);
+    if (typeof id === "string" && id) return { frame, id };
+  }
+  return null;
+}
+
+wireCommands({
+  command: (tabId, c) => settingsReady.then(() => userCommand(tabId, c)),
+  focusedField,
+  contextField: async (tabId, frame) => { const r = await toFrame(tabId, frame, { kind: "context_field" }).catch(() => null);
+    return typeof r === "string" && r ? r : null; },
+  stop: (tabId) => orch.stopOrResume(tabId),
+  enabled: (tabId) => !!hosts.get(tabId) && behaviour(tabId).enabled && !settings.paused(tabId),
+  activeTab: async () => (await chrome.tabs.query({ active: true, lastFocusedWindow: true }))[0]?.id,
+});
 
 /** The panel's answer to a question: saved, and filled into the field's frame (the active tab of the panel's window
  *  when the panel names no tab). */

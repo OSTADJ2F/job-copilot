@@ -138,3 +138,110 @@ def test_manual_end_to_end(page_for, dom_bundle):
     assert p.evaluate("window.__local.settings.sites['jobs.lever.co'].fill") == "auto"
     p.evaluate("() => window.__panelSays({kind: 'settings_patch', patch: {scope: 'site', host: 'jobs.lever.co', patch: {enabled: false}}})")
     p.wait_for_function("window.__pushes.at(-1).behaviour.enabled === false")
+
+
+# ---- shortcuts and the right-click menu (Task 29)
+
+def joined(page_for, dom_bundle, preset="manual", **extra):
+    replies = {"ping": {"version": "x"}, "__preset": preset, "fill_plan": "computed", "link": {"found": False},
+               "start_application": {"job_id": 42, "title": "Backend Developer", "company": "Acme"},
+               "resume_diff": {"state": "ready", "changes": 0, "edits": [], "reorders": []},
+               "digest": {"key": "url:jobs.lever.co/acme/1234", "cached": False, "found": True,
+                          "digest": {"title": "Backend Developer", "company": "Acme"}}, **extra}
+    p = page_for("lever_apply.html", LEVER)
+    p.evaluate(FAKE_BACKGROUND_CHROME, replies)
+    p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
+    p.evaluate(JOIN)
+    p.add_script_tag(path=str(dom_bundle.parent / "content.js"))
+    p.evaluate(PANEL)
+    p.wait_for_function("window.__contentSent.some((m) => m.kind === 'signal' && m.form)", timeout=6000)
+    p.wait_for_function("window.__pushes.some((m) => m.form && m.form.found)")
+    return p
+
+
+def shortcut(p, name):
+    p.evaluate("(n) => window.__on.command[0](n, {id: 7})", name)
+
+
+def menu(p, item):
+    p.evaluate("(i) => window.__on.menu[0]({menuItemId: i, frameId: 0}, {id: 7})", item)
+
+
+def posted(p, kind):
+    return [m for m in p.evaluate("window.__posted") if m["type"] == kind]
+
+
+def test_the_menu_items_are_made_for_editable_fields(page_for, dom_bundle):
+    p = joined(page_for, dom_bundle)
+    assert [(m["id"], m["title"], m["contexts"]) for m in p.evaluate("window.__menus")] == [
+        ("jc-fill", "Fill this field", ["editable"]), ("jc-skip", "Skip this field", ["editable"]),
+        ("jc-never", "Never fill this question", ["editable"])]
+
+
+def test_scan_shortcut_sends_scan(page_for, dom_bundle):
+    p = joined(page_for, dom_bundle)
+    assert not p.evaluate("window.__pushes.at(-1).form.scanned")
+    shortcut(p, "scan-page")
+    p.wait_for_function("window.__pushes.at(-1).form.scanned && window.__pushes.at(-1).form.entries.length > 0")
+    assert p.input_value("input[name=name]") == ""                        # Manual: read, nothing written
+
+
+def test_fill_focused_uses_focused_field(page_for, dom_bundle):
+    p = joined(page_for, dom_bundle)
+    p.focus("input[name=email]")
+    shortcut(p, "fill-focused")
+    p.wait_for_function("document.querySelector('input[name=email]').value === 'v'")
+    assert p.input_value("input[name=name]") == ""                        # that field only
+    entries = p.evaluate("window.__pushes.at(-1).form.entries")
+    assert [e["label"] for e in entries if e["status"] == "filled"] == ["Email"]
+
+
+def test_stop_shortcut_toggles_stop_and_resume(page_for, dom_bundle):
+    p = joined(page_for, dom_bundle)
+    p.evaluate("() => window.__panelSays({kind: 'cmd', tabId: 7, action: 'scan'})")
+    p.wait_for_function("window.__pushes.at(-1).form.scanned")
+    # a fill held in flight: the frame's fill waits until __release
+    p.evaluate("""() => { const send = chrome.tabs.sendMessage; window.__gate = new Promise((r) => { window.__release = r; });
+      chrome.tabs.sendMessage = async (t, c, o) => { if (c.kind === 'fill') await window.__gate; return send(t, c, o); }; }""")
+    p.evaluate("""() => { const o = window.__pushes.at(-1).form.entries;
+      window.__panelSays({kind: 'cmd', tabId: 7, action: 'edit', ids: [o[0].id], value: 'Sam'});
+      window.__panelSays({kind: 'cmd', tabId: 7, action: 'fill', ids: [o[0].id]}); }""")
+    p.wait_for_function("window.__pushes.at(-1).form.run && window.__pushes.at(-1).form.run.kind === 'fill'")
+    shortcut(p, "stop")
+    p.wait_for_function("window.__pushes.at(-1).form.run && window.__pushes.at(-1).form.run.paused === true")
+    p.evaluate("window.__release()")
+    shortcut(p, "stop")                                                   # again: resume
+    p.wait_for_function("!window.__pushes.at(-1).form.run || !window.__pushes.at(-1).form.run.paused")
+
+
+def test_context_menu_fill_and_never(page_for, dom_bundle):
+    p = joined(page_for, dom_bundle)
+    p.click("input[name=email]", button="right")
+    menu(p, "jc-fill")
+    p.wait_for_function("document.querySelector('input[name=email]').value === 'v'")
+    p.click("input[name=phone]", button="right")
+    menu(p, "jc-never")
+    p.wait_for_function("(window.__local.settings.rules || []).length === 1")
+    (rule,) = p.evaluate("window.__local.settings.rules")
+    assert rule["action"] == "never" and "phone" in rule["label"].lower() and "site" not in rule
+    entries = {e["label"]: e for e in p.evaluate("window.__pushes.at(-1).form.entries")}
+    phone = next(e for k, e in entries.items() if "phone" in k.lower())
+    assert phone["skipped"] is True
+    p.click("input[name=name]", button="right")
+    menu(p, "jc-skip")
+    p.wait_for_function("""window.__pushes.at(-1).form.entries.some((e) => e.label.toLowerCase().includes('name') && e.skipped)""")
+
+
+def test_shortcuts_do_nothing_on_off_site(page_for, dom_bundle):
+    p = joined(page_for, dom_bundle)
+    p.evaluate("() => window.__panelSays({kind: 'settings_patch', patch: {scope: 'site', host: 'jobs.lever.co', patch: {enabled: false}}})")
+    p.wait_for_function("window.__pushes.at(-1).behaviour.enabled === false")
+    p.focus("input[name=email]")
+    n = len(p.evaluate("window.__toFrames"))
+    for name in ("scan-page", "fill-focused", "fill-selected", "stop"):
+        shortcut(p, name)
+    p.click("input[name=email]", button="right")
+    menu(p, "jc-fill")
+    p.wait_for_timeout(300)
+    assert p.evaluate("window.__toFrames").__len__() == n and p.input_value("input[name=email]") == ""
+    assert not p.evaluate("window.__pushes.at(-1).form && window.__pushes.at(-1).form.scanned")

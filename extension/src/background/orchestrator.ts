@@ -266,6 +266,36 @@ export class Orchestrator {
     });
   }
 
+  /** The Stop shortcut: a running fill pauses (Resume goes on with the rest), a paused one resumes; a scan or a suggest
+   *  stops. */
+  stopOrResume(tabId: number): Promise<void> {
+    const t = this.tabs.get(tabId);
+    const run = t?.run;
+    if (!t || !run) return Promise.resolve();
+    if (run.paused) return this.resume(tabId);
+    if (run.kind !== "fill") { this.stop(tabId); return Promise.resolve(); }
+    run.paused = true;
+    run.chain.stopped = true;
+    for (const f of run.frames) void this.deps.toFrame(tabId, f, { kind: "abort", run: run.id });
+    this.deps.log(tabId, "Paused filling", "you pressed the Stop shortcut");
+    this.deps.changed(tabId);
+    return Promise.resolve();
+  }
+
+  /** The frames of the tab that have said what they show (the top frame first). */
+  frameIds(tabId: number): number[] {
+    return [...new Set([0, ...(this.tabs.get(tabId)?.signals.keys() ?? [])])];
+  }
+
+  /** Fields a frame tagged that the ledger does not know yet (a right-click, the focused field): read them now. */
+  learn(tabId: number, frame: number, ids: string[]): Promise<void> {
+    const t = this.tab(tabId);
+    const l = this.deps.ledger;
+    const unknown = ids.filter((id) => !l.get(tabId, id));
+    if (!unknown.length) return Promise.resolve();
+    return this.enqueue(tabId, t, () => this.scanIds(tabId, t, frame, unknown, this.chain(t, { user: true, origin: "form", why: "you asked for this field" })));
+  }
+
   /** The user typed or clicked in the form: that field is theirs; a fill running now pauses (pauseWhenTyping). */
   onActivity(tabId: number, frameId: number, m: ActivityMessage): void {
     const t = this.tabs.get(tabId);

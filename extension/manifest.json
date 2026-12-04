@@ -8,7 +8,8 @@
     "nativeMessaging",
     "storage",
     "tabs",
-    "webNavigation"
+    "webNavigation",
+    "contextMenus"
   ],
   "host_permissions": [
     "<all_urls>"
@@ -42,6 +43,32 @@
     "16": "icon-16.png",
     "48": "icon-48.png",
     "128": "icon-128.png"
+  },
+  "commands": {
+    "scan-page": {
+      "suggested_key": {
+        "default": "Alt+Shift+S"
+      },
+      "description": "Scan this page"
+    },
+    "fill-focused": {
+      "suggested_key": {
+        "default": "Alt+Shift+F"
+      },
+      "description": "Fill the focused field"
+    },
+    "fill-selected": {
+      "suggested_key": {
+        "default": "Alt+Shift+A"
+      },
+      "description": "Fill the selected fields"
+    },
+    "stop": {
+      "suggested_key": {
+        "default": "Alt+Shift+X"
+      },
+      "description": "Stop, or resume a stopped fill"
+    }
   },
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAw74bbIL5BGuZ27/WTl2WehvJzzLB6a+EdAtO+bR0t1TglKbk12US4TfYUXnl+ltktv5DRie7k4+nPJ09DOY3NrbpvO5/4qksMtp95MOeOIWvuG9+M5PUQ+EVk+TWABOp3oIY+BPralF3XQS+8qcyM5S2F3gmTD7DhdxcEHVpB/voWqPfDkoDdqwv899VwJpm2GC65AEAXcIazrx2aoQhVvn2AIYO3zXSiligdeEH+9CRhVod3DCh3STMAJQW2mZ5pnpN7KP9sJi3oSQVCDq7U5lXN3EmHlUJKkGDvMTv9SpyOnkFd6jZDTSSdMVrxvpU6awW1U7J2sPZb9Ev/OrDYQIDAQAB"
 }

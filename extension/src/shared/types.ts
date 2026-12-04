@@ -101,7 +101,9 @@ export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[]; run?:
   | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
   | { kind: "page_text" } | { kind: "read_page" }
   | { kind: "undo"; doc: string; items: { id: string; before: Field["value"] }[] }
-  | MarksCommand | { kind: "launcher"; state: LauncherState | null };
+  | MarksCommand | { kind: "launcher"; state: LauncherState | null }
+  /** The field the focus is in, or the one last right-clicked: its ID (tagged now if needed), null if none. */
+  | { kind: "focused_field" } | { kind: "context_field" };
 /** What the page's launcher shows (spec §6.2), for the top frame. */
 export interface LauncherState {
   /** The site is on, and this tab is not paused. */

@@ -6,7 +6,8 @@ import { settled, watchApplyClicks } from "./settle";
 import { abortRun, applyItems, DOC, watchActivity } from "./fill";
 import { describeCommand, scanCommand } from "./scan";
 import { isOurs } from "./overlay";
-import { renderMarks, setFrame, setUi, startBadges } from "./overlay/badge";
+import { fieldIdOf, fieldOf, renderMarks, setFrame, setUi, startBadges } from "./overlay/badge";
+import { deepActive } from "./snapshot";
 import { renderLauncher, setLauncherUi } from "./overlay/launcher";
 import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
@@ -93,6 +94,9 @@ const filePart = (req: FileRequest): Promise<FileReply | null> =>
 
 trackUserEdits();
 trackFilePicks();
+/** The field the user last right-clicked (the right-click menu acts on it). */
+let rightClicked: HTMLElement | null = null;
+document.addEventListener("contextmenu", (e) => { rightClicked = fieldOf(e.composedPath()[0] ?? e.target); }, true);
 // Reads (scans) and fills take turns.
 let lock: Promise<unknown> = Promise.resolve();
 const turn = <T>(work: () => Promise<T>): Promise<T> => { const r = lock.then(work); lock = r.catch(() => undefined); return r; };
@@ -143,6 +147,16 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
     if (enabled && m.doc === DOC) renderMarks(m.entries, ui, intent, m.docs, !!m.choosing);
     reply(true);
     return undefined;
+  }
+  if (m?.kind === "focused_field") {   // the Fill-the-focused-field shortcut: only the frame that has the focus answers
+    const f = enabled && document.hasFocus() ? fieldOf(deepActive(document)) : null;
+    (f ? fieldIdOf(f) : Promise.resolve(null)).then(reply, () => reply(null));
+    return true;
+  }
+  if (m?.kind === "context_field") {   // the right-click menu's field
+    const f = enabled ? rightClicked : null;
+    (f && f.isConnected ? fieldIdOf(f) : Promise.resolve(null)).then(reply, () => reply(null));
+    return true;
   }
   if (m?.kind === "launcher") {   // the top frame's launcher
     renderLauncher(enabled ? m.state : null, ui, intentReply, launcherPos, hideLauncher);

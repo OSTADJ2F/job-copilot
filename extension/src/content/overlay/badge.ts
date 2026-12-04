@@ -84,6 +84,9 @@ async function tag(el: HTMLElement): Promise<string | null> {
   return fields[0]?.id ?? idOf(el);
 }
 
+/** A field's ID, tagging it now when no scan has read it (the shortcuts and the right-click menu). */
+export const fieldIdOf = (el: HTMLElement): Promise<string | null> => tag(el);
+
 /** An intent for a field, tagging it first when it has no ID yet. */
 async function intentFor(el: HTMLElement | null, i: Omit<Intent, "id">, id?: string | null): Promise<void> {
   const fid = id ?? (el ? await tag(el) : null);
