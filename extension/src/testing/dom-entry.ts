@@ -14,7 +14,7 @@ import * as panelJobs from "../panel/jobs";
 import * as panelSite from "../panel/site";
 import * as status from "../shared/status";
 import * as bgPause from "../background/pause";
-import * as bgSites from "../background/sites";
+import * as bgUtil from "../background/util";
 import * as panelResume from "../panel/resume";
 import * as snapshot from "../content/snapshot";
 import * as submit from "../content/submit";
@@ -37,6 +37,6 @@ import * as contentSettings from "../content/settings";
 
 const { isInFlight, requestKey } = tabs;
 (window as any).__jc = {
-  actions, ownership, settings, sig, ledger, policy, linking, bgSettings, contentSettings, orch, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, settle, watcher, scan, snapshot, submit, tabs, upload, RequestTracker,
+  actions, ownership, settings, sig, ledger, policy, linking, bgSettings, contentSettings, orch, bgCover, bgPause, bgRecord, bgResume, bgUtil, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, settle, watcher, scan, snapshot, submit, tabs, upload, RequestTracker,
   waitForPosting, isInFlight, requestKey,
 };

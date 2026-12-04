@@ -1,7 +1,7 @@
 import type { Behaviour } from "../shared/settings";
 import { APPLIED_STATUSES } from "../shared/status";
 import type {
-  ActivityMessage, AnswerOutcome, AnswerRequest, AppJob, AppView, DescribeReply, FieldEntry, FixAction, FixRequest, FormView,
+  ActivityMessage, AnswerOutcome, AnswerRequest, AppJob, AppView, DescribeReply, Field, FieldEntry, FixAction, FixRequest, FormView,
   FrameCommand, FrameForm, ItemResult, PlanItem, RunView, ScanReply, SignalMessage, Source, TabError, UserCommand,
 } from "../shared/types";
 import { isCoverField } from "./cover-fields";
@@ -291,13 +291,15 @@ export class Orchestrator {
     return r;
   }
 
-  /** The tab read another posting: it links again, and what was suggested is asked again for the job it links to. */
+  /** The tab read another posting: it links again, and what was suggested is asked again for the job it links to. An
+   *  application that had not started only matches again: it starts at the user's first action (or with scan auto). */
   relink(tabId: number): Promise<void> {
+    const started = !!this.deps.linking.job(tabId);
     this.deps.linking.relink(tabId);
-    return this.resuggest(tabId, false, "another posting was read");
+    return this.resuggest(tabId, false, "another posting was read", started);
   }
 
-  private resuggest(tabId: number, user: boolean, why: string): Promise<void> {
+  private resuggest(tabId: number, user: boolean, why: string, started = true): Promise<void> {
     const t = this.tabs.get(tabId);
     if (!t) return Promise.resolve();
     if (t.chain) t.chain.stopped = true;   // a suggest in flight is for the old job
@@ -314,6 +316,10 @@ export class Orchestrator {
       if (![...t.signals.values()].some((s) => s.form)) return;   // no form now: the next one links
       // the tab links again at once (its header, résumé and record follow the new job), then asks what is left
       const b = this.deps.behaviour(tabId);
+      if (!user && !started && b.scan !== "auto") {   // not started: a match changes nothing
+        if (t.page) await this.deps.linking.match(tabId, t.page).catch(() => null);
+        return;
+      }
       try {
         if (!await this.deps.linking.start(tabId, t.page ?? NO_PAGE, user || b.scan === "auto")) t.unlinked = true;
       } catch (e) {
@@ -333,6 +339,30 @@ export class Orchestrator {
     this.tabs.delete(tabId);
     this.deps.ledger.remove(tabId);
     this.deps.linking.remove(tabId);
+  }
+
+  /** The user's submit in a frame. The fields its passive scan read that the ledger has not seen go in (an application
+   *  filled by hand, never scanned), before anything is awaited: the record finds the document at once. Then the
+   *  application starts, if it has not, without tailoring (it is sent) and with a digest of the page when nothing
+   *  matches. Resolves with the tab's job (null: none). */
+  async submitted(tabId: number, frameId: number, m: { doc: string; url: string; scanned?: Field[] }): Promise<AppJob | null> {
+    const t = this.tab(tabId);
+    const l = this.deps.ledger;
+    if (m.scanned?.length) {
+      let prev = l.frames(tabId)?.get(frameId);
+      if (prev && prev.doc !== m.doc) { l.dropFrame(tabId, frameId); prev = undefined; }
+      const known = new Set(prev?.fields.map((f) => f.id) ?? []);
+      const unseen = m.scanned.filter((f) => !known.has(f.id));
+      if (unseen.length) {
+        const base = prev ?? { title: "", headings: [], text: "", jsonld: [], has_password: false };
+        l.upsert(tabId, { ...base, doc: m.doc, frame: frameId, url: m.url, fields: unseen }, "fresh");
+        this.deps.changed(tabId);
+      }
+    }
+    const job = this.deps.linking.job(tabId);
+    if (job) return job;
+    if (!t.page) await this.describe(tabId, t);
+    return this.deps.linking.start(tabId, t.page ?? NO_PAGE, true, false).catch(() => null);
   }
 
   /** Changes the tab's panel view outside a run (fields put back after a résumé parser), until the tab navigates. */

@@ -317,7 +317,8 @@ FAKE_CHROME = """(chunks) => { window.__msgs = []; window.__listeners = [];
       if (m.kind === 'file') return Promise.resolve({ ok: true, name: 'Sam Rivera - Resume.pdf', mime: 'application/pdf',
         part: m.part, parts: chunks.length, b64: chunks[m.part] });
       return Promise.resolve(undefined); },
-    onMessage: { addListener: (f) => window.__listeners.push(f) } } }; }"""
+    onMessage: { addListener: (f) => window.__listeners.push(f) } },
+    storage: { local: { get: async () => ({}) }, onChanged: { addListener: () => {} } } }; }"""
 COMMAND = "([cmd]) => new Promise((reply) => window.__listeners[0](cmd, {}, reply))"
 
 

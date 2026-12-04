@@ -1,4 +1,4 @@
-import type { Category } from "./settings";
+import type { Behaviour, Category, PresetName, SettingsPatch } from "./settings";
 export type FieldKind = "text"|"textarea"|"email"|"tel"|"number"|"date"|"select"|"radio"|"checkbox_group"|"checkbox"|"file"|"combobox"|"contenteditable";
 export interface Field { id: string; frame: number; kind: FieldKind; label: string; section?: string; help?: string;
   required: boolean; value: string | string[] | boolean | null; maxlength?: number; options?: string[]; accept?: string; }
@@ -53,6 +53,9 @@ export interface CapturedField { label: string; kind: FieldKind; source?: Source
  *  `held`: no tagged field is left on the page (a review step), but this document held some: the steps before count. */
 export interface SubmitMessage {
   kind: "submit"; doc: string; url: string; values: Record<string, unknown>; fields: Record<string, CapturedField>; held?: boolean;
+  /** Every field of the document as a passive scan read it at the click (none is probed): an application filled by
+   *  hand, never scanned, is recorded too. */
+  scanned?: Field[];
 }
 /** Content (any frame) to background: the user clicked Next or Continue on a multi-step form; what this step held
  *  (read only, as a submit's capture is). Never a submit. */
@@ -71,7 +74,7 @@ export type FileReply = ({ ok: true } & FilePart) | { ok: false; error: string }
  *  the attach command had replied (a slow parser). */
 export interface RestoredMessage { kind: "restored"; doc: string; restored: AttachReply["restored"]; }
 /** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
-export type ContentMessage = PageMessage | SignalMessage | ActivityMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
+export type ContentMessage = PageMessage | SignalMessage | ActivityMessage | IntentMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
   | ({ kind: "field_fix" } & FixRequest) | FileRequest | RestoredMessage | SubmitMessage | StepMessage | PageChangedMessage;
 /** Background to a frame: attach the job's résumé (the tailored one, or the master with `original`) to file field
  *  `id` of document `doc`. `restore`: then put back the fields the site's parser overwrote; `snapshot`: reply with
@@ -183,8 +186,11 @@ export interface ResumeView {
 /** Background to panel, over the port named "panel": the active tab of the panel's window. */
 export interface PanelPush {
   state: TabState | null; connected: boolean; tabId?: number; app?: AppView | null;
-  /** The active tab's host (none for a page without one), and its per-site settings. */
-  host?: string; site?: SiteSettings;
+  /** The active tab's host (none for a page without one), what the extension may do there, and whether the user
+   *  paused the tab. */
+  host?: string; behaviour?: Behaviour; paused?: boolean;
+  /** The tab's form: what the frames signal and what the ledger holds. */
+  form?: FormView | null;
   /** Automatic reading is paused until this time (ms since the epoch): Claude's usage limit was reached. */
   pausedUntil?: number;
   /** The Claude model every task uses, once the helper has said (the helper's `model`). */
@@ -197,13 +203,13 @@ export const isClaudeModel = (v: unknown): v is ClaudeModel => v === "haiku" || 
 
 /** A job of the My jobs view (the helper's `jobs_list`). `key` is the job's dedupe key. */
 export interface JobRow { id: number; key: string; company: string; title: string; status: string; applied_at: string | null; url: string | null; }
-/** What the user turned on for one site (both on by default). */
-export interface SiteSettings { auto_digest: boolean; auto_fill: boolean; }
 /** Background to panel: the answer to a panel command that carried a `rid`. */
 export interface PanelReply { kind: "reply"; rid: number; ok: boolean; result?: unknown; error?: string; }
 /** Panel to background. */
 export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save"; key: string }
-  | { kind: "scroll_to"; tabId: number; frame: number; id: string } | { kind: "fill"; tabId: number }
+  | { kind: "scroll_to"; tabId: number; frame: number; id: string }
+  | ({ kind: "cmd"; tabId: number } & UserCommand)
+  | { kind: "settings_patch"; patch: SettingsPatch }
   | ({ kind: "answer"; tabId?: number } & AnswerRequest)
   | { kind: "resume_compare" | "resume_retry" | "resume_original"; tabId: number }
   | { kind: "resume_revert"; tabId: number; block_id: string }
@@ -212,7 +218,6 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | { kind: "jobs_load"; rid: number }
   | { kind: "job_update"; rid: number; job_id: number; status?: string; note?: string }
   | { kind: "job_mark_applied"; rid: number; job_id: number; key: string }
-  | { kind: "settings_set"; host: string; auto_digest?: boolean; auto_fill?: boolean }
   | { kind: "model_set"; model: ClaudeModel }
   | { kind: "change_job"; tabId: number; key: string }
   | { kind: "read_posting"; tabId: number };
@@ -257,8 +262,10 @@ export interface ActivityMessage { kind: "activity"; doc: string; id?: string }
 export type IntentAction = "scan" | "scan_fresh" | "suggest" | "fill" | "fill_selected" | "fill_all" | "skip" | "include"
   | "select" | "unselect" | "undo" | "undo_last" | "stop" | "resume" | "never" | "ask_always"
   | "pause_tab" | "unpause_tab" | "set_mode" | "open_panel" | "choose_on" | "choose_off";
+/** Content (a field's badge, the launcher; any frame) to background: what the user asked for on the page. */
+export interface IntentMessage { kind: "intent"; doc: string; action: IntentAction; id?: string; mode?: PresetName; which?: UserCommand["which"] }
 /** A user command, from the panel (PanelCommand {kind: "cmd", tabId} & UserCommand) or from a page intent. */
 export interface UserCommand {
   action: IntentAction | "edit" | "attach"; ids?: string[]; value?: Value; replaceSite?: boolean;
-  mode?: import("./settings").PresetName; which?: "base" | "tailored" | "cover";
+  mode?: PresetName; which?: "base" | "tailored" | "cover";
 }

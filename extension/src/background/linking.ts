@@ -53,9 +53,10 @@ export class Linking {
     return ref;
   }
 
-  /** start_application for the match (with `prepare`); with no match and `allowDigest`, a digest of the page first.
+  /** start_application for the match (with `prepare`, else as deps.prepare says); with no match and `allowDigest`, a
+   *  digest of the page first.
    *  One start per tab at a time; a relink meanwhile drops it (null). Throws the helper's error. */
-  start(tabId: number, page: DescribeReply, allowDigest: boolean): Promise<AppJob | null> {
+  start(tabId: number, page: DescribeReply, allowDigest: boolean, prepare?: boolean): Promise<AppJob | null> {
     const t = this.tab(tabId);
     if (t.job) return Promise.resolve(t.job);
     if (t.starting?.gen === t.gen) return t.starting.done;
@@ -64,7 +65,7 @@ export class Linking {
       let ref = t.match === undefined ? await this.match(tabId, page) : t.match;
       if (!ref && allowDigest) ref = await this.digestPage(page);
       if (!ref || gen !== t.gen) return null;
-      const s = await this.startKey(ref.key, this.deps.prepare(tabId));
+      const s = await this.startKey(ref.key, prepare ?? this.deps.prepare(tabId));
       if (gen !== t.gen) return null;
       const job: AppJob = { job_id: s.job_id, key: ref.key, title: s.title ?? ref.title, company: s.company ?? ref.company,
         ...(s.status ? { status: s.status } : {}) };

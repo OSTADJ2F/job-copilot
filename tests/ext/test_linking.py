@@ -53,7 +53,7 @@ def test_a_top_frame_navigation_on_a_shared_host_relinks_only_for_another_compan
 # ---- a posting skipped while automatic reading is off or paused (R48 a)
 
 URL1, URL2 = "https://jobs.example.test/view/1", "https://jobs.example.test/view/2"
-OFF = {"site_settings": {"settings": {"jobs.example.test": {"auto_digest": False, "auto_fill": True}}}}
+OFF = {"__sitePatch": {"jobs.example.test": {"postings": "manual"}}}   # the site's postings are read only when asked
 
 
 def background(page_for, dom_bundle, replies):
@@ -83,7 +83,7 @@ def pause_for(p, seconds):
     p.wait_for_function("window.__pushes.at(-1).pausedUntil")
 
 
-def test_a_posting_skipped_with_auto_digest_off_forgets_the_tabs_old_one(page_for, dom_bundle):
+def test_a_posting_skipped_while_the_site_reads_postings_only_when_asked_forgets_the_tabs_old_one(page_for, dom_bundle):
     # a job board's search page, read by hand for job 1 and applied to; then the user selects job 2 (an SPA URL change)
     p = background(page_for, dom_bundle, OFF | {
         "digest": {"byUrl": {URL1: digest_of("url:1")}}, "link": {"found": True, "key": "url:2"},
@@ -94,7 +94,7 @@ def test_a_posting_skipped_with_auto_digest_off_forgets_the_tabs_old_one(page_fo
     p.evaluate(SAY, [form(0, [fld("0:0", "Name")]) | {"url": URL1}, 0])     # Easy Apply for job 1
     p.wait_for_function("window.__posted.some((m) => m.type === 'fill_plan')")
     p.evaluate(SAY, [form(0, []) | {"url": URL1}, 0])                       # the dialog closes
-    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (auto-digest off)
+    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (postings only when asked)
     p.evaluate(SAY, [form(0, [fld("0:5", "Phone")]) | {"url": URL2}, 0])     # Easy Apply for job 2
     p.wait_for_function("window.__posted.filter((m) => m.type === 'fill_plan').length === 2")
     assert [m["url"] for m in posted(p, "digest")] == [URL1]
@@ -120,12 +120,12 @@ def test_a_posting_skipped_while_paused_links_nothing_rather_than_the_old_job(pa
     assert len(posted(p, "fill_plan")) == 1                                 # never planned for job 1's job
 
 
-def test_a_skipped_posting_is_read_once_auto_digest_is_turned_on(page_for, dom_bundle):
+def test_a_skipped_posting_is_read_once_the_site_reads_postings_by_itself(page_for, dom_bundle):
     p = background(page_for, dom_bundle, OFF | {"digest": digest_of("url:1")})
     p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
     p.wait_for_timeout(150)
     assert posted(p, "digest") == []
-    p.evaluate("() => window.__panelSays({kind: 'settings_set', host: 'jobs.example.test', auto_digest: true})")
+    p.evaluate("() => window.__panelSays({kind: 'settings_patch', patch: {scope: 'site', host: 'jobs.example.test', patch: {postings: 'auto'}}})")
     p.wait_for_function("window.__posted.some((m) => m.type === 'digest')", timeout=3000)
     assert [m["url"] for m in posted(p, "digest")] == [URL1]
 
@@ -134,7 +134,7 @@ def test_a_skipped_posting_is_not_read_after_the_tab_moved_on(page_for, dom_bund
     p = background(page_for, dom_bundle, OFF | {"digest": digest_of("url:1")})
     p.evaluate(SAY, [PAGE | {"url": URL1}, 0])
     p.evaluate("() => window.__on.updated[0](7, {url: 'https://jobs.example.test/view/3'})")
-    p.evaluate("() => window.__panelSays({kind: 'settings_set', host: 'jobs.example.test', auto_digest: true})")
+    p.evaluate("() => window.__panelSays({kind: 'settings_patch', patch: {scope: 'site', host: 'jobs.example.test', patch: {postings: 'auto'}}})")
     p.wait_for_timeout(300)
     assert posted(p, "digest") == []
 
@@ -249,7 +249,7 @@ def test_a_digest_in_flight_when_another_posting_is_skipped_is_not_remembered(pa
     p.evaluate("() => window.__panelSays({kind: 'read_posting', tabId: 7})")   # Read this posting (auto-digest off)
     p.wait_for_function("window.__posted.some((m) => m.type === 'digest')")
     p.evaluate("(u) => window.__on.updated[0](7, {url: u})", URL2)          # the user selects job 2 (an SPA URL change)
-    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (auto-digest off)
+    p.evaluate(SAY, [PAGE | {"url": URL2}, 0])                              # job 2: not read (postings only when asked)
     p.wait_for_timeout(1200)                                                # job 1's digest comes back
     assert next_form_links_to(p, URL2) == 43
     assert [m["key"] for m in posted(p, "start_application")] == ["url:2"]

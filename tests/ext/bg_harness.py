@@ -30,7 +30,9 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
     {scope: 'defaults', patch: {pageChanges: 'fill', ...(replies.__behaviour || {})}}), ...(window.__local || {}) };
   for (const [host, preset] of Object.entries(replies.__sites || {}))   // a preset per site
     window.__local.settings = S.applyPatch(window.__local.settings, {scope: 'preset', host, preset});
-  window.__local.settings.migrated = true;
+  for (const [host, patch] of Object.entries(replies.__sitePatch || {}))   // switches per site
+    window.__local.settings = S.applyPatch(window.__local.settings, {scope: 'site', host, patch});
+  window.__local.settings.migrated = !replies.__unmigrated;   // __unmigrated: the old site settings move over at start
   window.chrome = {
     runtime: { onMessage: on('message'), onConnect: on('connect'), lastError: undefined, id: 'jcext',
       getURL: (path) => 'chrome-extension://jcext/' + path,

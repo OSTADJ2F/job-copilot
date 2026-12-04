@@ -11,3 +11,11 @@ export function toTabError(e: unknown): TabError {
 export function unionFields(frames: Map<number, { fields: Field[] }>): Field[] {
   return [...frames].sort(([a], [b]) => a - b).flatMap(([, m]) => m.fields);
 }
+
+/** A web page's host, lowercased; empty for anything but an http(s) page (chrome://, the extension's own pages, files). */
+export function hostOf(url: string | undefined): string {
+  try {
+    const u = new URL(url ?? "");
+    return u.protocol === "http:" || u.protocol === "https:" ? u.hostname.toLowerCase() : "";
+  } catch { return ""; }
+}

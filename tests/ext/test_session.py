@@ -30,7 +30,8 @@ def mark(p, fid):
 FAKE_CHROME = """() => { window.__msgs = []; window.__listeners = [];
   window.chrome = { runtime: {
     sendMessage: (m) => { window.__msgs.push(m); return Promise.resolve(m.kind === 'frame' ? 3 : m.kind === 'field_fix' ? [] : undefined); },
-    onMessage: { addListener: (f) => window.__listeners.push(f) } } }; }"""
+    onMessage: { addListener: (f) => window.__listeners.push(f) } },
+    storage: { local: { get: async () => ({}) }, onChanged: { addListener: () => {} } } }; }"""
 COMMAND = "([cmd]) => new Promise((reply) => window.__listeners[0](cmd, {}, reply))"
 
 
@@ -50,7 +51,7 @@ def test_content_script_wiring(browser, dom_bundle):
         # a signal says what the form looks like and reads nothing: no field is tagged yet
         assert signal["url"] == url and signal["fields"] > 0 and signal["fresh"] == signal["fields"] and signal["kept"] == 0
         assert p.evaluate("document.querySelectorAll('[data-jc-id]').length") == 0
-        assert "frame" not in [m["kind"] for m in p.evaluate("window.__msgs")]
+        assert [m["kind"] for m in p.evaluate("window.__msgs")].count("frame") == 1   # asked once, at load
         # the background's scan: this frame's fields (the frame ID asked for now)
         sent = p.evaluate(COMMAND, [{"kind": "scan", "scope": "all", "probe": False}])
         assert sent["url"] == url and sent["frame"] == 3 and sent["doc"] == signal["doc"]
@@ -105,7 +106,8 @@ def test_a_frame_id_request_that_failed_is_asked_again(browser, dom_bundle):
             sendMessage: (m) => { window.__msgs.push(m);
               if (m.kind === 'frame' && !failed) { failed = true; return Promise.reject(new Error('worker restarted')); }
               return Promise.resolve(m.kind === 'frame' ? 3 : undefined); },
-            onMessage: { addListener: (f) => window.__listeners.push(f) } } }; }""")
+            onMessage: { addListener: (f) => window.__listeners.push(f) } },
+    storage: { local: { get: async () => ({}) }, onChanged: { addListener: () => {} } } }; }""")
         p.add_script_tag(path=str(dom_bundle.parent / "content.js"))
         p.wait_for_function("window.__msgs.some((m) => m.kind === 'signal')", timeout=6000)
         sent = p.evaluate(COMMAND, [{"kind": "scan", "scope": "all", "probe": False}])
@@ -131,7 +133,7 @@ def test_background_wiring(page_for, dom_bundle):
     p.wait_for_function("window.__toFrames.length === 1")
     types = [m["type"] for m in p.evaluate("window.__posted")]
     # linked through the tab's own digest; the job's résumé state is asked for at once (no reply here: it waits)
-    assert types == ["ping", "site_settings", "model", "digest", "start_application", "resume_diff", "fill_plan"]
+    assert types == ["ping", "model", "digest", "start_application", "resume_diff", "fill_plan"]
     tab, frame, cmd = p.evaluate("window.__toFrames[0]")
     assert (tab, frame, cmd["kind"], cmd["doc"], [i["id"] for i in cmd["items"]]) == (7, 3, "fill", "d0", ["3:0", "3:1"])
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'done'")

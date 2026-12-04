@@ -337,7 +337,8 @@ export function readValue(kind: FieldKind, el: HTMLElement, members?: HTMLInputE
   return el instanceof HTMLTextAreaElement ? el.value : norm(el.innerText);
 }
 
-async function describe(it: Item, frame: number, used: Set<string>, open: boolean): Promise<Field> {
+/** A field as it is now: a combobox reports only the options already rendered. Tags it. */
+function describeNow(it: Item, frame: number, used: Set<string>): Field {
   const { el, kind, members } = it;
   const anchor = members ? anchorOf(members) : el;
   const id = claimId(anchor, frame, used);
@@ -352,10 +353,16 @@ async function describe(it: Item, frame: number, used: Set<string>, open: boolea
   f.value = readValue(kind, el, members);
   if (members) f.options = members.map(optionLabel);
   else if (el instanceof HTMLSelectElement) f.options = selectOptions(el).map((o) => norm(o.text));
-  else if (kind === "combobox") f.options = await comboOptions(el, open);
+  else if (kind === "combobox") f.options = optionTexts(listboxOf(el));
   else if (el instanceof HTMLInputElement && el.accept && kind === "file") f.accept = el.accept;
   const max = (el as HTMLInputElement).maxLength;
   if (max > 0) f.maxlength = max;
+  return f;
+}
+
+async function describe(it: Item, frame: number, used: Set<string>, open: boolean): Promise<Field> {
+  const f = describeNow(it, frame, used);
+  if (it.kind === "combobox" && open) f.options = await comboOptions(it.el, true);
   return f;
 }
 
@@ -438,6 +445,16 @@ export async function snapshotFields(doc: Document, frame: number, { probe = fal
   for (const it of items) {
     if (it.el.isConnected) fields.push(await describe(it, frame, used, probe));   // a probe's re-render may drop later fields
   }
+  for (const f of fields) described.set(f.id, f);
+  for (const cb of watchers) cb(fields);
+  return fields;
+}
+
+/** Every visible, enabled field of `doc` at once, never probed: the passive scan at a submit click, done before the
+ *  click's default action can take the page away. */
+export function snapshotNow(doc: Document, frame: number): Field[] {
+  const used = new Set<string>();
+  const fields = collect(doc).filter((it) => it.el.isConnected).map((it) => describeNow(it, frame, used));
   for (const f of fields) described.set(f.id, f);
   for (const cb of watchers) cb(fields);
   return fields;

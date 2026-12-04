@@ -95,42 +95,35 @@ def test_the_tracker_reports_every_failed_reply(page_for):
 
 # ---- the site settings
 
-def test_site_settings_load_once_default_on_and_keep_what_a_set_replies(page_for):
-    r = page_for("plain_article.html").evaluate("""async () => {
-      const asked = []; let fail = true;
-      const sites = new __jc.bgSites.Sites(async (type, payload) => { asked.push([type, payload]);
-        if (payload.get) { if (fail) throw new Error('helper_disconnected');
-          return {settings: {'a.test': {auto_digest: false, auto_fill: true}, 'junk.test': 5}}; }
-        return {host: payload.host, auto_digest: payload.auto_digest ?? true, auto_fill: payload.auto_fill ?? true}; });
-      const out = [sites.get('a.test')];
-      await sites.ready(); fail = false;               // the first load failed: the defaults stand, and it is tried again
-      out.push(sites.get('a.test'));
-      await sites.ready(); await sites.ready();
-      out.push(sites.get('a.test'), sites.get('junk.test'), sites.get('other.test'));
-      out.push(await sites.set('b.test', {auto_fill: false, auto_digest: undefined}), sites.get('b.test'));
-      out.push(asked.filter((a) => a[1].get).length, asked.at(-1)[1]);
-      return out }""")
-    on = {"auto_digest": True, "auto_fill": True}
-    assert r == [on, on, {"auto_digest": False, "auto_fill": True}, on, on, {"auto_digest": True, "auto_fill": False},
-                 {"auto_digest": True, "auto_fill": False}, 2, {"host": "b.test", "auto_fill": False}]
+def test_the_old_site_settings_move_over_once_the_helper_answers(page_for, dom_bundle):
+    # the helper's per-site settings ({settings: {host: {auto_digest, auto_fill}}}) become per-site switches, once
+    p = background(page_for, dom_bundle, {"__unmigrated": True,
+        "site_settings": {"settings": {"jobs.example.test": {"auto_digest": False, "auto_fill": True}}}})
+    p.wait_for_function("window.__local.settings.migrated === true")
+    s = p.evaluate("window.__local.settings")
+    assert s["sites"] == {"jobs.example.test": {"postings": "manual"}}
+    p.evaluate("() => window.__on.updated[0](7, {url: 'https://jobs.example.test/p/1'})")
+    p.wait_for_function("window.__pushes.at(-1).behaviour && window.__pushes.at(-1).host === 'jobs.example.test'")
+    assert p.evaluate("window.__pushes.at(-1).behaviour.postings") == "manual"
+    assert [m.get("get") for m in p.evaluate("window.__posted") if m["type"] == "site_settings"] == [True]
 
 
 def test_host_of(page_for):
     r = page_for("plain_article.html").evaluate("""() => ['https://Jobs.Example.TEST/a?b', 'http://site.test/', 'chrome://newtab/',
-      'chrome-extension://abc/panel.html', 'file:///C:/x.html', '', undefined].map((u) => __jc.bgSites.hostOf(u))""")
+      'chrome-extension://abc/panel.html', 'file:///C:/x.html', '', undefined].map((u) => __jc.bgUtil.hostOf(u))""")
     assert r == ["jobs.example.test", "site.test", "", "", "", "", ""]   # a web page's host only
 
 
 def test_the_site_part_of_the_panel_is_for_web_pages_only(page_for):
     r = page_for("plain_article.html").evaluate("""() => {
-      const S = __jc.panelSite, sent = [], on = {auto_digest: true, auto_fill: true};
+      const S = __jc.panelSite, sent = [], b = __jc.settings.DEFAULTS.defaults;
       const texts = (push) => S.siteNodes(push, (c) => sent.push(c)).map((e) => e.textContent);
       const paused = Date.now() + 3600000;
       return [texts({state: null, connected: true, tabId: 7, host: '', pausedUntil: paused}),          // chrome://newtab
-              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', site: on, pausedUntil: paused}),
-              texts({state: null, connected: false, tabId: 7, host: 'jobs.example.test', site: on, pausedUntil: paused}),
-              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', site: on})] }""")
-    settings = "Settings for jobs.example.test Read postings automatically Fill forms automatically"
+              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', behaviour: b, pausedUntil: paused}),
+              texts({state: null, connected: false, tabId: 7, host: 'jobs.example.test', behaviour: b, pausedUntil: paused}),
+              texts({state: null, connected: true, tabId: 7, host: 'jobs.example.test', behaviour: b})] }""")
+    settings = "Settings for jobs.example.testMode ManualAssistAutoOff Pause this tab"
     assert r == [[], ["Read this posting", "", settings], ["", settings], ["Read this posting", "", settings]]
 
 
@@ -167,7 +160,7 @@ def test_a_tab_without_a_web_page_has_no_site_settings(page_for, dom_bundle):
     p.evaluate("() => window.__on.updated[0](7, {url: 'chrome://newtab/'})")
     p.wait_for_function("window.__pushes.length > 0 && !window.__pushes.at(-1).kind")
     push = p.evaluate("window.__pushes.at(-1)")
-    assert push["host"] == "" and "site" not in push
+    assert push["host"] == "" and "behaviour" not in push
 
 
 def test_the_badge_is_for_a_posting_found(page_for):
@@ -260,27 +253,56 @@ def test_the_change_picker_offers_saved_and_applying_jobs_only(page_for):
                  "Apply for a different jobCouldn't load your jobs: boomCancel"]
 
 
-def test_site_section_pause_text_and_the_read_button(page_for):
+def test_site_section_mode_pause_text_and_the_read_button(page_for):
     r = page_for("plain_article.html").evaluate("""() => {
-      const sent = [], S = __jc.panelSite;
-      const el = S.siteSection('jobs.example.test', {auto_digest: true, auto_fill: false}, (c) => sent.push(c));
-      const boxes = [...el.querySelectorAll('input')]; const states = boxes.map((b) => b.checked);
-      boxes[0].checked = false; boxes[0].dispatchEvent(new Event('change'));
-      boxes[1].checked = true; boxes[1].dispatchEvent(new Event('change'));
+      const sent = [], S = __jc.panelSite, St = __jc.settings;
+      const manual = St.withPreset(St.DEFAULTS.defaults, 'manual');
+      const el = S.siteSection('jobs.example.test', manual, false, 5, (c) => sent.push(c));
+      const select = el.querySelector('select'), box = el.querySelector('input[type=checkbox]');
+      const shown = [[...select.options].map((o) => o.value), select.value, box.checked];
+      select.value = 'auto'; select.dispatchEvent(new Event('change'));
+      box.checked = true; box.dispatchEvent(new Event('change'));
+      const custom = S.siteSection('h', {...manual, fill: 'auto'}, true, 5, () => {});
       const until = Date.now() + 3 * 3600 * 1000;
       const read = []; S.readButton(5, (c) => read.push(c)).click();
       const st = (status, found) => ({status, result: found === undefined ? undefined : {found}});
-      return [el.querySelector('h2').textContent, states, sent, S.pauseText(until).startsWith('Claude usage limit reached — automatic reading paused until '),
+      return [el.querySelector('h2').textContent, shown, sent,
+        [custom.querySelector('select').value, custom.querySelector('input').checked],
+        S.pauseText(until).startsWith('Claude usage limit reached — automatic reading paused until '),
         S.pauseText(until).endsWith(new Date(until).toLocaleTimeString([], {hour: 'numeric', minute: '2-digit'})) || 'other day',
         read, [S.offersRead(null), S.offersRead(st('error')), S.offersRead(st('reading')), S.offersRead(st('ready', true)),
           S.offersRead(st('ready', false))]] }""")
-    head, states, sent, starts, ends, read, offers = r
-    assert head == "Settings for jobs.example.test" and states == [True, False]
-    assert sent == [{"kind": "settings_set", "host": "jobs.example.test", "auto_digest": False},
-                    {"kind": "settings_set", "host": "jobs.example.test", "auto_fill": True}]
+    head, shown, sent, custom, starts, ends, read, offers = r
+    assert head == "Settings for jobs.example.test" and shown == [["manual", "assist", "auto", "off"], "manual", False]
+    assert sent == [{"kind": "cmd", "tabId": 5, "action": "set_mode", "mode": "auto"},
+                    {"kind": "cmd", "tabId": 5, "action": "pause_tab"}]
+    assert custom == ["custom", True]                                 # switches that match no preset; a paused tab
     assert starts is True and ends in (True, "other day") and read == [{"kind": "read_posting", "tabId": 5}]
     # offered on any page with nothing read or shown, whatever the site's setting: detection can miss a posting
     assert offers == [True, True, False, False, True]
+
+
+def test_the_form_controls(page_for):
+    r = page_for("plain_article.html").evaluate("""() => {
+      const S = __jc.panelSite, b = __jc.settings.DEFAULTS.defaults, sent = [];
+      const at = (form, behaviour = b) => S.formNodes({state: null, connected: true, tabId: 5, host: 'h', behaviour, form},
+        (c) => sent.push(c));
+      const view = (form, behaviour) => at(form, behaviour).map((e) => [e.textContent,
+        [...e.querySelectorAll('button')].map((x) => [x.textContent, x.disabled])]);
+      const f = {found: true, fields: 14, fresh: 14, scanned: false, entries: []};
+      const out = [view(f), view({...f, scanned: true, fresh: 3}), view({...f, scanned: true, fresh: 0, run: {id: 1, kind: 'fill', done: 1, total: 5}}),
+        view({...f, scanned: true, fresh: 0, run: {id: 1, kind: 'fill', done: 1, total: 5, paused: true}}),
+        view({...f, found: false}), view(f, {...b, enabled: false})];
+      for (const x of at({...f, scanned: true, fresh: 3, run: {id: 1, kind: 'fill', done: 1, total: 5}})[0].querySelectorAll('button')) x.click();
+      return [out, sent] }""")
+    out, sent = r
+    assert out[0] == [["Form found · 14 fields — press Scan to read itScanFill all", [["Scan", False], ["Fill all", True]]]]
+    assert out[1] == [["3 new fields — Scan newScanFill all", [["Scan new", False], ["Scan", False], ["Fill all", False]]]]
+    assert out[2] == [["ScanFill allStop", [["Scan", True], ["Fill all", True], ["Stop", False]]]]
+    assert out[3] == [["ScanFill allResume", [["Scan", False], ["Fill all", False], ["Resume", False]]]]
+    assert out[4] == [] and out[5] == []                                  # no form; the site is Off
+    assert [c["action"] for c in sent] == ["scan_fresh", "stop"]                 # Scan and Fill all wait while a run goes
+    assert all(c["kind"] == "cmd" and c["tabId"] == 5 for c in sent)
 
 
 # ---- Change: the tab applies for another job
@@ -349,10 +371,9 @@ def digests(p):
     return [m for m in p.evaluate("window.__posted") if m["type"] == "digest"]
 
 
-def test_auto_digest_off_for_a_site_waits_for_read_this_posting(page_for, dom_bundle):
+def test_a_site_that_reads_postings_only_when_asked_waits_for_read_this_posting(page_for, dom_bundle):
     off = "https://jobs.example.test/p/1"
-    p = background(page_for, dom_bundle, {
-        "site_settings": {"settings": {"jobs.example.test": {"auto_digest": False, "auto_fill": True}}},
+    p = background(page_for, dom_bundle, {"__sitePatch": {"jobs.example.test": {"postings": "manual"}},
         "digest": digest_of("url:x")})
     p.evaluate(SAY, [PAGE | {"url": off}, 0])
     p.evaluate(SAY, [PAGE | {"url": "https://other.example.test/p/2"}, 0])      # another site: read at once
@@ -360,7 +381,7 @@ def test_auto_digest_off_for_a_site_waits_for_read_this_posting(page_for, dom_bu
     p.wait_for_timeout(150)
     assert [m["url"] for m in digests(p)] == ["https://other.example.test/p/2"]
     push = p.evaluate("window.__pushes.at(-1)")
-    assert push["host"] == "other.example.test" and push["site"] == {"auto_digest": True, "auto_fill": True}
+    assert push["host"] == "other.example.test" and push["behaviour"]["postings"] == "auto"
     # Read this posting: the tab's top frame is asked for its page, which is digested as usual (a manual read)
     p.evaluate("(m) => { window.__readPage = m; }", PAGE | {"url": off, "text": "From the tab"})
     p.evaluate("() => window.__panelSays({kind: 'read_posting', tabId: 7})")
@@ -397,15 +418,19 @@ def test_a_limit_without_a_reset_time_pauses_for_an_hour(page_for, dom_bundle):
     assert 3600 * 1000 <= until - before <= 3600 * 1000 + 5000
 
 
-def test_manual_mode_for_a_site_shows_the_fill_button_and_fills_when_asked(page_for, dom_bundle):
+def test_manual_mode_for_a_site_waits_for_scan_and_fill_all(page_for, dom_bundle):
     url = "https://acme.example.test/apply"
     p = background(page_for, dom_bundle, {"__sites": {"acme.example.test": "manual"},
         "start_application": STARTED, "fill_plan": "computed", "link": {"found": True, "key": "url:acme"}})
     p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": url}, 0])
-    p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'ready'")
+    p.wait_for_function("window.__pushes.at(-1).form && window.__pushes.at(-1).form.found")
+    p.wait_for_timeout(100)
     assert not [m for m in p.evaluate("window.__posted") if m["type"] in ("fill_plan", "start_application")]
     assert not [c for _, _, c in p.evaluate("window.__toFrames") if c["kind"] == "fill"]
-    p.evaluate("() => window.__panelSays({kind: 'fill', tabId: 7})")      # Fill: scan, suggest, fill
+    p.evaluate("() => window.__panelSays({kind: 'cmd', tabId: 7, action: 'scan'})")       # Scan: read and suggest
+    p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'ready'")
+    assert not [c for _, _, c in p.evaluate("window.__toFrames") if c["kind"] == "fill"]
+    p.evaluate("() => window.__panelSays({kind: 'cmd', tabId: 7, action: 'fill_all'})")   # Fill all
     p.wait_for_function("window.__pushes.at(-1).app.status === 'done'")
     assert [c["kind"] for _, _, c in p.evaluate("window.__toFrames")] == ["fill"]
 

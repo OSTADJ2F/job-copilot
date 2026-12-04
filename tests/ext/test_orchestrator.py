@@ -279,6 +279,17 @@ def test_relink_drops_a_suggest_in_flight_and_suggests_for_the_new_posting(page_
     assert p.evaluate("__orch.app(7).job.job_id") == 43
 
 
+def test_relink_before_the_application_started_only_matches_again(page_for):
+    # Manual: a posting read on the form's tab (a digest) relinks it; nothing started, so nothing starts now either
+    p = harness(page_for, "manual")
+    show(p, 0, form(THREE))
+    p.evaluate("() => { __cfg.own = {key: 'url:b'}; return __orch.relink(7); }")
+    assert asks(p, "start_application") == [] and asks(p, "fill_plan") == []
+    assert p.evaluate("__linking.matched(7).key") == "url:b"
+    cmd(p, {"action": "scan"})                                    # the user's first action starts it, for that posting
+    assert [a["key"] for a in asks(p, "start_application")] == ["url:b"]
+
+
 def test_a_suggest_in_flight_never_reaches_the_next_document(page_for):
     p = harness(page_for, "auto")
     p.evaluate("() => { __cfg.gates = {fill_plan: new Promise((r) => { window.__open = r; })}; }")

@@ -41,7 +41,7 @@ export class SettingsStore {
     });
   }
 
-  /** Loads; runs the migration from the helper once (it is tried again on the next start if it fails). */
+  /** Loads; runs the migration from the helper once (retryMigration tries again once the helper answers). */
   ready(): Promise<void> {
     this.loaded ??= this.load();
     return this.loaded;
@@ -51,15 +51,33 @@ export class SettingsStore {
     this.s = clean(await this.local.get(KEY).catch(() => undefined));
     const paused = await this.session.get(PAUSED).catch(() => undefined);
     if (Array.isArray(paused)) this.pausedTabs = new Set(paused.filter((x): x is number => typeof x === "number"));
-    if (this.s.migrated) return;
+    await this.migrate();
+  }
+
+  /** The migration again, when it has not run yet: the helper answers now. */
+  async retryMigration(): Promise<void> {
+    await this.ready();
+    await this.migrate();
+  }
+
+  private migrating: Promise<void> | null = null;
+
+  private migrate(): Promise<void> {
+    if (this.s.migrated) return Promise.resolve();
+    this.migrating ??= this.migrateOnce().finally(() => { this.migrating = null; });
+    return this.migrating;
+  }
+
+  private async migrateOnce(): Promise<void> {
     try {
       const old = fromLegacy(await this.legacy());
       // what the user already set in this version wins over the old file
       const sites = { ...this.s.sites };
       for (const [host, p] of Object.entries(old)) sites[host] = { ...p, ...(sites[host] ?? {}) };
       this.s = { ...this.s, sites, migrated: true };
+      this.fire();
       await this.local.set(KEY, this.s);
-    } catch { /* the helper is not there yet: try again next start */ }
+    } catch { /* the helper is not there yet: retryMigration tries again */ }
   }
 
   all(): Settings { return this.s; }

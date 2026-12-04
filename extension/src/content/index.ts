@@ -7,6 +7,7 @@ import { abortRun, applyItems, DOC, watchActivity } from "./fill";
 import { describeCommand, scanCommand } from "./scan";
 import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
+import { watchBehaviour } from "./settings";
 import { attachCommand, outlineCommand, trackFilePicks, type Later } from "./upload";
 import { waitForPosting } from "./wait";
 import type {
@@ -20,6 +21,9 @@ const POSTING_TIMEOUT = 8000;   // read what there is by then
 let lastSent: string | null = null;
 let timer: ReturnType<typeof setTimeout> | undefined;
 let generation = 0;
+/** What the site's settings allow now (settings.ts): anything at all, and reading postings by itself. */
+let enabled = false;
+let readsPostings = false;
 
 /** To the background; a sleeping worker wakes up, a reloaded extension is ignored. */
 function send(m: ContentMessage): void {
@@ -49,6 +53,7 @@ function pageMessage(text: string): PageMessage {
 function schedule(first: boolean): void {
   generation++;
   clearTimeout(timer);
+  if (!readsPostings) return;
   timer = setTimeout(() => void sendPage(first), first ? SETTLE_MS : 0);
 }
 
@@ -58,6 +63,9 @@ let frameId: Promise<number> | null = null;
 /** This frame's ID, asked once; a request that failed (the worker restarted mid-call) is asked again next time. */
 const frame = (): Promise<number> => (frameId ??= chrome.runtime.sendMessage({ kind: "frame" } satisfies ContentMessage)
   .then((id: unknown) => (typeof id === "number" ? id : 0), (e: unknown) => { frameId = null; throw e; }));
+/** This frame's ID once known: asked as soon as the site is on, so a submit click can use it at once. */
+let frameNo: number | undefined;
+const knowFrame = (): void => { if (frameNo === undefined) frame().then((n) => { frameNo = n; }, () => {}); };
 
 /** Field fix through the background (Claude via the helper, with the tab's job). */
 async function ask(req: FixRequest): Promise<FixAction[]> {
@@ -85,6 +93,8 @@ async function frameNow(tries = 3): Promise<number> {
 /** Restores after the attach replied run in turn too; what they put back goes to the background. */
 const later: Later = { run: (work) => turn(work), report: (restored) => send({ kind: "restored", doc: DOC, restored }) };
 chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
+  // a site that is Off reads and writes nothing
+  if (!enabled && (m?.kind === "fill" || m?.kind === "scan" || m?.kind === "describe")) { reply(m.kind === "fill" ? [] : null); return undefined; }
   if (m?.kind === "fill") {
     turn(() => applyItems(m.items, { ask, doc: m.doc, run: m.run, explicit: m.explicit })).then(reply, () => reply([]));
     return true;   // replies once the fills are done (a plan for another document does nothing)
@@ -112,18 +122,38 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));
   return undefined;
 });
-// What the form looks like now, cheaply (nothing is read); and the user's typing, which pauses a fill.
-watchForm(document, (s) => send({ kind: "signal", doc: DOC, ...s }));
-watchActivity(document, (id) => send({ kind: "activity", doc: DOC, ...(id ? { id } : {}) }));
-// The user's submit: what this frame held goes to the background; a page that changes a lot without navigating
-// (a confirmation shown in place) is reported too. A Next or Continue click sends what that step held.
-watchSubmit((m) => {
-  send({ kind: "submit", ...m });
-  armChange((text) => send({ kind: "page_changed", text }));
-}, document, (m) => send({ kind: "step", ...m }));
+/** What runs while the site is on: what the form looks like now, cheaply (nothing is read); the user's typing, which
+ *  pauses a fill; and the user's submit: what this frame held goes to the background (with a passive scan of the form,
+ *  so a form filled by hand counts too); a page that changes a lot without navigating (a confirmation shown in place)
+ *  is reported too. A Next or Continue click sends what that step held. */
+function start(): () => void {
+  knowFrame();
+  const stops = [
+    watchForm(document, (s) => send({ kind: "signal", doc: DOC, ...s })),
+    watchActivity(document, (id) => send({ kind: "activity", doc: DOC, ...(id ? { id } : {}) })),
+    watchSubmit((m) => {
+      send({ kind: "submit", ...m });
+      armChange((text) => send({ kind: "page_changed", text }));
+    }, document, (m) => send({ kind: "step", ...m }), () => frameNo),
+  ];
+  return () => { for (const stop of stops) stop(); };
+}
+
+let stop: (() => void) | null = null;
+// The site's settings, at once and on every change (no reload): Off stops everything; postings are read by themselves
+// only when the site says so (the panel's Read this posting always works).
+watchBehaviour(location.hostname, (b) => {
+  enabled = b.enabled;
+  if (enabled && !stop) stop = start();
+  if (!enabled && stop) { stop(); stop = null; }
+  const reads = enabled && b.postings === "auto";
+  const was = readsPostings;
+  readsPostings = reads;
+  if (window === window.top && reads && !was) schedule(true);
+  if (!reads) { generation++; clearTimeout(timer); }
+});
 
 if (window === window.top) {
-  schedule(true);
   watchUrl(() => schedule(false));
-  watchApplyClicks(document, () => send({ kind: "apply_clicked", url: location.href }));
+  watchApplyClicks(document, () => { if (enabled) send({ kind: "apply_clicked", url: location.href }); });
 }

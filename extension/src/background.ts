@@ -7,8 +7,7 @@ import { areaFlagStore, Ledger } from "./background/ledger";
 import { Linking } from "./background/linking";
 import { Orchestrator } from "./background/orchestrator";
 import { chromeLocal, chromeSession, SettingsStore } from "./background/settings";
-import { toTabError } from "./background/util";
-import { Sites, hostOf } from "./background/sites";
+import { hostOf, toTabError } from "./background/util";
 import {
   clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteApplyClick, noteOpener, openerPostingOf, patchState,
   postingOf, postingStarted, rememberPosting, requestKey, setState, tabIdsWithState, topCommitted,
@@ -16,7 +15,7 @@ import {
 import {
   isClaudeModel, type ClaudeModel, type ContentMessage, type DigestResult, type FixRequest, type FrameCommand, type HelperResponse,
   type ItemResult, type PageMessage, type PanelCommand, type PanelPush, type PanelReply, type PlanItem, type PostingRef,
-  type FieldEntry,
+  type FieldEntry, type UserCommand,
 } from "./shared/types";
 
 const HOST = "com.jobcopilot.helper";
@@ -72,7 +71,7 @@ async function pushToPanels(): Promise<void> {
     } else {
       const host = noteHost(id, tab?.url);   // empty for a page that is not a web page: no settings, no Read button
       msg = { state: getState(id), connected, tabId: id, app: records.decorate(id, covers.decorate(id, resumes.decorate(id, orch.app(id)))),
-        host, ...(host ? { site: sites.get(host) } : {}) };
+        form: orch.form(id), host, ...(host ? { behaviour: settings.behaviour(host) } : {}), paused: settings.paused(id) };
     }
     if (until !== null) msg.pausedUntil = until;
     if (connected && model) msg.model = model;
@@ -129,7 +128,7 @@ function connect(): void {
     backoff = Math.min(backoff * 2, 30000);
   });
   ask("ping", {}).then(
-    () => { backoff = 2000; setConnected(true); void sites.ready().then(() => pushToPanels()); askModel({ get: true }); },
+    () => { backoff = 2000; setConnected(true); void settings.retryMigration().catch(() => {}); askModel({ get: true }); },
     () => { /* the disconnect handler deals with it */ },
   );
 }
@@ -175,16 +174,19 @@ function digest(tabId: number, m: PageMessage): void {
   void orch.relink(tabId);
 }
 
-const readsItself = (url: string): boolean => sites.get(hostOf(url)).auto_digest && pause.until() === null;
+const readsItself = (url: string): boolean => {
+  const b = settings.behaviour(hostOf(url));
+  return b.enabled && b.postings === "auto" && pause.until() === null;
+};
 
-/** A posting the content script found: read it, unless the user turned auto-digest off for the site or Claude's usage
+/** A posting the content script found: read it, unless the site does not read postings by itself or Claude's usage
  *  limit paused it (the panel then offers Read this posting). A posting not read still means the tab shows another
  *  one now: the posting it remembers from another page no longer counts, and its application links again (to a
  *  saved job the helper finds, else a digest of the form page, which a pause refuses: no link rather than the wrong
  *  one). It is read once reading is automatic again, if the tab still shows it (replaySkipped). */
 async function autoDigest(tabId: number, m: PageMessage): Promise<void> {
   await pauseLoaded;
-  await sites.ready();
+  await settingsReady;
   if (readsItself(m.url)) {
     digest(tabId, m);
     return;
@@ -195,11 +197,11 @@ async function autoDigest(tabId: number, m: PageMessage): Promise<void> {
   void orch.relink(tabId);
 }
 
-/** Reading became automatic again (the pause ended, or auto-digest was turned on): each tab still showing a posting it
+/** Reading became automatic again (the pause ended, or the site reads postings by itself now): each tab still showing a posting it
  *  skipped, and not read since, reads it now. */
 async function replaySkipped(): Promise<void> {
   await pauseLoaded;
-  await sites.ready();
+  await settingsReady;
   for (const [tabId, m] of [...skipped]) {
     if (!readsItself(m.url)) continue;
     const tab = await chrome.tabs.get(tabId).catch(() => null);
@@ -263,7 +265,7 @@ async function fillFrame(tabId: number, frameId: number, doc: string, items: Pla
 
 /** What the extension may do by itself on this tab's site (settings.ts), the user's pause, and its field rules. */
 const settings = new SettingsStore(chromeLocal, chromeSession,
-  async () => ((await ask("site_settings", { get: true })) as { sites?: Record<string, { auto_digest?: boolean; auto_fill?: boolean }> } | null)?.sites ?? {});
+  async () => ((await ask("site_settings", { get: true })) as { settings?: Record<string, { auto_digest?: boolean; auto_fill?: boolean }> } | null)?.settings ?? {});
 const settingsReady = settings.ready().catch(() => { /* the defaults */ });
 const behaviour = (tabId: number) => settings.behaviour(hosts.get(tabId) ?? "");
 function skipField(tabId: number, e: FieldEntry): boolean {
@@ -290,8 +292,6 @@ const covers = new Covers({
   changed: () => void pushToPanels(),
 });
 
-const sites = new Sites(ask);
-
 const linking = new Linking({
   ask, ownPosting,
   openerPosting: openerPostingOf,   // what the opener showed when this tab opened, never a later posting
@@ -313,7 +313,7 @@ const orch = new Orchestrator({
   attachResume: (tabId) => resumes.attachNow(tabId),
   deliverCover: (tabId) => covers.write(tabId),
 });
-settings.onChange(() => { for (const id of orch.tabIds()) orch.onSettings(id); void pushToPanels(); });
+settings.onChange(() => { for (const id of orch.tabIds()) orch.onSettings(id); void pushToPanels(); void replaySkipped(); });
 
 /** The user's submit, and the page after it (record.ts): what was sent, and whether the application went through. */
 const records = new Records({
@@ -324,6 +324,7 @@ const records = new Records({
   pageText: async (tabId, frameId) => { const r = await toFrame(tabId, frameId, { kind: "page_text" }); return typeof r === "string" ? r : null; },
   changed: () => void pushToPanels(),
   applied: (job) => { linking.forgetStart(job.key); linking.jobStatus(job.job_id, "applied"); },   // nothing more is planned for it
+  submitted: (tabId, frameId, m) => orch.submitted(tabId, frameId, m),
 });
 
 /** An Apply click on a digested posting starts the application (and tailoring) before the form loads. */
@@ -332,11 +333,13 @@ async function onApplyClicked(tabId: number): Promise<void> {
   if (ref) await linking.startKey(ref.key, behaviour(tabId).tailor === "auto").catch(() => { /* linking retries when the form appears */ });
 }
 
-/** The panel's Fill (until the new panel's controls): scans the form first when nothing was scanned, then fills every
- *  suggestion it may. */
-async function fillNow(tabId: number): Promise<void> {
-  if (!ledger.all(tabId).length) await orch.command(tabId, { action: "scan" });
-  await orch.command(tabId, { action: "fill_all" });
+/** A command of the user's, from the panel or the page. Pausing the tab and the site's mode are settings; the rest
+ *  goes to the tab's form. */
+async function userCommand(tabId: number, c: UserCommand): Promise<void> {
+  const host = hosts.get(tabId) ?? "";
+  if (c.action === "pause_tab" || c.action === "unpause_tab") await settings.setPaused(tabId, c.action === "pause_tab");
+  else if (c.action === "set_mode") { if (c.mode && host) await settings.patch({ scope: "preset", host, preset: c.mode }); }
+  else await orch.command(tabId, c);
 }
 
 /** The panel's answer to a question: saved, and filled into the field's frame (the active tab of the panel's window
@@ -374,6 +377,11 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
     case "activity":   // the user typed or clicked in a frame's form
       orch.onActivity(tabId, frameId, m);
       return undefined;
+    case "intent": {   // the user asked for something on the page (a field's badge, the launcher)
+      const { action, id, mode, which } = m;
+      void settingsReady.then(() => userCommand(tabId, { action, ...(id ? { ids: [id] } : {}), ...(mode ? { mode } : {}), ...(which ? { which } : {}) }));
+      return undefined;
+    }
     case "apply_clicked":
       if (frameId === 0) {
         noteApplyClick(tabId, m.url);
@@ -391,7 +399,7 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
     case "restored":   // fields a frame put back after a slow résumé parser
       resumes.restored(tabId, frameId, m);
       return undefined;
-    case "submit":   // the user clicked submit in a frame
+    case "submit":   // the user clicked submit in a frame (with a passive scan of its form)
       records.onSubmit(tabId, frameId, m);
       return undefined;
     case "step":     // the user clicked Next or Continue in a frame: what the step held, for the submit
@@ -419,7 +427,11 @@ chrome.runtime.onConnect.addListener((p) => {
   p.onMessage.addListener((c: PanelCommand) => {
     if (c?.kind === "hello") { panels.set(p, c.windowId); void pushToPanels(); }
     else if (c?.kind === "save") void onSave(c.key);
-    else if (c?.kind === "fill") void fillNow(c.tabId);
+    else if (c?.kind === "cmd") {
+      const { kind: _k, tabId, ...cmd } = c;
+      void userCommand(tabId, cmd);
+    }
+    else if (c?.kind === "settings_patch") void settings.patch(c.patch);
     else if (c?.kind === "answer") void onAnswer(p, c);
     else if (c?.kind === "mark_applied") void records.markApplied(c.tabId, c.job_id);
     else if (c?.kind === "scroll_to") void toFrame(c.tabId, c.frame, { kind: "scroll_to", id: c.id });
@@ -446,11 +458,6 @@ chrome.runtime.onConnect.addListener((p) => {
         if (typeof status === "string") { linking.jobStatus(c.job_id, status); records.jobStatus(c.job_id, status); }
         return r;
       }));
-    }
-    else if (c?.kind === "settings_set") {
-      const { host, auto_digest, auto_fill } = c;
-      sites.set(host, { auto_digest, auto_fill }).catch(() => { /* the panel shows what is kept */ })
-        .then(() => { void pushToPanels(); void replaySkipped(); });
     }
     else if (c?.kind === "model_set" && isClaudeModel(c.model)) askModel({ model: c.model });
     else if (c?.kind === "change_job") void orch.change(c.tabId, c.key);

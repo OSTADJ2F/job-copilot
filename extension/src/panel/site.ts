@@ -1,9 +1,11 @@
-import { isClaudeModel, type ClaudeModel, type PanelCommand, type PanelPush, type SiteSettings } from "../shared/types";
+import { presetOf, type Behaviour, type PresetName } from "../shared/settings";
+import { isClaudeModel, type ClaudeModel, type PanelCommand, type PanelPush, type UserCommand } from "../shared/types";
 
 /*
  * What the panel shows for the active tab's site: the pause after Claude's usage limit, the manual Read this posting
- * button (shown while nothing is read or shown for the page), and the two per-site toggles; the last two only for a
- * web page (a tab with a host: never chrome:// pages or files).
+ * button (shown while nothing is read or shown for the page), the form's controls (Scan, Fill all, Stop, and the
+ * fields added since the last scan), and the site's mode and the tab's pause; all but the first only for a web page
+ * (a tab with a host: never chrome:// pages or files). Until the new panel replaces them.
  */
 
 function el<K extends keyof HTMLElementTagNameMap>(tag: K, cls = "", text?: string): HTMLElementTagNameMap[K] {
@@ -35,14 +37,46 @@ export function readButton(tabId: number, send: (c: { kind: "read_posting"; tabI
   return b;
 }
 
-/** For a web page: Read this posting (when offered, and the helper is connected), then the site's settings. */
+/** For a web page: Read this posting (when offered, and the helper is connected), then the site's mode and the
+ *  tab's pause. */
 export function siteNodes(push: PanelPush, send: (c: PanelCommand) => void): HTMLElement[] {
-  if (push.tabId === undefined || !push.host || !push.site) return [];
+  if (push.tabId === undefined || !push.host || !push.behaviour) return [];
   const out: HTMLElement[] = [];
   if (push.connected && offersRead(push.state)) {
     out.push(readButton(push.tabId, send));
   }
-  out.push(el("hr"), siteSection(push.host, push.site, send));
+  out.push(el("hr"), siteSection(push.host, push.behaviour, !!push.paused, push.tabId, send));
+  return out;
+}
+
+/** The form's controls, while the site is on and a frame shows a form: what was found, "N new fields — Scan new",
+ *  Scan, Fill all, and Stop while a run goes. */
+export function formNodes(push: PanelPush, send: (c: PanelCommand) => void): HTMLElement[] {
+  const f = push.form, tabId = push.tabId;
+  if (tabId === undefined || !f || !push.behaviour?.enabled || (!f.found && !f.run)) return [];
+  const cmd = (action: UserCommand["action"]): void => send({ kind: "cmd", tabId, action });
+  const button = (text: string, action: UserCommand["action"], cls = "save"): HTMLButtonElement => {
+    const b = el("button", cls, text);
+    b.addEventListener("click", () => cmd(action));
+    return b;
+  };
+  const out: HTMLElement[] = [];
+  const box = el("section", "form");
+  if (!f.scanned) box.append(el("p", "status", `Form found · ${f.fields} field${f.fields === 1 ? "" : "s"} — press Scan to read it`));
+  else if (f.fresh > 0) {
+    const p = el("p", "notice", `${f.fresh} new field${f.fresh === 1 ? "" : "s"} — `);
+    p.append(button("Scan new", "scan_fresh", "link"));
+    box.append(p);
+  }
+  const bar = el("div", "actions");
+  const busy = !!f.run && !f.run.paused;
+  const scan = button("Scan", "scan"), fill = button("Fill all", "fill_all");
+  scan.disabled = busy;
+  fill.disabled = busy || !f.scanned;
+  bar.append(scan, fill);
+  if (f.run) bar.append(button(f.run.paused ? "Resume" : "Stop", f.run.paused ? "resume" : "stop", "link"));
+  box.append(bar);
+  out.push(box);
   return out;
 }
 
@@ -71,20 +105,32 @@ export function modelSection(model: ClaudeModel, send: (c: { kind: "model_set"; 
   return box;
 }
 
-export function siteSection(host: string, site: SiteSettings,
-  send: (c: { kind: "settings_set"; host: string; auto_digest?: boolean; auto_fill?: boolean }) => void): HTMLElement {
+const MODES: [PresetName, string][] = [["manual", "Manual"], ["assist", "Assist"], ["auto", "Auto"], ["off", "Off"]];
+
+/** The site's mode (a preset; "Custom" when the switches match none) and the tab's pause. */
+export function siteSection(host: string, b: Behaviour, paused: boolean, tabId: number, send: (c: PanelCommand) => void): HTMLElement {
   const box = el("section", "site");
   box.append(el("h2", "", `Settings for ${host}`));
-  const toggle = (label: string, on: boolean, key: "auto_digest" | "auto_fill"): HTMLElement => {
-    const row = el("label", "toggle");
-    const cb = el("input");
-    cb.type = "checkbox";
-    cb.checked = on;
-    cb.addEventListener("change", () => send({ kind: "settings_set", host, [key]: cb.checked }));
-    row.append(cb, ` ${label}`);
-    return row;
-  };
-  box.append(toggle("Read postings automatically", site.auto_digest, "auto_digest"),
-    toggle("Fill forms automatically", site.auto_fill, "auto_fill"));
+  const mode = el("label", "toggle");
+  const select = el("select");
+  const now = presetOf(b);
+  for (const [value, label] of [...MODES, ...(now === "custom" ? [["custom", "Custom"]] : [])]) {
+    const o = el("option", "", label);
+    o.value = value;
+    select.append(o);
+  }
+  select.value = now;
+  select.addEventListener("change", () => {
+    const m = MODES.find(([v]) => v === select.value)?.[0];
+    if (m) send({ kind: "cmd", tabId, action: "set_mode", mode: m });
+  });
+  mode.append("Mode ", select);
+  const pause = el("label", "toggle");
+  const cb = el("input");
+  cb.type = "checkbox";
+  cb.checked = paused;
+  cb.addEventListener("change", () => send({ kind: "cmd", tabId, action: cb.checked ? "pause_tab" : "unpause_tab" }));
+  pause.append(cb, " Pause this tab");
+  box.append(mode, pause);
   return box;
 }

@@ -240,6 +240,11 @@ RECORD = """(cfg) => {
     resume: () => window.__cfg.resume,
     cover: () => window.__cfg.cover ?? null,
     applied: (job) => { (log.applied = log.applied || []).push(job.key); },
+    // a submit with a passive scan: its fields go in, and the application starts (cfg.submitted: the job it starts)
+    submitted: async (t, f, m) => { (log.submitted = log.submitted || []).push([f, m.doc, m.scanned.map((x) => x.id)]);
+      if (window.__cfg.submitted === undefined) return null;
+      (window.__cfg.docs ||= ['a', 'b']).push(m.doc);
+      await window.__linkGate; window.__cfg.job = window.__cfg.submitted; return window.__cfg.job; },
     pageText: async (tab, frame) => { log.texts.push(frame); const t = window.__cfg.text; return Array.isArray(t) ? t.shift() : t ?? null; },
     changed: () => { log.changed++; },
     now: () => window.__cfg.now ?? Date.now(),
@@ -627,3 +632,70 @@ def test_an_applied_job_is_forgotten_by_the_start_cache(page_for):
     p = rec(page_for, replies={"mark_applied": [{"confirmed": True, "status": "applied"}]})
     p.evaluate("window.__rec.markApplied(7, 42)")
     assert p.evaluate("window.__log.applied") == ["k"]
+
+
+# ---- an application filled by hand, never scanned
+
+def test_hand_filled_application_is_recorded(page_for):
+    p = page_for("submit_form.html")
+    p.evaluate("""() => { window.caps = []; window.addEventListener('submit', (e) => e.preventDefault());
+      __jc.fill.trackUserEdits();
+      __jc.submit.watchSubmit((m) => window.caps.push(m), document, undefined, () => 4); }""")   # frame 4; no scan ran
+    assert p.evaluate("document.querySelectorAll('[data-jc-id]').length") == 0
+    p.fill("#first_name", "Sam")
+    p.fill("#why", "Because Acme builds payments.")
+    p.select_option("#country", "Canada")
+    p.click("#send")
+    caps = p.evaluate("window.caps")
+    assert len(caps) == 1
+    c = caps[0]
+    count = p.evaluate("__jc.snapshot.freshCount(document).fields")
+    assert len(c["scanned"]) == count and all(f["id"].startswith("4:") for f in c["scanned"])   # every field, passively
+    by = {f["label"]: f for f in c["scanned"]}
+    assert by["First name"]["value"] == "Sam" and by["Country"]["value"] == "Canada"
+    assert c["values"][by["First name"]["id"]] == "Sam"
+    for label in ("First name", "Why Acme?"):                                  # what the user typed is theirs
+        assert c["fields"][by[label]["id"]]["user_edited"] is True
+    assert c["fields"][by["Years of Python"]["id"]]["user_edited"] is False
+    assert not any("privacy" in f["label"].lower() for f in c["fields"].values())   # consent: still never captured
+
+
+def test_no_passive_scan_without_the_frame_id_or_on_a_page_that_is_no_application(page_for):
+    p = page_for("submit_form.html")
+    p.evaluate("""() => { window.caps = []; window.addEventListener('submit', (e) => e.preventDefault());
+      __jc.submit.watchSubmit((m) => window.caps.push(m), document, undefined, () => undefined); }""")
+    p.click("#send")
+    assert p.evaluate("window.caps") == [] and p.evaluate("document.querySelectorAll('[data-jc-id]').length") == 0
+    q = page_for("plain_article.html")                                          # a search box's submit is none of ours
+    q.evaluate("""() => { window.caps = []; document.body.insertAdjacentHTML('beforeend',
+        '<form id=f><input name=q><button id=go>Search</button></form>');
+      document.getElementById('f').addEventListener('submit', (e) => e.preventDefault());
+      __jc.submit.watchSubmit((m) => window.caps.push(m), document, undefined, () => 0); }""")
+    q.click("#go")
+    assert q.evaluate("window.caps") == [] and q.evaluate("document.querySelectorAll('[data-jc-id]').length") == 0
+
+
+SCANNED = [{"id": "0:9", "frame": 0, "kind": "text", "label": "Q", "required": False, "value": "x"}]
+
+
+def test_a_hand_filled_submit_starts_the_application_and_its_page_after_is_checked(page_for):
+    p = rec(page_for, job=None, submitted={"job_id": 42, "key": "k", "status": "applying"},
+            replies={"submitted": [{"saved": 1}], "confirm": [{"confirmed": True, "status": "applied"}]}, text="Thanks!")
+    p.evaluate("() => { window.__linkGate = new Promise((r) => { window.__openLink = r; }); }")
+    submit(p, 0, cap("h", {"0:9": "x"}, {"0:9": {"label": "Q", "kind": "text", "user_edited": True}}) | {"scanned": SCANNED})
+    commit(p)                                                    # the page after it, while the application starts
+    p.wait_for_timeout(50)
+    assert asks(p, "submitted") == [] and asks(p, "confirm") == []
+    assert p.evaluate("window.__log.submitted") == [[0, "h", ["0:9"]]]
+    p.evaluate("() => window.__openLink()")
+    p.evaluate("window.__until(() => window.__log.asks.some((a) => a[0] === 'confirm'))")
+    sub = asks(p, "submitted")
+    assert len(sub) == 1 and sub[0]["job_id"] == 42 and sub[0]["values"] == {"0:9": "x"}
+    p.evaluate("window.__until(() => (window.__log.applied || []).length)")
+
+
+def test_a_hand_filled_submit_with_no_job_found_records_nothing(page_for):
+    p = rec(page_for, job=None, replies={"submitted": [{"saved": 1}]})
+    submit(p, 0, cap("h", {"0:9": "x"}, {"0:9": {"label": "Q", "kind": "text", "user_edited": True}}) | {"scanned": SCANNED})
+    p.wait_for_timeout(50)
+    assert p.evaluate("window.__log.submitted") == [[0, "h", ["0:9"]]] and asks(p, "submitted") == []

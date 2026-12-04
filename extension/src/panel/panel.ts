@@ -4,7 +4,7 @@ import { coverSection } from "./cover";
 import { changePicker, jobsSection, newJobsState } from "./jobs";
 import { recordSection } from "./record";
 import { resumeSection } from "./resume";
-import { modelNodes, pauseText, siteNodes } from "./site";
+import { formNodes, modelNodes, pauseText, siteNodes } from "./site";
 
 const app = document.getElementById("app")!;
 let port: chrome.runtime.Port;
@@ -150,7 +150,7 @@ function status(a: AppView): string {
     case "filling": return `Filling ${a.total ?? 0} fields…`;
     case "done": return "Done — review the highlighted fields";
     case "unlinked": return "This form isn't linked to a job posting.";
-    case "ready": return "Ready — press Fill to fill this form.";
+    case "ready": return "Ready — press Fill all to fill this form.";
     default: return "";
   }
 }
@@ -209,12 +209,6 @@ function appView(a: AppView, tabId: number): HTMLElement[] {
   if (a.job) out.push(recordSection(a.job, a.record, tabId, (c) => port.postMessage(c)));
   out.push(list("amber", "Check these (inferred or drafted)", a.amber.map((x) => fieldLine(tabId, x, x.label, x.reason))));
   out.push(list("red", "Left for you", a.red.map((x) => fieldLine(tabId, x, x.label, x.why))));
-  if (!a.formless) {
-    const fill = el("button", "save", "Fill") as HTMLButtonElement;
-    fill.disabled = ["linking", "reading", "filling"].includes(a.status);
-    fill.addEventListener("click", () => port.postMessage({ kind: "fill", tabId } satisfies PanelCommand));
-    out.push(fill);
-  }
   if (a.error && a.error.code !== "helper_disconnected") out.push(el("p", "error", errorText(a.error)));
   return out.filter((e): e is HTMLElement => e !== null);
 }
@@ -230,10 +224,11 @@ function pageNodes(push: PanelPush): HTMLElement[] {
     p.append("Helper not connected — run ", el("code", "", "jf helper-install"), ", then reload the extension");
     nodes.push(p);
   }
-  if (push.app && push.tabId !== undefined) {
-    nodes.push(...appView(push.app, push.tabId));
-    if (s) nodes.push(el("hr", ""));   // the posting's digest below
-  }
+  const send = (c: PanelCommand): void => port.postMessage(c);
+  const form = formNodes(push, send);
+  if (push.app && push.tabId !== undefined) nodes.push(...appView(push.app, push.tabId));
+  nodes.push(...form);
+  if ((push.app || form.length) && s) nodes.push(el("hr", ""));   // the posting's digest below
   if (!s) {
     if (!push.app) nodes.push(el("p", "status", push.host ? "No job posting detected on this page." : "Open a job posting."));
   } else if (s.status === "reading") {
@@ -243,9 +238,8 @@ function pageNodes(push: PanelPush): HTMLElement[] {
     // A helper-down error is already explained above.
     if (s.error && s.error.code !== "helper_disconnected") nodes.push(el("p", "error", resetMessage(s)));
   }
-  // Automatic reading off for the site or paused: the user reads the posting by hand; then the site's settings,
-  // then the Claude model.
-  const send = (c: PanelCommand): void => port.postMessage(c);
+  // Automatic reading off for the site or paused: the user reads the posting by hand; then the site's mode and the
+  // tab's pause, then the Claude model.
   const site = siteNodes(push, send);
   nodes.push(...site, ...modelNodes(push, send, site.length > 0));
   return nodes;
