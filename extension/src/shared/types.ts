@@ -1,4 +1,4 @@
-import type { Behaviour, Category, PresetName, SettingsPatch } from "./settings";
+import type { Behaviour, Category, PresetName, Settings, SettingsPatch } from "./settings";
 export type FieldKind = "text"|"textarea"|"email"|"tel"|"number"|"date"|"select"|"radio"|"checkbox_group"|"checkbox"|"file"|"combobox"|"contenteditable";
 export interface Field { id: string; frame: number; kind: FieldKind; label: string; section?: string; help?: string;
   required: boolean; value: string | string[] | boolean | null; maxlength?: number; options?: string[]; accept?: string; }
@@ -219,6 +219,9 @@ export interface PanelPush {
   docs?: DocsView;
   /** Automatic reading is paused until this time (ms since the epoch): Claude's usage limit was reached. */
   pausedUntil?: number;
+  /** Every setting (settings.ts), and the helper's version once it answered a ping. */
+  settings?: Settings;
+  helperVersion?: string;
   /** The Claude model every task uses, once the helper has said (the helper's `model`). */
   model?: ClaudeModel;
 }

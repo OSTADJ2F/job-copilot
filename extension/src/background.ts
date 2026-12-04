@@ -37,6 +37,7 @@ const skipped = new Map<number, PageMessage>();                       // tab -> 
 let port: chrome.runtime.Port | null = null;
 let connected = false;
 let model: ClaudeModel | undefined;   // the helper's model setting, once it has said
+let helperVersion: string | undefined;   // from its ping
 let backoff = 2000;
 let reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -77,6 +78,8 @@ async function pushToPanels(): Promise<void> {
     }
     if (until !== null) msg.pausedUntil = until;
     if (connected && model) msg.model = model;
+    msg.settings = settings.all();
+    if (connected && helperVersion) msg.helperVersion = helperVersion;
     try { p.postMessage(msg); } catch { /* panel closed */ }
   }
   await updateBadges();
@@ -172,7 +175,8 @@ function connect(): void {
     backoff = Math.min(backoff * 2, 30000);
   });
   ask("ping", {}).then(
-    () => { backoff = 2000; setConnected(true); void settings.retryMigration().catch(() => {}); askModel({ get: true });
+    (r) => { const v = (r as { version?: unknown } | null)?.version; if (typeof v === "string") helperVersion = v;
+      backoff = 2000; setConnected(true); void settings.retryMigration().catch(() => {}); askModel({ get: true });
       documents.refreshAll(tabJobs()); },
     () => { /* the disconnect handler deals with it */ },
   );

@@ -9,7 +9,10 @@ const HOST = "jobs.acme.test";
 const MANUAL = withPreset(DEFAULTS.defaults, "manual");
 const LINKED: AppView = { status: "idle", job: { job_id: 3, key: "k3", title: "Backend Engineer", company: "Acme", status: "saved" },
   amber: [], red: [], questions: [] };
-const linkedManual: PanelPush = { state: null, connected: true, tabId: 7, host: HOST, behaviour: MANUAL, paused: false, app: LINKED };
+const SETTINGS = { ...structuredClone(DEFAULTS), sites: { [HOST]: { fill: "auto" as const } },
+  rules: [{ sig: "s-Gender", label: "Gender", action: "never" as const }, { sig: "s-Pronouns", label: "Pronouns", site: HOST, action: "never" as const }] };
+const linkedManual: PanelPush = { state: null, connected: true, tabId: 7, host: HOST, behaviour: MANUAL, paused: false, app: LINKED,
+  settings: SETTINGS, model: "sonnet", helperVersion: "0.4.0" };
 
 const UP = "C:/Users/sam/JOB/data/upload";
 const ready = (name: string, dir: string, version: string, note?: string): DocView =>

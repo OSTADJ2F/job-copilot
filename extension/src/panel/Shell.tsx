@@ -1,12 +1,11 @@
-import { useState } from "preact/hooks";
 import type { PanelPush } from "../shared/types";
 import { Banner } from "../ui/components/Banner";
 import { Button } from "../ui/components/Button";
 import { EmptyState } from "../ui/components/EmptyState";
-import { TextField } from "../ui/components/TextField";
 import { Dock } from "./dock/Dock";
 import { Header } from "./Header";
 import { PageView } from "./views/PageView";
+import { SettingsView } from "./views/SettingsView";
 import type { PanelConnection, PanelStore, View } from "./store";
 
 const TABS: { view: View; label: string }[] = [
@@ -31,13 +30,9 @@ function Notices({ push, conn }: { push: PanelPush; conn: PanelConnection }) {
   return null;
 }
 
-// The views until their own tasks build them (Settings: 23, Jobs: 24, Answers: 31).
+// The views until their own tasks build them (Jobs: 24, Answers: 31).
 function JobsView() { return <EmptyState title="Your jobs">Your saved jobs show here.</EmptyState>; }
 function AnswersView() { return <EmptyState title="Your answers">The answers you saved show here.</EmptyState>; }
-function SettingsView() {
-  const [q, setQ] = useState("");
-  return <div><TextField label="Find a setting" value={q} onInput={setQ} /></div>;
-}
 
 export function Shell({ store, conn }: { store: PanelStore; conn: PanelConnection }) {
   const { push, view } = store;
@@ -60,7 +55,7 @@ export function Shell({ store, conn }: { store: PanelStore; conn: PanelConnectio
         ))}
       </nav>
       <section id="view" class="view" role="tabpanel" aria-labelledby={`tab-${view}`}>
-        {view === "page" ? <PageView push={push} conn={conn} /> : view === "jobs" ? <JobsView /> : view === "answers" ? <AnswersView /> : <SettingsView />}
+        {view === "page" ? <PageView push={push} conn={conn} /> : view === "jobs" ? <JobsView /> : view === "answers" ? <AnswersView /> : <SettingsView push={push} conn={conn} />}
       </section>
       <div id="dock" class="dock"><Dock push={push} conn={conn} /></div>
     </main>
