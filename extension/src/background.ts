@@ -1,3 +1,4 @@
+import { Activity } from "./background/activity";
 import { Covers } from "./background/cover";
 import { Pause, type PauseStore } from "./background/pause";
 import { Records } from "./background/record";
@@ -71,7 +72,7 @@ async function pushToPanels(): Promise<void> {
     } else {
       const host = noteHost(id, tab?.url);   // empty for a page that is not a web page: no settings, no Read button
       msg = { state: getState(id), connected, tabId: id, app: records.decorate(id, covers.decorate(id, resumes.decorate(id, orch.app(id)))),
-        form: orch.form(id), host, ...(host ? { behaviour: settings.behaviour(host) } : {}), paused: settings.paused(id) };
+        form: orch.form(id), activity: activity.list(id), host, ...(host ? { behaviour: settings.behaviour(host) } : {}), paused: settings.paused(id) };
     }
     if (until !== null) msg.pausedUntil = until;
     if (connected && model) msg.model = model;
@@ -274,6 +275,7 @@ function skipField(tabId: number, e: FieldEntry): boolean {
 }
 
 const ledger = new Ledger(areaFlagStore(chromeSession));
+const activity = new Activity();   // what the extension did on each tab, and why
 
 const resumes = new Resumes({
   ask, send: toFrame,
@@ -304,7 +306,7 @@ const linking = new Linking({
 const orch = new Orchestrator({
   ask, toFrame, behaviour, paused: (tabId) => settings.paused(tabId), skip: skipField, ledger, linking,
   changed: () => void pushToPanels(),
-  log: (tabId, text, why) => console.debug(`Job Copilot [tab ${tabId}]: ${text} (${why})`),
+  log: (tabId, text, why) => activity.add(tabId, text, why),
   beforeSuggest: (tabId, job, frames) => {
     const b = behaviour(tabId);
     if (b.coverLetter === "auto") covers.onPlan(tabId, job, frames);   // the cover letter is written meanwhile, never waited for
@@ -478,6 +480,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   forgetTab(tabId);
   records.remove(tabId);   // first: it still needs the résumé and cover letter state of the tab
   orch.remove(tabId);   // its ledger and link too
+  activity.remove(tabId);
   settings.forgetTab(tabId);
   resumes.remove(tabId);
   covers.remove(tabId);

@@ -455,3 +455,31 @@ def test_form_view_shape(page_for):
                                                 "total": 3}
     p.evaluate("async () => { __openFill(); await __filling; }")
     assert "run" not in p.evaluate("__orch.form(7)") and p.evaluate("__orch.form(7).lastRun")
+
+
+# ---- the activity log
+
+def test_log_caps_at_100_newest_first(page_for):
+    p = harness(page_for)
+    r = p.evaluate("""() => { const a = new __jc.activity.Activity();
+      for (let i = 0; i < 130; i++) a.add(7, 'line ' + i, 'why ' + i, 1000 + i);
+      a.add(8, 'other tab', 'x', 5);
+      const seven = a.list(7); a.remove(8);
+      return [seven.length, seven[0], seven.at(-1), a.list(8)] }""")
+    assert r == [100, {"text": "line 129", "why": "why 129", "at": 1129}, {"text": "line 30", "why": "why 30", "at": 1030}, []]
+
+
+def test_every_write_is_attributed(page_for):
+    p = harness(page_for, "manual")
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    cmd(p, {"action": "fill_all"})
+    logs = p.evaluate("__log.logs")
+    for label in ("First Name", "Last Name", "Email"):
+        assert [f'Filled "{label}"', "you clicked Fill all"] in logs
+    q = harness(page_for, "auto")
+    show(q, 0, form(THREE))
+    logs = q.evaluate("__log.logs")
+    for label in ("First Name", "Last Name", "Email"):
+        assert [f'Filled "{label}"', "Auto mode"] in logs
+    assert ["Filling 3 fields", "Auto mode"] in logs

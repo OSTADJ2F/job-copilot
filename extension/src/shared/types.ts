@@ -184,6 +184,8 @@ export interface ResumeView {
   autofillStep?: boolean;
 }
 
+/** A line of the activity log: what the extension did, and what set it off ("you clicked Fill all", "Auto mode"). */
+export interface ActivityLine { text: string; why: string; at: number }
 /** Background to panel, over the port named "panel": the active tab of the panel's window. */
 export interface PanelPush {
   state: TabState | null; connected: boolean; tabId?: number; app?: AppView | null;
@@ -192,6 +194,8 @@ export interface PanelPush {
   host?: string; behaviour?: Behaviour; paused?: boolean;
   /** The tab's form: what the frames signal and what the ledger holds. */
   form?: FormView | null;
+  /** What the extension did on the tab, newest first. */
+  activity?: ActivityLine[];
   /** Automatic reading is paused until this time (ms since the epoch): Claude's usage limit was reached. */
   pausedUntil?: number;
   /** The Claude model every task uses, once the helper has said (the helper's `model`). */

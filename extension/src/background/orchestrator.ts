@@ -68,6 +68,13 @@ interface Tab {
 }
 
 const STATED = new Set<Source | undefined>(["profile", "answers", "resume"]);
+/** What the user clicked, by the button's name. */
+const BUTTONS: Partial<Record<UserCommand["action"], string>> = {
+  scan: "Scan", scan_fresh: "Scan new", suggest: "Suggest", fill: "Fill", fill_selected: "Fill selected", fill_all: "Fill all",
+  undo: "Undo", undo_last: "Undo", skip: "Skip", include: "Include", select: "Select", unselect: "Unselect", edit: "Edit",
+};
+/** A field as the activity log names it. */
+const label = (e: FieldEntry | undefined): string => `"${e?.field.label || e?.id || "a field"}"`;
 /** The helper's refusal of a secret answer (a password, a government ID number, bank or card details): answers.py. */
 const NEVER_SAVED = /\bnever saved\b/i;
 const NO_PAGE: DescribeReply = { doc: "", url: "", title: "", headings: [], text: "", jsonld: [], has_password: false };
@@ -147,7 +154,7 @@ export class Orchestrator {
   command(tabId: number, c: UserCommand): Promise<void> {
     const t = this.tab(tabId);
     const l = this.deps.ledger;
-    const why = `you clicked ${c.action.replace(/_/g, " ")}`;
+    const why = `you clicked ${BUTTONS[c.action] ?? c.action.replace(/_/g, " ")}`;
     switch (c.action) {
       case "stop": this.stop(tabId); return Promise.resolve();
       case "undo": case "undo_last": {
@@ -568,7 +575,8 @@ export class Orchestrator {
       byFrame.get(e.frame)!.push(e);
       l.patch(tabId, e.id, { status: "filling" });
     }
-    this.deps.log(tabId, `Filling ${entries.length} fields`, c.why);
+    const why = c.user ? c.why : "Auto mode";   // what set off each write
+    this.deps.log(tabId, `Filling ${entries.length} field${entries.length === 1 ? "" : "s"}`, why);
     this.deps.changed(tabId);
     try {
       await Promise.all([...byFrame].map(async ([frame, list]) => {
@@ -585,6 +593,7 @@ export class Orchestrator {
         if (!Array.isArray(res) || !this.alive(tabId, t)) return;
         const mine = (res as ItemResult[]).filter((r) => l.get(tabId, r.id)?.doc === doc);
         l.applyResults(tabId, run.id, mine, auto);
+        for (const r of mine) if (r.state === "filled") this.deps.log(tabId, `Filled ${label(l.get(tabId, r.id))}`, why);
         run.done += mine.filter((r) => r.state !== "stopped").length;
         this.deps.changed(tabId);
       }));
@@ -638,7 +647,10 @@ export class Orchestrator {
       const run = this.nextRun();
       const r = await this.deps.toFrame(tabId, frame, { kind: "fill", doc: doc!, items: [item], run, explicit: true }).catch(() => null);
       result = Array.isArray(r) ? (r as ItemResult[])[0] : undefined;
-      if (result && l.get(tabId, a.field_id)?.doc === doc) l.applyResults(tabId, run, [result], false);
+      if (result && l.get(tabId, a.field_id)?.doc === doc) {
+        l.applyResults(tabId, run, [result], false);
+        if (result.state === "filled") this.deps.log(tabId, `Filled ${label(l.get(tabId, a.field_id))}`, "you answered its question");
+      }
     }
     t.notice = result ? undefined : "Saved — the form changed, so it wasn't filled";
     this.deps.changed(tabId);
