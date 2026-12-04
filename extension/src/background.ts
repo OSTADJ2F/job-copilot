@@ -353,6 +353,8 @@ const resumes = new Resumes({
   amend: (tabId, fn) => orch.amend(tabId, fn),
   changed: () => void pushToPanels(),
   ready: (tabId) => void orch.onEvent(tabId, { kind: "resume_ready" }),
+  restoreMode: (tabId) => behaviour(tabId).restoreAfterParser,
+  keepSites: (tabId, ids) => orch.setOwner(tabId, ids, "site"),
 });
 
 const covers = new Covers({
@@ -579,6 +581,8 @@ chrome.runtime.onConnect.addListener((p) => {
     else if (c?.kind === "doc_reveal") void documents.reveal(c.which, c.job_id).catch(() => { /* the panel shows nothing */ });
     else if (c?.kind === "doc_attach") void attachDoc(c.tabId, c.which);
     else if (c?.kind === "jobs_load") answerPanel(p, c.rid, ask("jobs_list", {}));
+    else if (c?.kind === "restore_mine") void resumes.restoreMine(c.tabId);
+    else if (c?.kind === "keep_sites") resumes.keepSites(c.tabId);
     else if (c?.kind === "answers_load") answerPanel(p, c.rid, ask("answers_list", {}));
     else if (c?.kind === "answer_update") answerPanel(p, c.rid, ask("answer_update", { q: c.q, scope: c.scope, answer: c.answer }));
     else if (c?.kind === "answer_delete") answerPanel(p, c.rid, ask("answer_delete", { q: c.q, scope: c.scope }));

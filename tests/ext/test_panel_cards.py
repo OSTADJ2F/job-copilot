@@ -213,3 +213,19 @@ def test_activity_newest_first_with_why(panel_page):
     assert len(lines) == 2 and 'Filled "Email"' in lines[0] and "— you clicked Fill all" in lines[0]
     assert "Scanned 14 fields" in lines[1] and "— you clicked Scan" in lines[1]
     assert a.locator("time").count() == 2
+
+
+def test_resume_parser_banner_sends_restore_or_keep(panel_page):
+    p = panel_page("linked_manual")
+    show(p, resume={"state": "ready", "changes": 1, "attached": "Sam Rivera - Resume.pdf",
+                    "parserChanged": [{"id": "0:1", "label": "First name"}, {"id": "0:2", "label": "Email"}]})
+    c = card(p, "Résumé")
+    assert "The site changed 2 fields after reading your résumé" in c.inner_text()
+    c.get_by_role("button", name="Restore mine").click()
+    c.get_by_role("button", name="Keep the site's").click()
+    assert said(p)[-2:] == [{"kind": "restore_mine", "tabId": 7}, {"kind": "keep_sites", "tabId": 7}]
+    show(p, resume={"state": "ready", "changes": 1, "attached": "Sam Rivera - Resume.pdf",
+                    "parserChanged": [{"id": "0:1", "label": "First name"}]})
+    assert "The site changed 1 field after reading your résumé" in c.inner_text()
+    show(p, resume={"state": "ready", "changes": 1, "attached": "Sam Rivera - Resume.pdf"})
+    assert c.get_by_role("button", name="Restore mine").count() == 0

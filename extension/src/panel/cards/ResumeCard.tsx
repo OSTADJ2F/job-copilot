@@ -73,8 +73,18 @@ export function ResumeCard({ r, tabId, jobId, send, offline }: {
       </>
     );
   }
+  const parser = r.parserChanged?.length ?? 0;
   return (
     <Card title="Résumé" collapsible>
+      {parser > 0 && (
+        <div class="parser-banner" role="status">
+          <p>{`The site changed ${parser} ${parser === 1 ? "field" : "fields"} after reading your résumé`}</p>
+          <div class="card-row">
+            <Button kind="primary" onClick={() => send({ kind: "restore_mine", tabId })}>Restore mine</Button>
+            <Button kind="ghost" onClick={() => send({ kind: "keep_sites", tabId })}>Keep the site's</Button>
+          </div>
+        </div>
+      )}
       {body}
       {r.attaching ? <p class="muted">Attaching the résumé…</p>
         : r.attached ? <p class="muted">{r.original ? "Attached your original résumé" : `Attached ${r.attached}`}</p>

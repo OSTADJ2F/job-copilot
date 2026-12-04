@@ -385,10 +385,10 @@ def form(flds, doc="d0", frame=0, **extra):
             "has_password": False, "title": "Backend Developer - Acme", "headings": [], "text": "", "jsonld": [], **extra}
 
 
-def harness(page_for, replies, frames=None):
+def harness(page_for, replies, frames=None, restore="always"):
     """The orchestrator in Auto mode (page changes filled too), with the résumé and cover letter wired as background.ts does."""
     p = page_for("plain_article.html")
-    p.evaluate(ORCH, {"preset": "auto", "behaviour": {"pageChanges": "fill"}, "docs": True, "value": "v",
+    p.evaluate(ORCH, {"preset": "auto", "behaviour": {"pageChanges": "fill", "restoreAfterParser": restore}, "docs": True, "value": "v",
                       "replies": {"start_application": STARTED, "fill_plan": "computed", "link": {"found": False}, **replies},
                       "frames": frames or {}})
     return p
@@ -640,13 +640,8 @@ def test_workday_autofill_step_says_to_wait(page_for):
 
 # ---- the real background script (fake helper, frames and panel)
 
-def test_background_wiring_for_the_resume(page_for, dom_bundle):
-    url = "https://boards.greenhouse.io/acme/jobs/1"
-    replies = {"ping": {}, "start_application": STARTED, "fill_plan": "computed", "prepare": {"state": "running"},
-               "resume_diff": {"state": "running", "changes": 0, "edits": EDITS, "reorders": []},
-               "resume_revert": {"state": "ready", "changes": 1, "edits": EDITS, "pages": 1},
-               "digest": {"key": "url:acme/1", "cached": False, "found": True, "digest": {"title": "Backend Developer"}},
-               "file": {"name": "Sam Rivera - Resume.pdf", "mime": "application/pdf", "part": 0, "parts": 1, "b64": "JVBERg=="}}
+def resume_page(page_for, dom_bundle, url, replies):
+    """The real background, a posting read, and frame 3 showing a form with a résumé field (filled at once)."""
     p = page_for("plain_article.html")
     p.evaluate(FAKE_BACKGROUND_CHROME, replies)
     p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
@@ -654,6 +649,18 @@ def test_background_wiring_for_the_resume(page_for, dom_bundle):
     p.evaluate(SAY, [{"kind": "page", "url": url, "text": "Backend Developer at Acme", "jsonld": [], "hint": None}, 0])
     say_form(p, form([fld("3:0", "Resume/CV", "file"), fld("3:1", "First Name")], doc="dX", frame=3) | {"url": url}, 3)
     p.wait_for_function("window.__toFrames.some(([, , c]) => c.kind === 'fill')")
+    return p
+
+
+def test_background_wiring_for_the_resume(page_for, dom_bundle):
+    url = "https://boards.greenhouse.io/acme/jobs/1"
+    replies = {"ping": {}, "start_application": STARTED, "fill_plan": "computed", "prepare": {"state": "running"},
+               "resume_diff": {"state": "running", "changes": 0, "edits": EDITS, "reorders": []},
+               "resume_revert": {"state": "ready", "changes": 1, "edits": EDITS, "pages": 1},
+               "digest": {"key": "url:acme/1", "cached": False, "found": True, "digest": {"title": "Backend Developer"}},
+               "file": {"name": "Sam Rivera - Resume.pdf", "mime": "application/pdf", "part": 0, "parts": 1, "b64": "JVBERg=="},
+               "__behaviour": {"restoreAfterParser": "always"}}
+    p = resume_page(page_for, dom_bundle, url, replies)
     assert [c["kind"] for _, _, c in p.evaluate("window.__toFrames")] == ["outline", "fill"]
     assert [m["type"] for m in p.evaluate("window.__posted") if m["type"] != "documents"][-3:] == ["resume_diff", "quick_values", "fill_plan"]
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.resume")
@@ -686,3 +693,130 @@ def test_background_wiring_for_the_resume(page_for, dom_bundle):
     p.evaluate("(m) => window.__panelSays(m)", {"kind": "resume_original", "tabId": 7})
     p.wait_for_function("(n) => window.__toFrames.filter(([, , c]) => c.kind === 'attach').length > n", arg=n)
     assert p.evaluate("window.__toFrames.at(-1)[2].original") is True
+
+
+# ---- after a site's parser: ask, always, never (Task 33)
+
+def test_ask_reports_without_restoring(page_for):
+    p = page_for("resume_parser.html")
+    by = fields(p)
+    p.evaluate("""() => document.getElementById('resume').addEventListener('change', () => {
+      document.getElementById('email').value = 'parsed@example.test'; })""")      # a field the extension never set
+    fill(p, ("First Name", "Sam"), ("Last Name", "Rivera"))
+    out = run_cmd(p, cmd(by["Resume/CV"]["id"], restore="ask"))
+    assert out == {"ok": True, "name": "Sam Rivera - Resume.pdf", "restored": [],
+                   "changed": [{"id": by["First Name"]["id"], "was": "Sam", "now": "PARSED"}]}
+    assert p.input_value("#first_name") == "PARSED" and p.input_value("#last_name") == "Rivera"
+    assert mark(p, by["First Name"]["id"]) == GREEN                         # nothing outlined as put back
+
+
+RESTORE_CMD = "([ids]) => __jc.upload.restoreCommand({kind: 'restore', doc: __jc.fill.DOC, ids})"
+
+
+def test_restore_mine_puts_extension_values_back_only(page_for):
+    p = page_for("resume_parser.html")
+    by = fields(p)
+    p.evaluate("__jc.fill.trackUserEdits()")
+    p.evaluate("""() => document.getElementById('resume').addEventListener('change', () => {
+      document.getElementById('email').value = 'parsed@example.test'; document.getElementById('last_name').value = 'P2'; })""")
+    fill(p, ("First Name", "Sam"), ("Last Name", "Rivera"))
+    out = run_cmd(p, cmd(by["Resume/CV"]["id"], restore="ask"))
+    assert {c["id"] for c in out["changed"]} == {by["First Name"]["id"], by["Last Name"]["id"]}
+    p.fill("#last_name", "Mine")                                             # the user's own edit meanwhile
+    got = p.evaluate(RESTORE_CMD, [[by["First Name"]["id"], by["Last Name"]["id"], by["Email"]["id"]]])
+    assert got == [{"id": by["First Name"]["id"], "ok": True}]
+    assert p.input_value("#first_name") == "Sam" and p.input_value("#last_name") == "Mine"
+    assert p.input_value("#email") == "parsed@example.test"                 # never the extension's
+    assert mark(p, by["First Name"]["id"]) == AMBER
+    assert p.evaluate("__jc.upload.restoreCommand({kind: 'restore', doc: 'other', ids: []})") is None
+
+
+CHANGED = [{"id": "0:1", "was": "v", "now": "PARSED"}]
+
+
+@pytest.mark.parametrize("mode, want", [("always", True), ("never", False), ("ask", "ask")])
+def test_always_and_never_settings(page_for, mode, want):
+    p = harness(page_for, {"resume_diff": {"state": "running", "changes": 0, "edits": [], "reorders": []}},
+                {"attach": {"ok": True, "name": "Sam Rivera - Resume.pdf", "restored": []}}, restore=mode)
+    on_form(p, form([RESUME, NAME]))
+    status(p, state="ready", changes=1)
+    p.evaluate("window.__until(() => window.__view(7).resume.attached)")
+    assert [c["restore"] for c in sent(p, "attach")] == [want]
+
+
+def asked(page_for):
+    p = harness(page_for, {"resume_diff": {"state": "running", "changes": 0, "edits": [], "reorders": []}},
+                {"attach": {"ok": True, "name": "Sam Rivera - Resume.pdf", "restored": [], "changed": CHANGED}}, restore="ask")
+    on_form(p, form([RESUME, NAME]))
+    status(p, state="ready", changes=1)
+    p.evaluate("window.__until(() => window.__view(7).resume.attached)")
+    assert p.evaluate("window.__view(7).resume.parserChanged") == [{"id": "0:1", "label": "First Name"}]
+    return p
+
+
+def test_keep_sites_marks_fields_site_owned(page_for):
+    p = asked(page_for)
+    p.evaluate("window.__resumes.keepSites(7)")
+    assert p.evaluate("window.__ledger.get(7, '0:1').owner") == "site"
+    assert "parserChanged" not in p.evaluate("window.__view(7).resume")
+    assert sent(p, "restore") == []
+
+
+def test_restore_mine_sends_the_restore_command(page_for):
+    p = asked(page_for)
+    p.evaluate("window.__cfg.frames.restore = [{id: '0:1', ok: true}]")
+    p.evaluate("window.__resumes.restoreMine(7)")
+    assert sent(p, "restore") == [{"kind": "restore", "doc": "d0", "ids": ["0:1"]}]
+    view = p.evaluate("window.__view(7)")
+    assert "parserChanged" not in view["resume"]
+    assert view["amber"] == [{"id": "0:1", "frame": 0, "label": "First Name", "reason": RESTORED}]
+
+
+def test_a_later_parser_write_is_asked_about_too(page_for):
+    p = asked(page_for)
+    p.evaluate("""() => window.__resumes.restored(7, 0, {kind: 'restored', doc: 'd0', restored: [],
+      changed: [{id: '0:2', was: 'x', now: 'LATE'}, {id: '0:1', was: 'v', now: 'P3'}]})""")
+    assert p.evaluate("window.__view(7).resume.parserChanged") == [{"id": "0:1", "label": "First Name"}]   # 0:2: no such field
+
+
+def test_ask_reports_a_slow_parsers_later_write(page_for):
+    p = page_for("resume_parser.html")
+    by = fields(p)
+    fill(p, ("First Name", "Sam"), ("Last Name", "Rivera"))
+    p.evaluate("""() => document.getElementById('resume').addEventListener('change', () => {
+      setTimeout(() => { document.getElementById('last_name').value = 'LATE'; }, 250); })""")
+    c = cmd(by["Resume/CV"]["id"], restore="ask")
+    c["doc"] = p.evaluate("__jc.fill.DOC")
+    out = p.evaluate("""async (cmd) => { window.__late = [];
+      const get = async (req) => ({ ok: true, name: 'R.pdf', mime: 'application/pdf', part: req.part, parts: 1, b64: 'JVBERg==' });
+      return __jc.upload.attachCommand(cmd, get, 0, {quietMs: 50, capMs: 800,
+        later: {run: (w) => w(), report: (r, ch) => window.__late.push([r, ch])}}); }""", c)
+    assert out["changed"] == [{"id": by["First Name"]["id"], "was": "Sam", "now": "PARSED"}]
+    p.wait_for_function("window.__late.length > 0", timeout=3000)
+    p.wait_for_timeout(900)                                                  # past the cap: nothing reported twice
+    assert p.evaluate("window.__late") == [[[], [{"id": by["Last Name"]["id"], "was": "Rivera", "now": "LATE"}]]]
+    assert p.input_value("#last_name") == "LATE" and p.input_value("#first_name") == "PARSED"
+
+
+@pytest.mark.parametrize("button", ["restore_mine", "keep_sites"])
+def test_background_asks_after_a_parser_by_default(page_for, dom_bundle, button):
+    url = "https://boards.greenhouse.io/acme/jobs/1"
+    replies = {"ping": {}, "start_application": STARTED, "fill_plan": "computed", "prepare": {"state": "running"},
+               "resume_diff": {"state": "running", "changes": 0, "edits": EDITS, "reorders": []},
+               "digest": {"key": "url:acme/1", "cached": False, "found": True, "digest": {"title": "Backend Developer"}}}
+    p = resume_page(page_for, dom_bundle, url, replies)
+    p.evaluate("""() => { window.__attachReply = {ok: true, name: 'Sam Rivera - Resume.pdf', restored: [],
+      changed: [{id: '3:1', was: 'v', now: 'PARSED'}]}; }""")
+    p.evaluate("""() => window.__helperSays({event: 'resume_status', job_id: 42, state: 'ready', changes: 2})""")
+    p.wait_for_function("window.__pushes.at(-1).app?.resume?.parserChanged")
+    (c,) = [c for _, _, c in p.evaluate("window.__toFrames") if c["kind"] == "attach"]
+    assert c["restore"] == "ask"
+    assert p.evaluate("window.__pushes.at(-1).app.resume.parserChanged") == [{"id": "3:1", "label": "First Name"}]
+    p.evaluate("(kind) => window.__panelSays({kind, tabId: 7})", button)
+    p.wait_for_function("!window.__pushes.at(-1).app.resume.parserChanged")
+    restores = [x for x in p.evaluate("window.__toFrames") if x[2]["kind"] == "restore"]
+    if button == "restore_mine":
+        assert restores == [[7, 3, {"kind": "restore", "doc": "dX", "ids": ["3:1"]}]]
+    else:
+        assert restores == []
+        p.wait_for_function("window.__pushes.at(-1).form.entries.find((e) => e.id === '3:1').owner === 'site'")

@@ -542,6 +542,14 @@ export class Orchestrator {
     await this.dispatch(tabId, t, { kind: "scan_done", ids, origin: c.origin, user: c.user }, c);
   }
 
+  /** These fields are `owner`'s now (Keep the site's, after a résumé parser): bulk and automatic fills leave them. */
+  setOwner(tabId: number, ids: string[], owner: FieldEntry["owner"]): void {
+    const l = this.deps.ledger;
+    let any = false;
+    for (const id of ids) if (l.get(tabId, id)) { l.patch(tabId, id, { owner }); any = true; }
+    if (any) this.deps.changed(tabId);
+  }
+
   /** The user said to always be asked about these fields: each not filled yet becomes a question now. */
   askAbout(tabId: number, ids: string[]): void {
     const l = this.deps.ledger;

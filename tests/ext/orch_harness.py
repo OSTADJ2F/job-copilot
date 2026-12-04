@@ -70,7 +70,8 @@ HARNESS = """(cfg) => {
   if (cfg.docs) {
     const resumes = new __jc.bgResume.Resumes({ask, send: toFrame, job: (t) => linking.job(t), frames: (t) => ledger.frames(t),
       amend: (t, fn) => window.__orch.amend(t, fn), changed: () => {},
-      ready: (t) => void window.__orch.onEvent(t, {kind: 'resume_ready'})});
+      ready: (t) => void window.__orch.onEvent(t, {kind: 'resume_ready'}),
+      restoreMode: () => window.__b.restoreAfterParser, keepSites: (t, ids) => window.__orch.setOwner(t, ids, 'site')});
     const fill = async (t, frame, doc, items) => { const r = await toFrame(t, frame, {kind: 'fill', doc, items}); return Array.isArray(r) ? r : null; };
     const covers = new __jc.bgCover.Covers({ask, fill, attach: (t, job, field, doc) => resumes.attachCover(t, job, field, doc),
       job: (t) => linking.job(t), frames: (t) => ledger.frames(t), changed: () => {}});

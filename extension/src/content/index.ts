@@ -12,7 +12,7 @@ import { renderLauncher, setLauncherUi } from "./overlay/launcher";
 import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
 import { watchBehaviour } from "./settings";
-import { attachCommand, outlineCommand, trackFilePicks, type Later } from "./upload";
+import { attachCommand, outlineCommand, restoreCommand, trackFilePicks, type Later } from "./upload";
 import { undoCommand } from "./undo";
 import { waitForPosting } from "./wait";
 import { DEFAULTS, type UiSettings } from "../shared/settings";
@@ -109,7 +109,8 @@ async function frameNow(tries = 3): Promise<number> {
   }
 }
 /** Restores after the attach replied run in turn too; what they put back goes to the background. */
-const later: Later = { run: (work) => turn(work), report: (restored) => send({ kind: "restored", doc: DOC, restored }) };
+const later: Later = { run: (work) => turn(work),
+  report: (restored, changed) => send({ kind: "restored", doc: DOC, restored, ...(changed?.length ? { changed } : {}) }) };
 chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   // a site that is Off reads and writes nothing
   if (!enabled && (m?.kind === "fill" || m?.kind === "undo" || m?.kind === "scan" || m?.kind === "describe")) {
@@ -133,6 +134,10 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   if (m?.kind === "attach") {
     frame().then((n) => turn(() => attachCommand(m, filePart, n, { later })))
       .then(reply, (e) => reply({ ok: false, error: String(e), restored: [] } satisfies AttachReply));
+    return true;
+  }
+  if (m?.kind === "restore") {   // Restore mine, after a site's résumé parser: in turn with fills
+    turn(async () => await restoreCommand(m)).then(reply, () => reply([]));
     return true;
   }
   if (m?.kind === "page_text") {   // the page after a submit, once it has settled (the background asks again while this isn't loaded)

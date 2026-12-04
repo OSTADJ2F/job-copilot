@@ -227,3 +227,5 @@ li.answer { border: 1px solid var(--border); border-radius: var(--r2); padding: 
 li.answer p { margin: 0; overflow-wrap: anywhere; }
 li.answer .answer-box { width: 100%; box-sizing: border-box; font: inherit; }
 .answers-rules h2 { font-size: inherit; margin: var(--s2) 0 var(--s1); }
+.parser-banner { border: 1px solid var(--border); border-radius: var(--r2); padding: var(--s2); margin-bottom: var(--s2); }
+.parser-banner p { margin: 0 0 var(--s1); }

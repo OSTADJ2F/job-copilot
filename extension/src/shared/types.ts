@@ -72,7 +72,9 @@ export interface FilePart { name: string; mime: string; part: number; parts: num
 export type FileReply = ({ ok: true } & FilePart) | { ok: false; error: string };
 /** Content to background: fields of document `doc` put back after the site's résumé parser wrote them again, after
  *  the attach command had replied (a slow parser). */
-export interface RestoredMessage { kind: "restored"; doc: string; restored: AttachReply["restored"]; }
+export interface RestoredMessage { kind: "restored"; doc: string; restored: AttachReply["restored"]; changed?: ParserChange[] }
+/** A field the site's résumé parser changed from the value the extension had set (`restore: "ask"`): not put back. */
+export interface ParserChange { id: string; was: unknown; now: unknown }
 /** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
 /** Content to background: the launcher's own UI settings (its place, or hidden), never anything else. */
 export interface UiPatchMessage { kind: "ui_patch"; patch: { launcherPos?: { x: number; y: number }; launcher?: false } }
@@ -82,7 +84,9 @@ export type ContentMessage = UiPatchMessage | PageMessage | SignalMessage | Acti
  *  `id` of document `doc`. `restore`: then put back the fields the site's parser overwrote; `snapshot`: reply with
  *  the frame's fields as they are afterwards; `force`: even over a file the user chose (the panel asked). */
 export interface AttachCommand {
-  kind: "attach"; doc: string; id: string; job_id: number; original: boolean; restore: boolean; snapshot: boolean; force: boolean;
+  kind: "attach"; doc: string; id: string; job_id: number; original: boolean; snapshot: boolean; force: boolean;
+  /** true: put back what the site's parser overwrote; "ask": report it (`changed`) and leave it; false: neither. */
+  restore: boolean | "ask";
   /** "cover": the job's cover letter PDF, into a cover letter field. Absent: the résumé. */
   which?: "cover";
 }
@@ -91,11 +95,13 @@ export interface AttachCommand {
  *  the field again (the page was still settled and restored). */
 export interface AttachReply {
   ok: boolean; name?: string; error?: string; removed?: boolean; restored: { id: string; ok: boolean; error?: string }[];
-  fields?: Field[];
+  fields?: Field[]; changed?: ParserChange[];
 }
 /** Background to one frame: fill these items, planned for document `doc` (the reply is ItemResult[]), scroll a
  *  field into view, attach the résumé (AttachReply), or outline a field of document `doc`. */
 export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[]; run?: number; explicit?: boolean }
+  /** Put back the extension's values in these fields the site's parser changed (AttachReply["restored"]; null: another document). */
+  | { kind: "restore"; doc: string; ids: string[] }
   | { kind: "abort"; run: number } | { kind: "scroll_to"; id: string }
   | { kind: "scan"; scope: ScanScope; probe: boolean } | { kind: "describe" }
   | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
@@ -229,6 +235,8 @@ export interface ResumeView {
   otherJob?: boolean;
   /** Workday's "Autofill with Resume" step is showing. */
   autofillStep?: boolean;
+  /** Fields the site's résumé parser changed from the extension's values, waiting for Restore mine / Keep the site's. */
+  parserChanged?: { id: string; label: string }[];
 }
 
 /** A line of the activity log: what the extension did, and what set it off ("you clicked Fill all", "Auto mode"). */
@@ -291,7 +299,9 @@ export type PanelCommand = { kind: "hello"; windowId: number } | { kind: "save";
   | { kind: "job_mark_applied"; rid: number; job_id: number; key: string }
   | { kind: "model_set"; model: ClaudeModel }
   | { kind: "change_job"; tabId: number; key: string }
-  | { kind: "read_posting"; tabId: number };
+  | { kind: "read_posting"; tabId: number }
+  /** After a site's résumé parser changed fields the extension had filled: put its values back, or keep the site's. */
+  | { kind: "restore_mine" | "keep_sites"; tabId: number };
 
 // ---- the field ledger (spec §5.2)
 
