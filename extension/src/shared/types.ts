@@ -74,7 +74,9 @@ export type FileReply = ({ ok: true } & FilePart) | { ok: false; error: string }
  *  the attach command had replied (a slow parser). */
 export interface RestoredMessage { kind: "restored"; doc: string; restored: AttachReply["restored"]; }
 /** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
-export type ContentMessage = PageMessage | SignalMessage | ActivityMessage | IntentMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
+/** Content to background: the launcher's own UI settings (its place, or hidden), never anything else. */
+export interface UiPatchMessage { kind: "ui_patch"; patch: { launcherPos?: { x: number; y: number }; launcher?: false } }
+export type ContentMessage = UiPatchMessage | PageMessage | SignalMessage | ActivityMessage | IntentMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
   | ({ kind: "field_fix" } & FixRequest) | FileRequest | RestoredMessage | SubmitMessage | StepMessage | PageChangedMessage;
 /** Background to a frame: attach the job's résumé (the tailored one, or the master with `original`) to file field
  *  `id` of document `doc`. `restore`: then put back the fields the site's parser overwrote; `snapshot`: reply with
@@ -99,7 +101,19 @@ export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[]; run?:
   | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
   | { kind: "page_text" } | { kind: "read_page" }
   | { kind: "undo"; doc: string; items: { id: string; before: Field["value"] }[] }
-  | MarksCommand;
+  | MarksCommand | { kind: "launcher"; state: LauncherState | null };
+/** What the page's launcher shows (spec §6.2), for the top frame. */
+export interface LauncherState {
+  /** The site is on, and this tab is not paused. */
+  enabled: boolean; paused: boolean;
+  /** A posting was read here; a frame shows a form (its visible fields; those no scan has read yet). */
+  posting: boolean; form: boolean; fields: number; fresh: number; scanned: boolean;
+  /** Ticked fields with a value to write; fields that need the user; fields filled; the last run that can be undone. */
+  ready: number; needs: number; filled: number; lastRun?: number;
+  run?: RunView;
+  /** Choose-fields mode is on (Task 28). */
+  choosing?: boolean;
+}
 /** What a field's badge shows (spec §6.1), one per ledger entry of the frame's document. */
 export type BadgeKind = "idle" | "working" | "ready" | "filled" | "inferred" | "ask" | "failed" | "skipped" | "yours" | "left";
 export interface BadgeState {

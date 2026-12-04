@@ -1,5 +1,8 @@
 import { useState } from "preact/hooks";
+import { fillable, isNeeds } from "../../shared/badges";
 import type { Category } from "../../shared/settings";
+
+export { fillable, isNeeds };
 import type { AppQuestion, EntryView, FormView, PanelCommand, PanelPush, UserCommand } from "../../shared/types";
 import { Button } from "../../ui/components/Button";
 import { HELPER_OFF } from "../states";
@@ -20,15 +23,11 @@ export const GROUPS: { category: Category; title: string }[] = [
 
 type Filter = "all" | "ready" | "needs" | "filled" | "skipped";
 
-export const isNeeds = (e: EntryView) => e.owner !== "user" && !e.skipped && (e.status === "question" || e.status === "failed");
 export const isReady = (e: EntryView) => e.owner !== "user" && !e.skipped && e.status === "suggested";
 export const isFilled = (e: EntryView) => e.owner !== "user" && e.status === "filled";
 export const isSkipped = (e: EntryView) => e.skipped || e.status === "left" || e.owner === "user";
 const TEST: Record<Filter, (e: EntryView) => boolean> = { all: () => true, ready: isReady, needs: isNeeds, filled: isFilled, skipped: isSkipped };
 
-/** What Fill selected writes: ticked fields with a value, never the user's nor (unasked) the site's. */
-export const fillable = (e: EntryView) => e.selected && !e.skipped && e.value !== undefined
-  && (e.status === "suggested" || e.status === "failed") && (e.owner === "none" || e.owner === "extension");
 
 const RUN: Record<string, string> = { scan: "Reading the form", suggest: "Suggesting", fill: "Filling" };
 

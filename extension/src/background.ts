@@ -62,8 +62,28 @@ async function updateBadges(): Promise<void> {
   }
 }
 
+/** What the pages show: each frame's badges and the top frame's launcher, after every change (sent a turn later, so
+ *  everything it reads exists by then). */
+const marks = new Marks({
+  entries: (tabId) => orch.form(tabId)?.entries ?? [],
+  docs: (tabId) => new Map([...(ledger.frames(tabId) ?? new Map()).entries()].map(([f, m]) => [f, m.doc])),
+  ready: (tabId) => { const d = docsFor(tabId); return (["base", "tailored", "cover"] as DocKind[]).filter((k) => d[k]?.state === "ready"); },
+  send: (tabId, frame, cmd) => toFrame(tabId, frame, cmd),
+  launcher: (tabId) => {
+    const host = hosts.get(tabId) ?? "";
+    if (!host) return null;
+    const form = orch.launcherState(tabId);
+    const posting = hasDigest(tabId);
+    if (!form?.form && !posting) return null;
+    return { enabled: settings.behaviour(host).enabled, paused: settings.paused(tabId), posting,
+      ...(form ?? { form: false, fields: 0, fresh: 0, scanned: false, ready: 0, needs: 0, filled: 0 }) };
+  },
+});
+
 /** Each panel gets the state of the active tab in its own window. */
 async function pushToPanels(): Promise<void> {
+  // the pages' launchers and badges, a turn later (this runs during start-up too, before everything exists)
+  setTimeout(() => { for (const id of new Set([...orch.tabIds(), ...tabIdsWithState()])) marks.sync(id); }, 0);
   for (const [p, windowId] of panels) {
     if (windowId === undefined) continue;   // has not said hello yet
     const [tab] = await chrome.tabs.query({ active: true, windowId });
@@ -377,13 +397,6 @@ const orch = new Orchestrator({
 });
 settings.onChange(() => { for (const id of orch.tabIds()) orch.onSettings(id); void pushToPanels(); void replaySkipped(); });
 
-/** The badges on the page: each frame's fields, after every change of the tab's ledger. */
-const marks = new Marks({
-  entries: (tabId) => orch.form(tabId)?.entries ?? [],
-  docs: (tabId) => new Map([...(ledger.frames(tabId) ?? new Map()).entries()].map(([f, m]) => [f, m.doc])),
-  ready: (tabId) => { const d = docsFor(tabId); return (["base", "tailored", "cover"] as DocKind[]).filter((k) => d[k]?.state === "ready"); },
-  send: toFrame,
-});
 
 /** The user's submit, and the page after it (record.ts): what was sent, and whether the application went through. */
 const records = new Records({
@@ -457,9 +470,21 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
       orch.onActivity(tabId, frameId, m);
       return undefined;
     case "intent": {   // the user asked for something on the page (a field's badge, the launcher)
+      if (m.action === "open_panel") {   // in the click's own message (a user gesture): Chrome may still refuse
+        chrome.sidePanel.open({ tabId }).then(() => reply({ ok: true }), () => reply({ ok: false }));
+        return true;
+      }
       const { action, id, mode, which, site } = m;
       void settingsReady.then(() => userCommand(tabId, { action, frame: frameId, ...(id ? { ids: [id] } : {}), ...(mode ? { mode } : {}),
         ...(which ? { which } : {}), ...(site ? { site } : {}) }));
+      return undefined;
+    }
+    case "ui_patch": {   // the launcher's place, or hiding it: nothing else a page's script could reach
+      const p = m.patch ?? {}, pos = p.launcherPos;
+      const patch: { launcherPos?: { x: number; y: number }; launcher?: boolean } = {};
+      if (pos && Number.isFinite(pos.x) && Number.isFinite(pos.y)) patch.launcherPos = { x: Math.round(pos.x), y: Math.round(pos.y) };
+      if (p.launcher === false) patch.launcher = false;
+      if (Object.keys(patch).length) void settings.patch({ scope: "ui", patch });
       return undefined;
     }
     case "apply_clicked":

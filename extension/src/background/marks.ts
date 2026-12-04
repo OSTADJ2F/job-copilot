@@ -1,8 +1,8 @@
-/** The badges on the page (spec §6.1): after every change of a tab's ledger, each frame gets the badge states of its
+/** What the page shows of the tab's state: the launcher of the top frame (spec §6.2) and the badges (spec §6.1): after every change of a tab's ledger, each frame gets the badge states of its
  *  document's fields — only when they changed, and at most once per turn of the event loop. A frame whose entries are
  *  gone gets an empty list, so its badges go too. */
 import { badgeStateOf } from "../shared/badges";
-import type { DocKind, EntryView, FrameCommand } from "../shared/types";
+import type { DocKind, EntryView, FrameCommand, LauncherState } from "../shared/types";
 
 export interface MarksDeps {
   entries(tabId: number): EntryView[];
@@ -11,10 +11,13 @@ export interface MarksDeps {
   /** The documents a file field's badge can attach now. */
   ready(tabId: number): DocKind[];
   send(tabId: number, frame: number, cmd: FrameCommand): Promise<unknown>;
+  /** What the top frame's launcher shows (null: nothing to show). */
+  launcher?(tabId: number): LauncherState | null;
 }
 
 export class Marks {
   private last = new Map<number, Map<number, { doc: string; key: string }>>();
+  private lastLauncher = new Map<number, string>();
   private queued = new Set<number>();
   constructor(private deps: MarksDeps) {}
 
@@ -26,6 +29,14 @@ export class Marks {
   }
 
   now(tabId: number): void {
+    if (this.deps.launcher) {
+      const state = this.deps.launcher(tabId);
+      const key = JSON.stringify(state);
+      if (key !== (this.lastLauncher.get(tabId) ?? "null")) {
+        this.lastLauncher.set(tabId, key);
+        void this.deps.send(tabId, 0, { kind: "launcher", state }).catch(() => {});
+      }
+    }
     const docs = this.deps.docs(tabId);
     const byFrame = new Map<number, EntryView[]>();
     for (const e of this.deps.entries(tabId)) byFrame.set(e.frame, [...(byFrame.get(e.frame) ?? []), e]);
@@ -44,5 +55,5 @@ export class Marks {
     }
   }
 
-  remove(tabId: number): void { this.last.delete(tabId); this.queued.delete(tabId); }
+  remove(tabId: number): void { this.last.delete(tabId); this.lastLauncher.delete(tabId); this.queued.delete(tabId); }
 }

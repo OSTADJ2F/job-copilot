@@ -52,7 +52,7 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
       sendMessage: async (tabId, cmd, opts) => {
         const f = window.__pageForms[opts.frameId];
         // the badges' marks go to their own list: the tests of the frames' commands do not see them
-        if (cmd.kind === 'marks') { (window.__marks ||= []).push([tabId, opts.frameId, cmd]); return true; }
+        if (cmd.kind === 'marks' || cmd.kind === 'launcher') { (window.__marks ||= []).push([tabId, opts.frameId, cmd]); return true; }
         if (cmd.kind !== 'scan' && cmd.kind !== 'describe') window.__toFrames.push([tabId, opts.frameId, cmd]);
         if (cmd.kind === 'read_page') return window.__readPage ?? null;
         if (cmd.kind === 'describe') return f ? {doc: f.doc, url: f.url, title: f.title || '', headings: [], text: f.text || '',

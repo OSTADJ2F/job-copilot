@@ -1,8 +1,9 @@
 import type { Behaviour } from "../shared/settings";
 import { APPLIED_STATUSES } from "../shared/status";
+import { fillable, isNeeds } from "../shared/badges";
 import type {
   ActivityMessage, AnswerOutcome, AnswerRequest, AppJob, AppView, DescribeReply, Field, FieldEntry, FixAction, FixRequest, FormView,
-  FrameCommand, FrameForm, ItemResult, PlanItem, RunView, ScanReply, SignalMessage, Source, TabError, UserCommand,
+  FrameCommand, FrameForm, ItemResult, LauncherState, PlanItem, RunView, ScanReply, SignalMessage, Source, TabError, UserCommand,
 } from "../shared/types";
 import { isCoverField } from "./cover-fields";
 import type { Ledger } from "./ledger";
@@ -697,6 +698,18 @@ export class Orchestrator {
     if (run) out.run = { id: run.id, kind: run.kind, done: run.done, total: run.total, ...(run.paused ? { paused: true } : {}) };
     const match = this.deps.linking.matched(tabId);
     if (match) out.match = match;
+    return out;
+  }
+
+  /** The form part of the page's launcher (spec §6.2): what the tab's frames show and the ledger holds. */
+  launcherState(tabId: number): Omit<LauncherState, "enabled" | "paused" | "posting"> | null {
+    const f = this.form(tabId);
+    if (!f) return null;
+    const out: Omit<LauncherState, "enabled" | "paused" | "posting"> = { form: f.found, fields: f.fields, fresh: f.fresh,
+      scanned: f.scanned, ready: f.entries.filter(fillable).length, needs: f.entries.filter(isNeeds).length,
+      filled: f.entries.filter((e) => e.status === "filled" && e.owner !== "user").length };
+    if (f.lastRun !== undefined) out.lastRun = f.lastRun;
+    if (f.run) out.run = f.run;
     return out;
   }
 

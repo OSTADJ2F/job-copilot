@@ -7,6 +7,7 @@ import { abortRun, applyItems, DOC, watchActivity } from "./fill";
 import { describeCommand, scanCommand } from "./scan";
 import { isOurs } from "./overlay";
 import { renderMarks, setFrame, setUi, startBadges } from "./overlay/badge";
+import { renderLauncher, setLauncherUi } from "./overlay/launcher";
 import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
 import { watchBehaviour } from "./settings";
@@ -32,6 +33,11 @@ let readsPostings = false;
 let ui: UiSettings = DEFAULTS.ui;
 /** A badge's or popover's click: what the user asked for on this field. */
 const intent = (i: Omit<IntentMessage, "kind" | "doc">): void => send({ kind: "intent", doc: DOC, ...i });
+/** The launcher's: the same, with the background's reply (Open side panel says whether Chrome opened it). */
+const intentReply = (i: Omit<IntentMessage, "kind" | "doc">): Promise<unknown> =>
+  chrome.runtime.sendMessage({ kind: "intent", doc: DOC, ...i } satisfies ContentMessage).catch(() => ({ ok: false }));
+const launcherPos = (p: { x: number; y: number }): void => send({ kind: "ui_patch", patch: { launcherPos: p } });
+const hideLauncher = (): void => send({ kind: "ui_patch", patch: { launcher: false } });
 
 /** To the background; a sleeping worker wakes up, a reloaded extension is ignored. */
 function send(m: ContentMessage): void {
@@ -138,6 +144,11 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
     reply(true);
     return undefined;
   }
+  if (m?.kind === "launcher") {   // the top frame's launcher
+    renderLauncher(enabled ? m.state : null, ui, intentReply, launcherPos, hideLauncher);
+    reply(true);
+    return undefined;
+  }
   if (m?.kind === "outline") reply(outlineCommand(m));
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));
   return undefined;
@@ -166,7 +177,7 @@ let stop: (() => void) | null = null;
 watchBehaviour(location.hostname, (b, u) => {
   enabled = b.enabled;
   ui = u;
-  if (enabled) setUi(u);
+  if (enabled) { setUi(u); setLauncherUi(u); } else renderLauncher(null, u, intentReply, launcherPos, hideLauncher);
   if (enabled && !stop) stop = start();
   if (!enabled && stop) { stop(); stop = null; }
   const reads = enabled && b.postings === "auto";

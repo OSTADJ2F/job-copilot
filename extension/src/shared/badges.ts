@@ -1,5 +1,11 @@
 import type { BadgeKind, BadgeState, EntryView } from "./types";
 
+/** Needs the user: a question, or a fill that did not stick. */
+export const isNeeds = (e: EntryView): boolean => e.owner !== "user" && !e.skipped && (e.status === "question" || e.status === "failed");
+/** What Fill selected writes: ticked fields with a value, never the user's nor (unasked) the site's. */
+export const fillable = (e: EntryView): boolean => e.selected && !e.skipped && e.value !== undefined
+  && (e.status === "suggested" || e.status === "failed") && (e.owner === "none" || e.owner === "extension");
+
 /** What a field's badge shows for its ledger entry (spec §6.1). The user's own value comes first, then a skip; a
  *  value stated in the profile, answers or résumé is green, one inferred or drafted amber. */
 export function badgeKindOf(e: EntryView): BadgeKind {
