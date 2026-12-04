@@ -655,7 +655,7 @@ def test_background_wiring_for_the_resume(page_for, dom_bundle):
     say_form(p, form([fld("3:0", "Resume/CV", "file"), fld("3:1", "First Name")], doc="dX", frame=3) | {"url": url}, 3)
     p.wait_for_function("window.__toFrames.some(([, , c]) => c.kind === 'fill')")
     assert [c["kind"] for _, _, c in p.evaluate("window.__toFrames")] == ["outline", "fill"]
-    assert [m["type"] for m in p.evaluate("window.__posted") if m["type"] != "documents"][-2:] == ["resume_diff", "fill_plan"]
+    assert [m["type"] for m in p.evaluate("window.__posted") if m["type"] != "documents"][-3:] == ["resume_diff", "quick_values", "fill_plan"]
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.resume")
     assert p.evaluate("window.__pushes.at(-1).app.resume.state") == "running"
     # the helper says the tailored résumé is ready: it goes to the frame holding the field, in its document

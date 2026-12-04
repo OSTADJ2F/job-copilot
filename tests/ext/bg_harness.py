@@ -12,6 +12,7 @@ FAKE_BACKGROUND_CHROME = """(replies) => {
     if (Array.isArray(r)) r = r.length > 1 ? r.shift() : r[0];
     if (m.type === 'site_settings') r = m.get ? (r ?? {settings: {}}) : {host: m.host, auto_digest: m.auto_digest ?? true, auto_fill: m.auto_fill ?? true};
     if (m.type === 'model' && !m.get) r = {model: m.model};
+    if (m.type === 'quick_values' && r === undefined) r = {items: []};   // a helper with no quick value for the form
     if (r === undefined) return;
     const result = m.type === 'fill_plan' && r === 'computed' ? {items: m.fields
       .filter((f) => !m.targets || m.targets.includes(f.id)).map((f) => ({id: f.id,

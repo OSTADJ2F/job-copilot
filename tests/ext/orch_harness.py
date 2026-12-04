@@ -4,7 +4,8 @@ HARNESS = """(cfg) => {
   const log = {asks: [], sent: [], order: [], logs: [], fills: [], attaches: []};
   window.__cfg = cfg; window.__log = log; window.__frames = {}; window.__aborted = new Set();
   const ask = async (type, payload) => {
-    log.asks.push([type, payload]); log.order.push(type);
+    log.asks.push([type, payload]);
+    if (type !== 'quick_values') log.order.push(type);   // a lookup with no Claude call: not part of the order tests check
     await (window.__cfg.gates || {})[type];
     let r = (window.__cfg.replies || {})[type];
     if (Array.isArray(r)) r = r.shift();
@@ -115,7 +116,7 @@ def form(flds, doc="d0", pw=False, url=URL, text=""):
 def harness(page_for, preset="manual", replies=None, **cfg):
     p = page_for("plain_article.html")
     p.evaluate(HARNESS, {"preset": preset, "replies": {"start_application": STARTED, "fill_plan": "computed",
-                                                       "link": {"found": False}, **(replies or {})}, **cfg})
+                                                       "link": {"found": False}, "quick_values": {"items": []}, **(replies or {})}, **cfg})
     return p
 
 

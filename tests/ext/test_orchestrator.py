@@ -241,7 +241,7 @@ def test_linking_starts_only_at_suggest_and_digests_only_when_allowed(page_for):
     show(p, 0, form(THREE, text="We are hiring a backend developer."))
     assert [t for t, _ in asks(p)] == ["link"]
     cmd(p, {"action": "scan"})                               # a click's suggest may digest the page
-    assert [t for t, _ in asks(p)] == ["link", "digest", "start_application", "fill_plan"]
+    assert [t for t, _ in asks(p)] == ["link", "digest", "start_application", "quick_values", "fill_plan"]
     assert asks(p, "start_application") == [{"key": "url:d", "prepare": True}]
 
 
@@ -554,3 +554,45 @@ def test_rule_survives_rerender_and_reload(page_for):
     cmd(p, {"action": "select", "ids": ["0:8"]})
     cmd(p, {"action": "fill_all"})
     assert filled_ids(p)[-1] == ["0:7", "0:9"]
+
+
+# ---- instant values: quick_values before Claude
+
+SAM = {"id": "0:1", "action": "fill", "value": "Sam", "source": "profile", "category": "contact"}
+
+
+def test_quick_values_first_then_claude_for_the_rest(page_for):
+    p = harness(page_for, "manual", replies={"quick_values": {"items": [SAM]}})
+    show(p, 0, form(THREE))
+    p.evaluate("() => { window.__cfg.gates = {fill_plan: new Promise((r) => { window.__open = r; })}; }")
+    p.evaluate("() => { window.__pending = __orch.command(7, {action: 'scan'}); }")
+    p.evaluate("__until(() => __log.asks.some(([t]) => t === 'fill_plan'))")
+    (q,) = asks(p, "quick_values")
+    assert q["job_id"] == 42 and [f["id"] for f in q["fields"]] == ["0:1", "0:2", "0:3"]
+    e = entries(p)                                                   # suggested at once, while Claude is still at work
+    assert e["0:1"]["status"] == "suggested" and e["0:1"]["suggestion"] == {"value": "Sam", "source": "profile"}
+    assert e["0:2"]["status"] == "suggesting"
+    assert asks(p, "fill_plan")[0]["targets"] == ["0:2", "0:3"]     # Claude is asked only for the rest
+    p.evaluate("async () => { window.__open(); await window.__pending; }")
+    assert {k: v["status"] for k, v in entries(p).items()} == {"0:1": "suggested", "0:2": "suggested", "0:3": "suggested"}
+    assert entries(p)["0:1"]["suggestion"]["value"] == "Sam"
+
+
+def test_single_field_click_is_instant_when_quick_answers(page_for):
+    p = harness(page_for, "manual", behaviour={"suggest": "manual"}, replies={"quick_values": {"items": [SAM]}})
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    cmd(p, {"action": "fill", "ids": ["0:1"]})
+    assert [f["id"] for f in asks(p, "quick_values")[0]["fields"]] == ["0:1"]
+    assert asks(p, "fill_plan") == []                                # no Claude call at all
+    (_, fill), = sent(p, "fill")
+    assert [(i["id"], i["value"]) for i in fill["items"]] == [("0:1", "Sam")]
+    assert entries(p)["0:1"]["status"] == "filled"
+
+
+def test_quick_values_failing_falls_back_to_claude(page_for):
+    p = harness(page_for, "manual", replies={"quick_values": {"error": "unknown message type: quick_values", "code": "bad_request"}})
+    show(p, 0, form(THREE))
+    cmd(p, {"action": "scan"})
+    assert asks(p, "fill_plan")[0]["targets"] == ["0:1", "0:2", "0:3"]
+    assert {e["status"] for e in entries(p).values()} == {"suggested"}

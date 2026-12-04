@@ -614,12 +614,21 @@ export class Orchestrator {
       // a field the user always wants to be asked about is a question at once: Claude is not asked for it
       const asking = mine.filter((e) => this.deps.asks?.(tabId, e));
       l.setSuggestions(tabId, asking.map((e) => ({ id: e.id, action: "ask_user", question: e.field.label })));
-      const now = mine.filter((e) => !asking.includes(e));
+      // the common boxes next, from the profile and exact saved answers (no Claude call): suggested at once
+      const quick = await this.quick(job.job_id, mine.filter((e) => !asking.includes(e) && !isCoverField(e.field)));
+      if (c.stopped || !this.alive(tabId, t) || this.deps.linking.job(tabId)?.job_id !== job.job_id) return;
+      const instant = quick.filter((i) => ours(i.id)?.status === "suggesting");
+      if (instant.length) {
+        l.setSuggestions(tabId, instant);
+        this.deps.changed(tabId);
+      }
+      const settled = new Set([...asking.map((e) => e.id), ...instant.map((i) => i.id)]);
+      const now = mine.filter((e) => !settled.has(e.id));
       if (!now.length) {
         back();
         this.end(t, run);
         this.deps.changed(tabId);
-        await this.dispatch(tabId, t, { kind: "suggest_done", ids: asking.map((e) => e.id), origin: c.origin, user: c.user }, c);
+        await this.dispatch(tabId, t, { kind: "suggest_done", ids: mine.map((e) => e.id), origin: c.origin, user: c.user }, c);
         return;
       }
       // only these fields are planned; the rest of the form goes along as context. A field the job's plan cache knows
@@ -647,6 +656,17 @@ export class Orchestrator {
       this.end(t, run);
       this.deps.changed(tabId);
     }
+  }
+
+  /** The helper's quick_values for these fields: a fill item for each one the profile or an exact saved answer settles,
+   *  with no Claude call. None when it has none, or fails (an older helper): Claude is asked for them as before. */
+  private async quick(jobId: number, want: FieldEntry[]): Promise<PlanItem[]> {
+    if (!want.length) return [];
+    const r = await this.deps.ask("quick_values", { job_id: jobId, fields: want.map((e) => e.field) }).catch(() => null) as
+      { items?: PlanItem[] } | null;
+    const ids = new Set(want.map((e) => e.id));
+    return (Array.isArray(r?.items) ? r.items : [])
+      .filter((i) => typeof i?.id === "string" && ids.has(i.id) && i.action === "fill" && i.value !== undefined);
   }
 
   private async fill(tabId: number, t: Tab, ids: string[], explicit: boolean, auto: boolean, c: Chain): Promise<void> {

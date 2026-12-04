@@ -134,7 +134,7 @@ def test_background_wiring(page_for, dom_bundle):
     posted = p.evaluate("window.__posted")
     types = [m["type"] for m in posted if m["type"] != "documents"]
     # linked through the tab's own digest; the job's résumé state is asked for at once (no reply here: it waits)
-    assert types == ["ping", "model", "digest", "start_application", "resume_diff", "fill_plan"]
+    assert types == ["ping", "model", "digest", "start_application", "resume_diff", "quick_values", "fill_plan"]
     # the Documents dock asks for the base résumé, then for the linked job's documents
     assert [m.get("job_id") for m in posted if m["type"] == "documents"][-1] == 42
     tab, frame, cmd = p.evaluate("window.__toFrames[0]")
