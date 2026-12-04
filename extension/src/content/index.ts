@@ -3,7 +3,7 @@ import { trackUserEdits } from "./ownership";
 import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
 import { settled, watchApplyClicks } from "./settle";
-import { abortRun, applyItems, DOC } from "./fill";
+import { abortRun, applyItems, DOC, watchActivity } from "./fill";
 import { describeCommand, scanCommand } from "./scan";
 import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
@@ -71,21 +71,16 @@ const filePart = (req: FileRequest): Promise<FileReply | null> =>
 
 trackUserEdits();
 trackFilePicks();
-// Until the background takes signals (the orchestrator), a signal of a form sends the old form message: a passive
-// scan, sent when its field IDs changed. Reads and fills take turns.
+// Reads (scans) and fills take turns.
 let lock: Promise<unknown> = Promise.resolve();
 const turn = <T>(work: () => Promise<T>): Promise<T> => { const r = lock.then(work); lock = r.catch(() => undefined); return r; };
-let sentIds = "";
-async function sendForm(form: boolean): Promise<void> {
-  const n = await frame();
-  const reply = form ? await turn(() => scanCommand(document, n, "all", false)) : null;
-  const fields = reply?.fields ?? [];
-  const ids = fields.map((f) => f.id).sort().join(" ");
-  if (ids === sentIds) return;
-  sentIds = ids;
-  const d = describeCommand(document);
-  send({ kind: "form", doc: DOC, frame: n, url: location.href, fields, has_password: d.has_password, title: d.title,
-    headings: d.headings, text: d.text, jsonld: d.jsonld, autofill: !!d.autofill });
+/** This frame's ID for a scan: a request that failed (the worker restarted mid-call) is asked again, up to 3 times. */
+async function frameNow(tries = 3): Promise<number> {
+  try { return await frame(); } catch (e) {
+    if (tries <= 1) throw e;
+    await new Promise((r) => setTimeout(r, 200));
+    return frameNow(tries - 1);
+  }
 }
 /** Restores after the attach replied run in turn too; what they put back goes to the background. */
 const later: Later = { run: (work) => turn(work), report: (restored) => send({ kind: "restored", doc: DOC, restored }) };
@@ -95,6 +90,11 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
     return true;   // replies once the fills are done (a plan for another document does nothing)
   }
   if (m?.kind === "abort") { abortRun(m.run); reply(true); return undefined; }
+  if (m?.kind === "scan") {   // the background's scan: this frame's fields, read in turn with fills
+    frameNow().then((n) => turn(() => scanCommand(document, n, m.scope, m.probe))).then(reply, () => reply(null));
+    return true;
+  }
+  if (m?.kind === "describe") { reply(describeCommand(document)); return undefined; }
   if (m?.kind === "attach") {
     frame().then((n) => turn(() => attachCommand(m, filePart, n, { later })))
       .then(reply, (e) => reply({ ok: false, error: String(e), restored: [] } satisfies AttachReply));
@@ -112,9 +112,9 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));
   return undefined;
 });
-const formSignal = (form: boolean, tries = 3): void =>   // the frame ID failed (the worker restarted): ask again soon
-  void sendForm(form).catch(() => { if (tries > 0) setTimeout(() => formSignal(form, tries - 1), 1000); });
-watchForm(document, (s) => formSignal(s.form));
+// What the form looks like now, cheaply (nothing is read); and the user's typing, which pauses a fill.
+watchForm(document, (s) => send({ kind: "signal", doc: DOC, ...s }));
+watchActivity(document, (id) => send({ kind: "activity", doc: DOC, ...(id ? { id } : {}) }));
 // The user's submit: what this frame held goes to the background; a page that changes a lot without navigating
 // (a confirmation shown in place) is reported too. A Next or Continue click sends what that step held.
 watchSubmit((m) => {

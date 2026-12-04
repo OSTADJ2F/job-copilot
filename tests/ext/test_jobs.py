@@ -289,15 +289,17 @@ OTHER = {"job_id": 77, "title": "Platform Engineer", "company": "Beta", "status"
 
 
 def test_change_starts_the_chosen_job_and_plans_the_form_for_it(page_for):
+    # what was filled stays; what was left or asked is asked again for the chosen job
+    left = {"id": "0:1", "action": "leave", "reason": "unsure"}
     p = bg(page_for, {"own": {"key": "url:own"}, "replies": {"start_application": [STARTED, OTHER],
-                                                              "fill_plan": [plan(fill_item("0:0")), plan(fill_item("0:0"))]}})
-    on_form(p, 7, 0, form(0, [fld("0:0")]))
+                                                              "fill_plan": [plan(fill_item("0:0"), left), plan(fill_item("0:1"))]}})
+    on_form(p, 7, 0, form(0, [fld("0:0"), fld("0:1")]))
     assert p.evaluate("window.__apps.view(7).job.job_id") == 42
     assert p.evaluate("window.__apps.change(7, 'url:other')") == "linked"
-    p.wait_for_function("window.__apps.view(7).status === 'done'")
     got = [a for a in p.evaluate("window.__log.asks") if a[0] in ("start_application", "fill_plan")]
     assert [(a[0], a[1].get("key") or a[1]["job_id"]) for a in got] == [
         ("start_application", "url:own"), ("fill_plan", 42), ("start_application", "url:other"), ("fill_plan", 77)]
+    assert [f["id"] for f in got[-1][1]["fields"]] == ["0:1"]
     view = p.evaluate("window.__apps.view(7)")
     assert view["job"] == {"job_id": 77, "key": "url:other", "title": "Platform Engineer", "company": "Beta", "status": "applying"}
 
@@ -308,7 +310,7 @@ def test_change_that_fails_keeps_the_tabs_job(page_for):
     on_form(p, 7, 0, form(0, [fld("0:0")]))
     assert p.evaluate("window.__apps.change(7, 'url:gone')") == "failed"
     view = p.evaluate("window.__apps.view(7)")
-    assert view["job"]["job_id"] == 42 and view["status"] == "error" and view["error"]["message"] == "no such job"
+    assert view["job"]["job_id"] == 42 and view["status"] == "error" and view["error"]["message"].endswith("no such job")
     assert p.evaluate("window.__apps.change(99, 'url:x')") == "dropped"     # a tab with no application
 
 
@@ -323,7 +325,7 @@ def test_a_change_in_flight_is_dropped_by_a_relink(page_for):
       await window.__apps.relink(7);                  // the tab started reading another posting: its own link decides
       open();
       const end = await changed;
-      await window.__until(() => window.__apps.view(7).status === 'idle');   // linked to its own job; planned already
+      await window.__until(() => window.__linking.job(7)?.job_id === 42);   // linked to its own job again; filled already
       return [end, window.__apps.view(7).job.job_id] }""")
     assert r == ["dropped", 42]
     assert [a[1]["job_id"] for a in p.evaluate("window.__log.asks") if a[0] == "fill_plan"] == [42]   # never planned for 77
@@ -395,23 +397,17 @@ def test_a_limit_without_a_reset_time_pauses_for_an_hour(page_for, dom_bundle):
     assert 3600 * 1000 <= until - before <= 3600 * 1000 + 5000
 
 
-def test_auto_fill_off_for_a_site_shows_the_fill_button_and_fills_when_asked(page_for, dom_bundle):
+def test_manual_mode_for_a_site_shows_the_fill_button_and_fills_when_asked(page_for, dom_bundle):
     url = "https://acme.example.test/apply"
-    p = background(page_for, dom_bundle, {
-        "site_settings": {"settings": {"acme.example.test": {"auto_digest": True, "auto_fill": False}}},
+    p = background(page_for, dom_bundle, {"__sites": {"acme.example.test": "manual"},
         "start_application": STARTED, "fill_plan": "computed", "link": {"found": True, "key": "url:acme"}})
     p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": url}, 0])
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'ready'")
-    push = p.evaluate("window.__pushes.at(-1)")
-    assert push["app"]["autoFill"] is False and push["site"] == {"auto_digest": True, "auto_fill": False}
-    assert not [m for m in p.evaluate("window.__posted") if m["type"] == "fill_plan"]
-    # the user turns auto-fill on for the site (a set, and the cache follows the helper's reply)
-    p.evaluate("() => window.__panelSays({kind: 'settings_set', host: 'acme.example.test', auto_fill: true})")
-    p.wait_for_function("window.__pushes.at(-1).site && window.__pushes.at(-1).site.auto_fill === true")
-    assert [m for m in p.evaluate("window.__posted") if m["type"] == "site_settings"][-1]["host"] == "acme.example.test"
-    p.evaluate("() => window.__panelSays({kind: 'fill', tabId: 7})")
+    assert not [m for m in p.evaluate("window.__posted") if m["type"] in ("fill_plan", "start_application")]
+    assert not [c for _, _, c in p.evaluate("window.__toFrames") if c["kind"] == "fill"]
+    p.evaluate("() => window.__panelSays({kind: 'fill', tabId: 7})")      # Fill: scan, suggest, fill
     p.wait_for_function("window.__pushes.at(-1).app.status === 'done'")
-    assert p.evaluate("window.__pushes.at(-1).app.autoFill") is True
+    assert [c["kind"] for _, _, c in p.evaluate("window.__toFrames")] == ["fill"]
 
 
 def test_only_the_extensions_own_panel_page_gets_the_panel_port(page_for, dom_bundle):
@@ -432,12 +428,12 @@ def test_only_the_extensions_own_panel_page_gets_the_panel_port(page_for, dom_bu
 
 def test_an_iframe_only_form_follows_its_tabs_site_settings(page_for, dom_bundle):
     # after a worker restart only the form's iframe reports: the tab's URL (the company's page) still names the site
-    p = background(page_for, dom_bundle, {
-        "site_settings": {"settings": {"careers.acme.example.test": {"auto_digest": True, "auto_fill": False}}},
+    p = background(page_for, dom_bundle, {"__sites": {"careers.acme.example.test": "manual"},
         "start_application": STARTED, "fill_plan": "computed", "link": {"found": True, "key": "url:acme"}})
     frame_form = form(3, [fld("3:0")]) | {"url": "https://boards.greenhouse.io/embed/job_app?for=acme"}
-    p.evaluate("""([m, url]) => new Promise((reply) => {
-      const r = window.__on.message[0](m, {tab: {id: 7, url}, frameId: 3}, reply); if (r !== true) setTimeout(() => reply(null), 50); })""",
+    p.evaluate("""([m, url]) => new Promise((reply) => { window.__pageForms[3] = m;
+      const s = {kind: 'signal', doc: m.doc, url: m.url, form: true, fields: m.fields.length, fresh: m.fields.length, kept: 0};
+      const r = window.__on.message[0](s, {tab: {id: 7, url}, frameId: 3}, reply); if (r !== true) setTimeout(() => reply(null), 50); })""",
                [frame_form, "https://careers.acme.example.test/jobs/1"])
     p.wait_for_function("window.__pushes.at(-1).app && ['ready', 'done'].includes(window.__pushes.at(-1).app.status)")
     assert p.evaluate("window.__pushes.at(-1).app.status") == "ready"
@@ -450,7 +446,7 @@ def test_the_panels_jobs_requests_are_answered_with_their_rid_and_change_relinks
     p = background(page_for, dom_bundle, {
         "jobs_list": jobs, "job_update": row(status="applied"),
         "start_application": {"byKey": {"url:own": STARTED, "url:other": OTHER}},
-        "fill_plan": "computed", "link": {"found": True, "key": "url:own"}})
+        "resume_diff": {"state": "running", "changes": 0}, "fill_plan": "computed", "link": {"found": True, "key": "url:own"}})
     p.evaluate("() => window.__panelSays({kind: 'jobs_load', rid: 5})")
     p.wait_for_function("window.__pushes.some((m) => m.kind === 'reply')")
     assert p.evaluate("window.__pushes.find((m) => m.kind === 'reply')") == {"kind": "reply", "rid": 5, "ok": True, "result": jobs}
@@ -459,7 +455,7 @@ def test_the_panels_jobs_requests_are_answered_with_their_rid_and_change_relinks
     sent = [m for m in p.evaluate("window.__posted") if m["type"] == "job_update"]
     assert len(sent) == 1 and (sent[0]["job_id"], sent[0]["status"], "note" in sent[0]) == (1, "interview", False)
     # Change: the chosen job starts, the résumé follows it, and the form is planned for it
-    p.evaluate(SAY, [form(0, [fld("0:0")]) | {"url": url}, 0])
+    p.evaluate(SAY, [form(0, [fld("0:0"), fld("0:1", "Résumé", "file")]) | {"url": url}, 0])   # the plan leaves the file
     p.wait_for_function("window.__pushes.at(-1).app && window.__pushes.at(-1).app.status === 'done'")
     p.evaluate("() => window.__panelSays({kind: 'change_job', tabId: 7, key: 'url:other'})")
     p.wait_for_function("window.__pushes.at(-1).app.job && window.__pushes.at(-1).app.job.job_id === 77")

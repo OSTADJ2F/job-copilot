@@ -1,6 +1,6 @@
 import type { AppJob, AppView, RecordView, StepMessage, SubmitMessage } from "../shared/types";
 import { APPLIED_STATUSES } from "../shared/status";
-import { toTabError } from "./session";
+import { toTabError } from "./util";
 import { Steps } from "./steps";
 
 /*
@@ -249,7 +249,7 @@ export class Records {
     const recent = (t?: number): boolean => t !== undefined && this.now() - t < TELL_MS;
     const now = this.deps.job(tabId);
     if (!(rec.view.applied && recent(rec.appliedAt)) && !((!now || now.job_id === rec.job.job_id) && recent(rec.active))) return null;
-    return { status: "idle", amber: [], red: [], questions: [], autoFill: true, job: rec.job, record: rec.view };
+    return { status: "idle", amber: [], red: [], questions: [], job: rec.job, record: rec.view };
   }
 
   remove(tabId: number): void {

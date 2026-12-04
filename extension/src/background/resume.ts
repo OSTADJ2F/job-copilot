@@ -1,9 +1,9 @@
 import type {
-  AppJob, AppView, AttachCommand, AttachReply, Field, FilePart, FileReply, FileRequest, FormMessage, FrameCommand,
+  AppJob, AppView, AttachCommand, AttachReply, Field, FilePart, FileReply, FileRequest, FrameCommand, FrameForm,
   RestoredMessage, ResumeEdit, ResumeView,
 } from "../shared/types";
 import { markRestored, resumeFieldOf } from "./resume-fields";
-import { toTabError, unionFields } from "./session";
+import { toTabError, unionFields } from "./util";
 
 export { markRestored, RESTORED, resumeFieldOf } from "./resume-fields";
 
@@ -38,11 +38,13 @@ export interface ResumeDeps {
   send(tabId: number, frameId: number, cmd: FrameCommand): Promise<unknown>;
   /** The tab's job and each of its frames' forms (AppSessions). */
   job(tabId: number): AppJob | undefined;
-  frames(tabId: number): Map<number, FormMessage> | undefined;
-  /** Changes the tab's application view (AppSessions.amend). */
+  frames(tabId: number): Map<number, FrameForm> | undefined;
+  /** Changes the tab's application view (Orchestrator.amend). */
   amend(tabId: number, fn: (view: AppView) => AppView): void;
   /** Some tab's view changed. */
   changed(): void;
+  /** The résumé is ready for this tab: the orchestrator's policy decides whether it goes in by itself (attachNow). */
+  ready?(tabId: number): void;
 }
 
 type JobPart = Pick<ResumeView, "state" | "changes" | "error" | "code" | "reset_at" | "edits" | "reverting" | "revertError">;
@@ -134,7 +136,7 @@ export class Resumes {
   /** Before the tab's plan: attaches the résumé when it is ready and the résumé field has no file yet (or only the
    *  one attached here for another job), and gives the plan that frame's fields as they are afterwards; an empty
    *  field waiting for it is outlined red. Never throws. */
-  async beforePlan(tabId: number, job: AppJob, frames: Map<number, FormMessage>): Promise<void> {
+  async beforePlan(tabId: number, job: AppJob, frames: Map<number, FrameForm>, attach = true): Promise<void> {
     try {
       const tab = this.tab(tabId);
       tab.armed = job.job_id;
@@ -146,6 +148,7 @@ export class Resumes {
       const here = tab.attachedIn?.at === `${field.frame}:${doc}`;   // a file went in here (perhaps for another job)
       if (here && tab.attachedIn?.job === job.job_id) return;
       if (field.value && !here) return;                               // the user's own file
+      if (state === "ready" && !attach) return;   // the user attaches it (attachResume is manual)
       if (state !== "ready") {   // empty, or holding another job's résumé: red until this job's goes in
         if (!field.value || here) void this.deps.send(tabId, field.frame, { kind: "outline", doc, id: field.id, color: "red" });
         return;
@@ -277,12 +280,20 @@ export class Resumes {
   }
 
   /** Each tab applying for the job gets its résumé field filled again (the new file), restoring after it. */
+  /** The résumé of a job became ready: each tab applying for it with a résumé field asks the policy (deps.ready),
+   *  or without one attaches it at once. */
   private ready(jobId: number): void {
     for (const [tabId, t] of this.tabs) {
       if (t.armed === jobId && this.deps.job(tabId)?.job_id === jobId) {
-        void this.attachTab(tabId, { original: false, restore: true, snapshot: false, force: false });
+        if (this.deps.ready) this.deps.ready(tabId);
+        else void this.attachNow(tabId);
       }
     }
+  }
+
+  /** Attaches the job's tailored résumé to the tab's résumé field now, putting back what a parser overwrote. */
+  async attachNow(tabId: number): Promise<void> {
+    await this.attachTab(tabId, { original: false, restore: true, snapshot: false, force: false });
   }
 
   /** Attaches to the tab's résumé field in the document its frame shows now. Null: the page has no résumé field. */

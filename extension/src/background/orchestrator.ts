@@ -1,0 +1,653 @@
+import type { Behaviour } from "../shared/settings";
+import { APPLIED_STATUSES } from "../shared/status";
+import type {
+  ActivityMessage, AnswerOutcome, AnswerRequest, AppJob, AppView, DescribeReply, FieldEntry, FixAction, FixRequest, FormView,
+  FrameCommand, FrameForm, ItemResult, PlanItem, RunView, ScanReply, SignalMessage, Source, TabError, UserCommand,
+} from "../shared/types";
+import { isCoverField } from "./cover-fields";
+import type { Ledger } from "./ledger";
+import type { Linking } from "./linking";
+import { decide, type Command, type PolicyEvent } from "./policy";
+import { siteOf } from "./site-identity";
+import { toTabError } from "./util";
+
+/*
+ * Runs a tab's form (spec §5.3). Frames only signal what their form looks like; the policy turns that, and the user's
+ * clicks, into commands — scan, suggest, fill — which run here one chain at a time per tab, against the field
+ * ledger. A page change never plans or fills again a field already handled: fields added to a form are scanned and
+ * suggested on their own, and only the automatic fill of new suggestions follows. Stop ends the chain, aborts the
+ * frames' fills and drops a suggestion that comes back later; typing in the form pauses a fill (pauseWhenTyping).
+ * Everything outside comes in through OrchDeps, so this runs in tests.
+ */
+
+export interface OrchDeps {
+  ask(type: string, payload: object): Promise<unknown>;
+  /** A command to one frame: its reply, or null when the frame is gone. */
+  toFrame(tabId: number, frameId: number, cmd: FrameCommand): Promise<unknown>;
+  behaviour(tabId: number): Behaviour;
+  paused(tabId: number): boolean;
+  /** A field the user's categories or rules keep out of bulk and automatic fills. */
+  skip(tabId: number, e: FieldEntry): boolean;
+  ledger: Ledger;
+  linking: Linking;
+  changed(tabId: number): void;
+  /** What ran, and what set it off ("you clicked Scan", "Auto mode", "new fields appeared"). */
+  log(tabId: number, text: string, why: string): void;
+  /** Just before a suggest (the résumé may go in first; the cover letter starts). May replace a frame's form in
+   *  `frames` with what the frame shows afterwards; never throws. */
+  beforeSuggest?(tabId: number, job: AppJob, frames: Map<number, FrameForm>): Promise<void>;
+  attachResume?(tabId: number): Promise<void>;
+  deliverCover?(tabId: number): Promise<void>;
+}
+
+/** One chain of commands: what set it off, and whether it was stopped. */
+interface Chain { user: boolean; origin: "form" | "fresh"; frames?: number[]; why: string; stopped: boolean; replaceSite?: boolean }
+interface Run {
+  id: number; kind: RunView["kind"]; ids: string[]; done: number; total: number; frames: Set<number>; chain: Chain;
+  explicit: boolean; auto: boolean; paused?: boolean;
+}
+interface Tab {
+  /** Each frame's last signal (its document, and whether it shows a form). */
+  signals: Map<number, SignalMessage>;
+  /** The top frame's page, as linking reads it. */
+  page?: DescribeReply;
+  run?: Run;
+  chain?: Chain;
+  queue: Promise<void>;
+  error?: TabError;
+  /** The helper refused the form (a password field): nothing is suggested while a frame shows a password. */
+  notAForm: boolean;
+  /** The last suggest found no job to link to. */
+  unlinked: boolean;
+  /** Changes to the panel's view from outside (fields put back after a résumé parser). */
+  amends: ((v: AppView) => AppView)[];
+  notice?: string;
+  answering: string[];
+  site?: string;
+  restored?: Promise<void>;
+}
+
+const STATED = new Set<Source | undefined>(["profile", "answers", "resume"]);
+/** The helper's refusal of a secret answer (a password, a government ID number, bank or card details): answers.py. */
+const NEVER_SAVED = /\bnever saved\b/i;
+const NO_PAGE: DescribeReply = { doc: "", url: "", title: "", headings: [], text: "", jsonld: [], has_password: false };
+
+export class Orchestrator {
+  private tabs = new Map<number, Tab>();
+  private lastRun = 0;
+
+  constructor(private readonly deps: OrchDeps) {}
+
+  private tab(tabId: number): Tab {
+    let t = this.tabs.get(tabId);
+    if (!t) {
+      t = { signals: new Map(), queue: Promise.resolve(), notAForm: false, unlinked: false, amends: [], answering: [] };
+      t.restored = this.deps.ledger.restore(tabId).catch(() => {});
+      this.tabs.set(tabId, t);
+    }
+    return t;
+  }
+
+  tabIds(): number[] { return [...this.tabs.keys()]; }
+
+  /** Run IDs grow across worker restarts too (a frame may still know an older run). */
+  private nextRun(): number {
+    this.lastRun = Math.max(this.lastRun + 1, Date.now());
+    return this.lastRun;
+  }
+
+  private alive(tabId: number, t: Tab): boolean { return this.tabs.get(tabId) === t; }
+
+  /** Chains run one at a time per tab. */
+  private enqueue(tabId: number, t: Tab, work: () => Promise<void>): Promise<void> {
+    const r = t.queue.then(async () => { await t.restored; if (this.alive(tabId, t)) await work(); });
+    t.queue = r.catch((e) => console.debug("Job Copilot: a command failed", e));
+    return t.queue;
+  }
+
+  private chain(t: Tab, c: Omit<Chain, "stopped">): Chain {
+    const chain: Chain = { ...c, stopped: false };
+    t.chain = chain;
+    return chain;
+  }
+
+  // ---- what comes in
+
+  /** A frame says what its form looks like now. */
+  onSignal(tabId: number, frameId: number, s: SignalMessage): Promise<void> {
+    const t = this.tab(tabId);
+    return this.enqueue(tabId, t, async () => {
+      const l = this.deps.ledger;
+      const prev = t.signals.get(frameId);
+      const newDoc = !!prev && prev.doc !== s.doc;
+      if (newDoc) l.dropFrame(tabId, frameId);
+      t.signals.set(frameId, s);
+      if (frameId === 0 && s.url) t.site ??= siteOf(s.url);
+      if (!s.form) { this.deps.changed(tabId); return; }
+      const had = !!prev && prev.form && !newDoc;
+      const known = l.all(tabId).some((e) => e.frame === frameId);
+      let ev: PolicyEvent | undefined;
+      if (!had || (s.kept === 0 && s.fresh > 0)) {
+        // the next step of the form in the same document, or the form rendered again: a scan of it replaces the
+        // frame's entries, and a field rendered again keeps what the ledger knew of it (by signature)
+        if (!had || known) await this.describe(tabId, t);
+        ev = { kind: "form_seen", fresh: s.fresh || s.fields };
+      } else if (s.fresh > 0 && s.kept > 0) {
+        ev = { kind: "fields_added", fresh: s.fresh };
+      }
+      this.deps.changed(tabId);
+      if (!ev) return;
+      const form = ev.kind === "form_seen";
+      await this.dispatch(tabId, t, ev, this.chain(t, { user: false, origin: form ? "form" : "fresh", frames: [frameId],
+        why: form ? "a form appeared" : "new fields appeared" }));
+    });
+  }
+
+  /** The user's command (the panel, the page's own controls, a shortcut). */
+  command(tabId: number, c: UserCommand): Promise<void> {
+    const t = this.tab(tabId);
+    const l = this.deps.ledger;
+    const why = `you clicked ${c.action.replace(/_/g, " ")}`;
+    switch (c.action) {
+      case "stop": this.stop(tabId); return Promise.resolve();
+      case "resume": return this.resume(tabId);
+      case "skip": case "include":
+        for (const id of c.ids ?? []) l.patch(tabId, id, { skipped: c.action === "skip" });
+        this.deps.changed(tabId);
+        return Promise.resolve();
+      case "select": case "unselect":
+        for (const id of c.ids ?? []) l.patch(tabId, id, { selected: c.action === "select" });
+        this.deps.changed(tabId);
+        return Promise.resolve();
+      case "edit": {
+        const e = c.ids?.[0] === undefined ? undefined : l.get(tabId, c.ids[0]);
+        if (e && c.value !== undefined) {
+          l.patch(tabId, e.id, { suggestion: { ...(e.suggestion ?? {}), value: c.value, edited: true },
+            ...(e.status === "filled" ? {} : { status: "suggested" }) });
+          this.deps.changed(tabId);
+        }
+        return Promise.resolve();
+      }
+      case "fill":
+        return this.enqueue(tabId, t, async () => {
+          const ch = this.chain(t, { user: true, origin: "form", why });
+          const ids = c.ids ?? [];
+          const missing = ids.filter((id) => { const e = l.get(tabId, id); return e && e.suggestion?.value === undefined; });
+          if (missing.length) await this.suggest(tabId, t, missing, ch);   // one field with no suggestion yet: suggest it first
+          await this.dispatch(tabId, t, { kind: "user", action: "fill", ids }, ch);
+        });
+      case "scan": case "scan_fresh": case "suggest": case "fill_selected": case "fill_all": {
+        const action = c.action;
+        return this.enqueue(tabId, t, () => this.dispatch(tabId, t,
+          { kind: "user", action, ...(c.ids ? { ids: c.ids } : {}), ...(c.replaceSite ? { replaceSite: true } : {}) },
+          this.chain(t, { user: true, origin: action === "scan_fresh" ? "fresh" : "form", why, replaceSite: !!c.replaceSite })));
+      }
+      default:
+        return Promise.resolve();
+    }
+  }
+
+  /** Stop: the chain ends, the frames abort its fill, a suggestion that comes back later is dropped. */
+  stop(tabId: number): void {
+    const t = this.tabs.get(tabId);
+    if (!t) return;
+    if (t.chain) t.chain.stopped = true;
+    const run = t.run;
+    if (run) {
+      for (const f of new Set([...run.frames, ...t.signals.keys()])) void this.deps.toFrame(tabId, f, { kind: "abort", run: run.id });
+      if (run.paused) t.run = undefined;
+      this.deps.log(tabId, "Stopped", "you clicked Stop");
+    }
+    this.deps.changed(tabId);
+  }
+
+  /** A paused fill goes on with the fields it had not filled yet (never one the user took meanwhile). */
+  resume(tabId: number): Promise<void> {
+    const t = this.tabs.get(tabId);
+    const run = t?.run;
+    if (!t || !run?.paused) return Promise.resolve();
+    return this.enqueue(tabId, t, async () => {
+      if (t.run === run) t.run = undefined;
+      const l = this.deps.ledger;
+      const ids = run.ids.filter((id) => { const e = l.get(tabId, id); return !!e && e.status !== "filled" && e.owner !== "user"; });
+      await this.fill(tabId, t, ids, run.explicit, run.auto,
+        this.chain(t, { user: true, origin: run.chain.origin, why: "you clicked Resume", replaceSite: run.chain.replaceSite }));
+    });
+  }
+
+  /** The user typed or clicked in the form: that field is theirs; a fill running now pauses (pauseWhenTyping). */
+  onActivity(tabId: number, frameId: number, m: ActivityMessage): void {
+    const t = this.tabs.get(tabId);
+    if (!t) return;
+    const l = this.deps.ledger;
+    if (m.id) {
+      const e = l.get(tabId, m.id);
+      if (e && e.frame === frameId && e.doc === m.doc && e.owner !== "user") l.patch(tabId, e.id, { owner: "user" });
+    }
+    const run = t.run;
+    if (run?.kind === "fill" && !run.paused && this.deps.behaviour(tabId).pauseWhenTyping) {
+      run.paused = true;
+      run.chain.stopped = true;
+      for (const f of run.frames) void this.deps.toFrame(tabId, f, { kind: "abort", run: run.id });
+      this.deps.log(tabId, "Paused filling", "you typed in the form");
+    }
+    this.deps.changed(tabId);
+  }
+
+  /** The settings changed: an automatic chain the tab's behaviour no longer allows stops. */
+  onSettings(tabId: number): void {
+    const t = this.tabs.get(tabId);
+    const run = t?.run, c = t?.chain;
+    if (!t || !run || !c || c.user || run.paused || c.stopped) return;
+    const b = this.deps.behaviour(tabId);
+    const allowed = b.enabled && !this.deps.paused(tabId) && (
+      run.kind === "fill" ? b.fill === "auto"
+        : run.kind === "suggest" ? b.suggest === "auto"
+          : c.origin === "form" ? b.scan === "auto" : b.pageChanges === "suggest" || b.pageChanges === "fill");
+    if (!allowed) this.stop(tabId);
+  }
+
+  /** A frame loaded a new document (the top frame: the whole tab did). Its fields go; another site links again. */
+  onNavigated(tabId: number, frameId?: number, url?: string): void {
+    const t = this.tabs.get(tabId);
+    if (!t) return;
+    const l = this.deps.ledger;
+    if (frameId === undefined || frameId === 0) {
+      const site = url ? siteOf(url) : undefined;
+      if (site && t.site && site !== t.site) this.deps.linking.relink(tabId);
+      if (site) t.site = site;
+      if (t.chain) t.chain.stopped = true;
+      t.run = undefined;
+      t.signals.clear();
+      t.page = undefined;
+      t.amends = [];
+      t.error = undefined;
+      t.notAForm = false;
+      t.unlinked = false;
+      t.notice = undefined;
+      l.dropFrame(tabId);
+    } else {
+      t.signals.delete(frameId);
+      l.dropFrame(tabId, frameId);
+    }
+    this.deps.changed(tabId);
+  }
+
+  /** The résumé or cover letter became ready: the policy says whether it goes in by itself. */
+  onEvent(tabId: number, e: Extract<PolicyEvent, { kind: "resume_ready" | "cover_ready" }>): Promise<void> {
+    const t = this.tabs.get(tabId);
+    if (!t) return Promise.resolve();
+    return this.enqueue(tabId, t, () => this.dispatch(tabId, t, e,
+      { user: false, origin: "form", why: e.kind === "resume_ready" ? "the résumé is ready" : "the cover letter is ready", stopped: false }));
+  }
+
+  /** The panel's Change: the tab applies for the job with this key; what was suggested for the old one is asked again. */
+  async change(tabId: number, key: string): Promise<"linked" | "failed" | "dropped"> {
+    const t = this.tabs.get(tabId);
+    if (!t) return "dropped";
+    const r = await this.deps.linking.change(tabId, key, (e) => { t.error = toTabError(e); });
+    if (r === "linked") { t.error = undefined; await this.resuggest(tabId, true, "you changed the job"); }
+    this.deps.changed(tabId);
+    return r;
+  }
+
+  /** The tab read another posting: it links again, and what was suggested is asked again for the job it links to. */
+  relink(tabId: number): Promise<void> {
+    this.deps.linking.relink(tabId);
+    return this.resuggest(tabId, false, "another posting was read");
+  }
+
+  private resuggest(tabId: number, user: boolean, why: string): Promise<void> {
+    const t = this.tabs.get(tabId);
+    if (!t) return Promise.resolve();
+    if (t.chain) t.chain.stopped = true;   // a suggest in flight is for the old job
+    return this.enqueue(tabId, t, async () => {
+      const l = this.deps.ledger;
+      const ids: string[] = [];
+      for (const e of l.all(tabId)) {
+        // what was suggested, asked or left for the old job is asked again (the résumé field goes in for the new one)
+        if (e.status === "suggested" || e.status === "question" || e.status === "left") l.patch(tabId, e.id, { status: "scanned", suggestion: undefined });
+        else if (e.status !== "scanned") continue;
+        ids.push(e.id);
+      }
+      t.unlinked = false;
+      if (![...t.signals.values()].some((s) => s.form)) return;   // no form now: the next one links
+      // the tab links again at once (its header, résumé and record follow the new job), then asks what is left
+      const b = this.deps.behaviour(tabId);
+      try {
+        if (!await this.deps.linking.start(tabId, t.page ?? NO_PAGE, user || b.scan === "auto")) t.unlinked = true;
+      } catch (e) {
+        t.error = toTabError(e);
+        return;
+      } finally {
+        this.deps.changed(tabId);
+      }
+      if (ids.length) await this.dispatch(tabId, t, { kind: "scan_done", ids, origin: "form", user },
+        this.chain(t, { user, origin: "form", why }));
+    });
+  }
+
+  remove(tabId: number): void {
+    const t = this.tabs.get(tabId);
+    if (t?.chain) t.chain.stopped = true;
+    this.tabs.delete(tabId);
+    this.deps.ledger.remove(tabId);
+    this.deps.linking.remove(tabId);
+  }
+
+  /** Changes the tab's panel view outside a run (fields put back after a résumé parser), until the tab navigates. */
+  amend(tabId: number, fn: (view: AppView) => AppView): void {
+    const t = this.tabs.get(tabId);
+    if (!t) return;
+    t.amends.push(fn);
+    this.deps.changed(tabId);
+  }
+
+  // ---- running commands
+
+  private async describe(tabId: number, t: Tab): Promise<void> {
+    const r = await this.deps.toFrame(tabId, 0, { kind: "describe" }).catch(() => null) as DescribeReply | null;
+    if (r && typeof r === "object" && typeof r.url === "string") t.page = r;
+    if (!this.deps.linking.job(tabId) && t.page) await this.deps.linking.match(tabId, t.page).catch(() => null);
+  }
+
+  private async dispatch(tabId: number, t: Tab, e: PolicyEvent, c: Chain): Promise<void> {
+    if (c.stopped || !this.alive(tabId, t)) return;
+    const l = this.deps.ledger;
+    const cmds = decide(this.deps.behaviour(tabId), this.deps.paused(tabId), e, l.summary(tabId), (id) => {
+      const x = l.get(tabId, id);
+      return !!x && this.deps.skip(tabId, x);
+    });
+    for (const cmd of cmds) {
+      if (c.stopped || !this.alive(tabId, t)) return;
+      await this.exec(tabId, t, cmd, c);
+    }
+  }
+
+  private async exec(tabId: number, t: Tab, cmd: Command, c: Chain): Promise<void> {
+    switch (cmd.do) {
+      case "notify":
+        this.deps.log(tabId, cmd.what === "form" ? `A form with ${cmd.count} fields` : `${cmd.count} new fields`, c.why);
+        this.deps.changed(tabId);
+        return;
+      case "scan": return this.scan(tabId, t, cmd.scope, cmd.probe, c);
+      case "suggest": await this.suggest(tabId, t, cmd.ids, c); return;
+      case "fill": return this.fill(tabId, t, cmd.ids, cmd.explicit, cmd.auto, c);
+      case "attach_resume":
+        this.deps.log(tabId, "Attaching the résumé", c.why);
+        await this.deps.attachResume?.(tabId).catch(() => {});
+        return;
+      case "deliver_cover":
+        this.deps.log(tabId, "Putting in the cover letter", c.why);
+        await this.deps.deliverCover?.(tabId).catch(() => {});
+        return;
+    }
+  }
+
+  private begin(t: Tab, kind: Run["kind"], ids: string[], c: Chain, explicit = false, auto = false): Run {
+    const run: Run = { id: this.nextRun(), kind, ids, done: 0, total: ids.length, frames: new Set(), chain: c, explicit, auto };
+    t.run = run;
+    return run;
+  }
+
+  /** The run is over (a paused fill stays, for Resume). */
+  private end(t: Tab, run: Run): void {
+    if (t.run === run && !run.paused) t.run = undefined;
+  }
+
+  private async scan(tabId: number, t: Tab, scope: "all" | "fresh", probe: boolean, c: Chain): Promise<void> {
+    const l = this.deps.ledger;
+    const formFrames = [...t.signals].filter(([, s]) => s.form).map(([f]) => f);
+    let frames = c.user ? [...t.signals.keys()] : (c.frames ?? formFrames);
+    if (!frames.length) frames = [0];
+    const run = this.begin(t, "scan", [], c);
+    run.total = frames.length;
+    this.deps.log(tabId, scope === "fresh" ? "Scanning the new fields" : "Scanning the form", c.why);
+    this.deps.changed(tabId);
+    for (const frame of frames) {
+      const r = await this.deps.toFrame(tabId, frame, { kind: "scan", scope, probe }).catch(() => null) as ScanReply | null;
+      run.done++;
+      if (c.stopped || !this.alive(tabId, t)) break;
+      if (!r || typeof r !== "object" || !Array.isArray(r.fields)) continue;
+      // the frame shows another document than the ledger holds for it (IDs restart in every document): its entries go
+      if (l.frames(tabId)?.get(frame)?.doc !== undefined && l.frames(tabId)?.get(frame)?.doc !== r.doc) l.dropFrame(tabId, frame);
+      const s = t.signals.get(frame);
+      if (s && s.doc !== r.doc) t.signals.set(frame, { ...s, doc: r.doc });
+      const top = frame === 0 ? t.page : undefined;
+      const form: FrameForm = { doc: r.doc, frame, url: r.url, fields: r.fields, has_password: !!r.has_password,
+        title: top?.title ?? "", headings: top?.headings ?? [], text: top?.text ?? "", jsonld: top?.jsonld ?? [],
+        ...(r.autofill ? { autofill: true } : {}) };
+      l.upsert(tabId, form, scope);
+      this.deps.changed(tabId);
+    }
+    this.end(t, run);
+    if (![...(l.frames(tabId)?.values() ?? [])].some((f) => f.has_password)) t.notAForm = false;
+    this.deps.changed(tabId);
+    if (c.stopped) return;
+    const scanned = new Set(frames);
+    const ids = l.all(tabId).filter((e) => scanned.has(e.frame) && e.status === "scanned" && !e.suggestion).map((e) => e.id);
+    await this.dispatch(tabId, t, { kind: "scan_done", ids, origin: c.origin, user: c.user }, c);
+  }
+
+  /** Suggestions for these fields from fill_plan, for the tab's job (started now when it has none). */
+  private async suggest(tabId: number, t: Tab, ids: string[], c: Chain): Promise<void> {
+    const l = this.deps.ledger;
+    const want = ids.map((id) => l.get(tabId, id))
+      .filter((e): e is FieldEntry => !!e && e.status !== "filled" && e.status !== "filling" && e.status !== "suggesting");
+    if (!want.length) return;
+    const password = (): boolean => [...(l.frames(tabId)?.values() ?? [])].some((f) => f.has_password) || !!t.page?.has_password;
+    if (t.notAForm && password()) return;
+    const run = this.begin(t, "suggest", want.map((e) => e.id), c);
+    const asked = new Map(want.map((e) => [e.id, e.doc]));
+    const ours = (id: string): FieldEntry | undefined => { const e = l.get(tabId, id); return e && e.doc === asked.get(id) ? e : undefined; };
+    const back = (): void => {   // what got no suggestion goes back to what it was
+      for (const id of asked.keys()) {
+        const e = ours(id);
+        if (e?.status !== "suggesting") continue;
+        l.patch(tabId, id, { status: e.suggestion?.value !== undefined ? "suggested" : e.suggestion?.question !== undefined ? "question" : "scanned" });
+      }
+    };
+    for (const e of want) l.patch(tabId, e.id, { status: "suggesting" });
+    t.error = undefined;
+    t.unlinked = false;
+    this.deps.changed(tabId);
+    this.deps.log(tabId, `Suggesting ${want.length} fields`, c.why);
+    try {
+      const b = this.deps.behaviour(tabId);
+      const job = await this.deps.linking.start(tabId, t.page ?? NO_PAGE, c.user || b.scan === "auto");
+      if (c.stopped || !this.alive(tabId, t)) return;
+      if (!job) { t.unlinked = true; return; }
+      if (APPLIED_STATUSES.includes(job.status ?? "")) return;   // nothing left to fill (a page after the submit)
+      const frames = l.frames(tabId);
+      if (frames && this.deps.beforeSuggest) {
+        const before = new Map(frames);
+        await this.deps.beforeSuggest(tabId, job, frames);
+        // a frame read again afterwards (the résumé's parser filled fields): its entries take what it shows now
+        for (const [frame, f] of l.frames(tabId) ?? []) if (before.get(frame) !== f) l.upsert(tabId, f, "all");
+        if (c.stopped || !this.alive(tabId, t)) return;
+      }
+      const now = [...asked.keys()].map(ours).filter((e): e is FieldEntry => !!e);
+      if (!now.length) return;
+      const r = (await this.deps.ask("fill_plan", { job_id: job.job_id, fields: now.map((e) => e.field), has_password: password() })) as
+        { items?: PlanItem[] };
+      if (c.stopped || !this.alive(tabId, t) || this.deps.linking.job(tabId)?.job_id !== job.job_id) return;
+      const cover = new Set(now.filter((e) => isCoverField(e.field)).map((e) => e.id));   // the cover letter has its own card
+      const items = (Array.isArray(r?.items) ? r.items : []).filter((i) => typeof i?.id === "string" && ours(i.id))
+        .map((i): PlanItem => cover.has(i.id) ? { id: i.id, action: "leave", reason: "the cover letter goes in from its card" } : i);
+      l.setSuggestions(tabId, items);
+      back();
+      this.end(t, run);
+      this.deps.changed(tabId);
+      await this.dispatch(tabId, t, { kind: "suggest_done", ids: now.map((e) => e.id), origin: c.origin, user: c.user }, c);
+    } catch (e) {
+      if (c.stopped || !this.alive(tabId, t)) return;
+      const err = toTabError(e);
+      if (err.code === "not_application_form") t.notAForm = true;   // silently: a sign-in page, not an application
+      else t.error = err;
+    } finally {
+      back();
+      this.end(t, run);
+      this.deps.changed(tabId);
+    }
+  }
+
+  private async fill(tabId: number, t: Tab, ids: string[], explicit: boolean, auto: boolean, c: Chain): Promise<void> {
+    const l = this.deps.ledger;
+    const entries = ids.map((id) => l.get(tabId, id))
+      .filter((e): e is FieldEntry => !!e && e.suggestion?.value !== undefined && e.status !== "filling");
+    if (!entries.length) return;
+    const run = this.begin(t, "fill", entries.map((e) => e.id), c, explicit, auto);
+    const byFrame = new Map<number, FieldEntry[]>();
+    for (const e of entries) {
+      if (!byFrame.has(e.frame)) byFrame.set(e.frame, []);
+      byFrame.get(e.frame)!.push(e);
+      l.patch(tabId, e.id, { status: "filling" });
+    }
+    this.deps.log(tabId, `Filling ${entries.length} fields`, c.why);
+    this.deps.changed(tabId);
+    try {
+      await Promise.all([...byFrame].map(async ([frame, list]) => {
+        const doc = list[0].doc;
+        const s = t.signals.get(frame);
+        if (s && s.doc !== doc) return;   // the frame shows another document: these IDs mean other fields there
+        const items = list.map((e): PlanItem => {
+          const g = e.suggestion!;
+          return { id: e.id, action: "fill", value: g.value, ...(g.source ? { source: g.source } : {}),
+            ...(g.reason ? { reason: g.reason } : {}), ...(g.edited ? { edited: true } : {}), ...(c.replaceSite ? { replaceSite: true } : {}) };
+        });
+        run.frames.add(frame);
+        const res = await this.deps.toFrame(tabId, frame, { kind: "fill", doc, items, run: run.id, explicit }).catch(() => null);
+        if (!Array.isArray(res) || !this.alive(tabId, t)) return;
+        const mine = (res as ItemResult[]).filter((r) => l.get(tabId, r.id)?.doc === doc);
+        l.applyResults(tabId, run.id, mine, auto);
+        run.done += mine.filter((r) => r.state !== "stopped").length;
+        this.deps.changed(tabId);
+      }));
+    } finally {
+      for (const e of entries) {
+        const x = l.get(tabId, e.id);
+        if (x?.status === "filling" && x.doc === e.doc) l.patch(tabId, e.id, { status: "suggested" });
+      }
+      this.end(t, run);
+      this.deps.changed(tabId);
+    }
+  }
+
+  // ---- the panel
+
+  /** The user answered one of the tab's questions: saved to the answers bank, then filled into the field's frame at
+   *  once — only while that frame still shows the document the question was asked in. */
+  async answer(tabId: number, a: AnswerRequest): Promise<AnswerOutcome> {
+    const t = this.tabs.get(tabId);
+    const job = this.deps.linking.job(tabId);
+    if (!t || !job) return { saved: false, filled: false, error: "this tab has no application" };
+    if (t.answering.includes(a.field_id)) return { saved: false, filled: false, error: "already answering" };
+    const l = this.deps.ledger;
+    const e = l.get(tabId, a.field_id);
+    const frame = e?.frame, doc = e?.doc;
+    const done = (): void => { t.answering = t.answering.filter((id) => id !== a.field_id); };
+    t.answering.push(a.field_id);
+    this.deps.changed(tabId);
+    try {
+      await this.deps.ask("answer", { job_id: job.job_id, ...a });
+    } catch (err) {
+      const te = toTabError(err);
+      const error = te.message.startsWith(`${te.code}: `) ? te.message.slice(te.code.length + 2) : te.message;
+      done();
+      if (te.code === "bad_request" && NEVER_SAVED.test(error)) {   // a password, an ID number, bank or card details
+        t.notice = error.charAt(0).toUpperCase() + error.slice(1);
+        const now = l.get(tabId, a.field_id);
+        if (now && now.doc === doc && now.status === "question") l.patch(tabId, now.id, { status: "failed", error: "fill it in yourself; it is never saved" });
+      } else {
+        t.notice = `Couldn't save: ${error}`;
+      }
+      this.deps.changed(tabId);
+      return { saved: false, filled: false, error };
+    }
+    done();
+    const item: PlanItem = { id: a.field_id, action: "fill", value: a.answer, source: "answers" };
+    const now = l.get(tabId, a.field_id);
+    let result: ItemResult | undefined;
+    if (now && frame !== undefined && now.frame === frame && now.doc === doc && (t.signals.get(frame)?.doc ?? doc) === doc) {
+      l.setSuggestions(tabId, [item]);
+      const run = this.nextRun();
+      const r = await this.deps.toFrame(tabId, frame, { kind: "fill", doc: doc!, items: [item], run, explicit: true }).catch(() => null);
+      result = Array.isArray(r) ? (r as ItemResult[])[0] : undefined;
+      if (result && l.get(tabId, a.field_id)?.doc === doc) l.applyResults(tabId, run, [result], false);
+    }
+    t.notice = result ? undefined : "Saved — the form changed, so it wasn't filled";
+    this.deps.changed(tabId);
+    return { saved: true, filled: result?.state === "filled" || result?.state === "same" };
+  }
+
+  /** Field fix for a frame of the tab, with the tab's job (none: no actions). */
+  async fieldFix(tabId: number, req: FixRequest): Promise<FixAction[]> {
+    const t = this.tabs.get(tabId);
+    if (!t) return [];
+    const job = this.deps.linking.job(tabId) ?? (t.page ? await this.deps.linking.start(tabId, t.page, false).catch(() => null) : null);
+    if (!job) return [];
+    const r = (await this.deps.ask("field_fix", { job_id: job.job_id, field: req.field, html: req.html, target: req.target,
+      attempts: req.attempts })) as { actions?: FixAction[] };
+    return Array.isArray(r?.actions) ? r.actions : [];
+  }
+
+  /** The form as the new panel shows it. */
+  form(tabId: number): FormView | null {
+    const t = this.tabs.get(tabId);
+    if (!t) return null;
+    const sigs = [...t.signals.values()].filter((s) => s.form);
+    const out: FormView = { found: sigs.length > 0, fields: sigs.reduce((n, s) => n + s.fields, 0),
+      fresh: sigs.reduce((n, s) => n + s.fresh, 0), ...this.deps.ledger.view(tabId) };
+    const run = t.run;
+    if (run) out.run = { id: run.id, kind: run.kind, done: run.done, total: run.total, ...(run.paused ? { paused: true } : {}) };
+    const match = this.deps.linking.matched(tabId);
+    if (match) out.match = match;
+    return out;
+  }
+
+  /** The panel's application view (counts, what to check, questions), from the ledger. While no frame shows a form,
+   *  a linked tab keeps its job's header and record. */
+  app(tabId: number): AppView | null {
+    const t = this.tabs.get(tabId);
+    if (!t) return null;
+    const l = this.deps.ledger;
+    const job = this.deps.linking.job(tabId);
+    const entries = l.all(tabId);
+    const found = [...t.signals.values()].some((s) => s.form);
+    let view: AppView = { status: "idle", amber: [], red: [], questions: [], ...(job ? { job } : {}) };
+    if (!found) {   // no frame shows a form (a review step, the page after a submit): the job's header and record only
+      if (!job) return null;
+      view.formless = true;
+    } else if (!(job && APPLIED_STATUSES.includes(job.status ?? "")) && !(t.notAForm && !t.error)) {
+      let filled = 0, any = false;
+      for (const e of entries) {
+        if (e.suggestion || e.status === "filled" || e.status === "failed") any = true;
+        if (e.owner === "user") continue;   // the user's field counts nowhere
+        const at = { id: e.id, frame: e.frame, label: e.field.label || e.id };
+        const g = e.suggestion;
+        if (e.status === "question") {
+          view.questions.push({ id: e.id, frame: e.frame, kind: e.field.kind, question: g?.question || at.label,
+            ...(e.field.options?.length ? { options: e.field.options } : {}) });
+        } else if (e.status === "filled") {
+          if (STATED.has(g?.source)) filled++;
+          else view.amber.push({ ...at, reason: g?.reason || (g?.source === "drafted" ? "drafted for this job" : "inferred") });
+        } else if (e.status === "failed" && e.error !== "not found") {
+          view.red.push({ ...at, why: e.error || "value did not stick" });
+        }
+      }
+      if (any) view.counts = { filled, amber: view.amber.length, red: view.red.length + view.questions.length };
+      const run = t.run;
+      if (run && !run.paused) {
+        view.status = run.kind === "fill" ? "filling" : "reading";
+        if (run.kind === "fill") view.total = run.total;
+      } else if (t.unlinked) view.status = "unlinked";
+      else if (l.lastRun(tabId) !== undefined) view.status = "done";
+      else view.status = "ready";
+    }
+    if (t.error) { view.status = "error"; view.error = t.error; }
+    if (t.notice) view.notice = t.notice;
+    if (t.answering.length) view.answering = [...t.answering];
+    for (const fn of t.amends) view = fn(view);
+    return view;
+  }
+}

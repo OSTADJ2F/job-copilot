@@ -24,7 +24,7 @@ import { RequestTracker } from "../background/requests";
 import * as bgCover from "../background/cover";
 import * as bgRecord from "../background/record";
 import * as bgResume from "../background/resume";
-import * as bg from "../background/session";
+import * as orch from "../background/orchestrator";
 import * as siteId from "../background/site-identity";
 import * as tabs from "../background/tabs";
 import * as settings from "../shared/settings";
@@ -37,6 +37,6 @@ import * as contentSettings from "../content/settings";
 
 const { isInFlight, requestKey } = tabs;
 (window as any).__jc = {
-  actions, ownership, settings, sig, ledger, policy, linking, bgSettings, contentSettings, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, settle, watcher, scan, snapshot, submit, tabs, upload, RequestTracker,
+  actions, ownership, settings, sig, ledger, policy, linking, bgSettings, contentSettings, orch, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, settle, watcher, scan, snapshot, submit, tabs, upload, RequestTracker,
   waitForPosting, isInFlight, requestKey,
 };

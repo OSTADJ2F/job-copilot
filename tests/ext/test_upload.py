@@ -6,6 +6,8 @@ import base64
 import pytest
 
 from tests.ext.conftest import FIX
+from tests.ext.bg_harness import FAKE_BACKGROUND_CHROME, PANEL, SAY, say_form
+from tests.ext.orch_harness import HARNESS as ORCH, show
 
 GREEN, AMBER, RED = "rgb(22, 163, 74)", "rgb(245, 158, 11)", "rgb(220, 38, 38)"
 WORKDAY = "https://acme.wd3.myworkdayjobs.com/en-US/careers/job/apply/autofillWithResume"
@@ -329,9 +331,9 @@ def test_content_script_attaches_through_the_background(browser, dom_bundle):
         p.goto(url)
         p.evaluate(FAKE_CHROME, ["JVBE", "Rg=="])
         p.add_script_tag(path=str(dom_bundle.parent / "content.js"))
-        p.wait_for_function("window.__msgs.some((m) => m.kind === 'form')", timeout=6000)
-        sent = next(m for m in p.evaluate("window.__msgs") if m["kind"] == "form")
-        assert sent["autofill"] is False
+        p.wait_for_function("window.__msgs.some((m) => m.kind === 'signal' && m.form)", timeout=6000)
+        sent = p.evaluate(COMMAND, [{"kind": "scan", "scope": "all", "probe": False}])
+        assert "autofill" not in sent
         by = {f["label"]: f for f in sent["fields"]}
         out = p.evaluate(COMMAND, [{"kind": "outline", "doc": sent["doc"], "id": by["Resume/CV"]["id"], "color": "red"}])
         assert out is True and mark(p, by["Resume/CV"]["id"]) == RED
@@ -359,43 +361,6 @@ def test_content_script_attaches_through_the_background(browser, dom_bundle):
 
 # ---- the background: ordering, restoring, failures, the panel's actions (fake helper and frames)
 
-HARNESS = """(cfg) => {
-  const log = {asks: [], sent: [], order: [], fills: []};
-  window.__cfg = cfg; window.__log = log;
-  const ask = async (type, payload) => {
-    log.asks.push([type, payload]); log.order.push(type);
-    await (window.__cfg.gates || {})[type];
-    let r = (window.__cfg.replies || {})[type];
-    if (Array.isArray(r)) r = r.shift();
-    if (r === undefined) throw Object.assign(new Error('internal: no reply for ' + type), {code: 'internal'});
-    if (r.error) throw Object.assign(new Error(r.code + ': ' + r.error), {code: r.code});
-    if (type === 'fill_plan' && r === 'computed') return {items: payload.fields.map((f) => f.kind === 'file'
-      ? {id: f.id, action: 'leave'} : {id: f.id, action: 'fill', value: 'v', source: 'profile'})};
-    return r;
-  };
-  let apps;
-  const resumes = new __jc.bgResume.Resumes({
-    ask,
-    send: async (tab, frame, cmd) => { log.sent.push([tab, frame, cmd]); log.order.push(cmd.kind);
-      const r = (window.__cfg.frames || {})[cmd.kind]; return typeof r === 'function' ? r(cmd) : r === undefined ? true : r; },
-    job: (tab) => apps.job(tab), frames: (tab) => apps.frames(tab), amend: (tab, fn) => apps.amend(tab, fn),
-    changed: () => {},
-  });
-  apps = new __jc.bg.AppSessions({
-    ask,
-    fill: async (tab, frame, doc, items) => { log.order.push('fill'); log.fills.push([frame, doc, items.map((i) => i.id)]);
-      return items.map((i) => i.action === 'fill' ? {id: i.id, state: (window.__cfg.states || {})[i.id] || 'filled'}
-        : {id: i.id, state: 'left'}); },
-    openerPosting: async () => null, ownPosting: async () => window.__cfg.own || {key: 'url:a'}, changed: () => {},
-    autoFill: () => true,
-    linked: (tab, job) => resumes.linked(tab, job),
-    beforePlan: (tab, job, frames) => resumes.beforePlan(tab, job, frames),
-  });
-  window.__apps = apps; window.__resumes = resumes;
-  window.__view = (tab) => resumes.decorate(tab, apps.view(tab));
-  window.__until = async (cond) => { for (let i = 0; !cond(); i++) { if (i > 400) throw new Error('timed out');
-    await new Promise((r) => setTimeout(r, 5)); } };
-}"""
 STARTED = {"job_id": 42, "title": "Backend Developer", "company": "Acme"}
 EDITS = [{"block_id": "p2.r0-0", "old": "Backend developer.", "new": "Backend developer, Python.", "reason": "posting",
           "reverted": False},
@@ -420,14 +385,16 @@ def form(flds, doc="d0", frame=0, **extra):
 
 
 def harness(page_for, replies, frames=None):
+    """The orchestrator in Auto mode (page changes filled too), with the résumé and cover letter wired as background.ts does."""
     p = page_for("plain_article.html")
-    p.evaluate(HARNESS, {"replies": {"start_application": STARTED, "fill_plan": "computed", **replies},
-                         "frames": frames or {}})
+    p.evaluate(ORCH, {"preset": "auto", "behaviour": {"pageChanges": "fill"}, "docs": True, "value": "v",
+                      "replies": {"start_application": STARTED, "fill_plan": "computed", "link": {"found": False}, **replies},
+                      "frames": frames or {}})
     return p
 
 
 def on_form(p, msg, tab=7):
-    p.evaluate("([t, m]) => window.__apps.onForm(t, m.frame, m)", [tab, msg])
+    show(p, msg["frame"], msg, tab)
 
 
 def status(p, **ev):
@@ -463,7 +430,8 @@ def test_a_ready_resume_is_attached_before_the_plan(page_for):
     p = harness(page_for, {"resume_diff": {"state": "ready", "changes": 2, "edits": EDITS, "reorders": []}},
                 {"attach": {"ok": True, "name": "Sam Rivera - Resume.pdf", "restored": [], "fields": parsed}})
     on_form(p, form([RESUME, NAME]))
-    assert p.evaluate("window.__log.order") == ["start_application", "resume_diff", "attach", "fill_plan", "fill"]
+    # the parser filled the name: the site's value now, which an automatic fill never replaces
+    assert p.evaluate("window.__log.order") == ["start_application", "resume_diff", "attach", "fill_plan"]
     assert sent(p, "attach") == [{"kind": "attach", "doc": "d0", "id": "0:0", "job_id": 42, "original": False,
                                   "restore": False, "snapshot": True, "force": False}]
     plan = next(a for t, a in p.evaluate("window.__log.asks") if t == "fill_plan")
@@ -505,7 +473,7 @@ def test_ready_attaches_to_the_resume_field_of_the_current_document(page_for):
     p = harness(page_for, {"resume_diff": {"state": "running", "changes": 0, "edits": [], "reorders": []}},
                 {"attach": {"ok": True, "name": "R.pdf", "restored": []}})
     on_form(p, form([RESUME, NAME]))
-    p.evaluate("window.__apps.dropFrames(7)")                              # the next page of the form
+    p.evaluate("window.__orch.onNavigated(7)")                             # the next page of the form
     on_form(p, form([fld("0:0", "Phone"), fld("0:1", "Resume", "file")], doc="d1"))
     status(p, state="ready", changes=1)
     p.evaluate("window.__until(() => window.__view(7).resume.attached)")
@@ -587,8 +555,8 @@ def test_a_relinked_tab_gets_the_new_jobs_file_in_the_same_document(page_for):
     assert [c["job_id"] for c in sent(p, "attach")] == [42]
     p.evaluate("""() => { window.__cfg.own = {key: 'url:b'};
       window.__cfg.replies.start_application = {job_id: 43, title: 'Platform Engineer', company: 'Acme'}; }""")
-    p.evaluate("window.__apps.relink(7)")                                   # another posting in the tab, same form
-    p.evaluate("window.__until(() => window.__log.order.filter((t) => t === 'fill').length === 2)")
+    p.evaluate("window.__orch.relink(7)")                                   # another posting in the tab, same form
+    p.evaluate("window.__until(() => window.__log.order.filter((t) => t === 'attach').length === 2)")
     assert [c["job_id"] for c in sent(p, "attach")] == [42, 43]             # its file replaces the last job's
     on_form(p, form([*with_file, fld("0:2", "Phone")]))                     # and only once
     assert len(sent(p, "attach")) == 2
@@ -604,8 +572,8 @@ def test_after_a_relink_the_last_jobs_resume_in_the_field_is_told_and_never_reco
     assert p.evaluate("window.__resumes.used(7, 42)") == "tailored"
     p.evaluate("""() => { window.__cfg.own = {key: 'url:b'};
       window.__cfg.replies.start_application = {job_id: 43, title: 'Platform Engineer', company: 'Acme'}; }""")
-    p.evaluate("window.__apps.relink(7)")                                   # another posting; its résumé is not ready
-    p.evaluate("window.__until(() => window.__log.order.filter((t) => t === 'fill').length === 2)")
+    p.evaluate("window.__orch.relink(7)")                                   # another posting; its résumé is not ready
+    p.evaluate("window.__until(() => window.__log.order.filter((t) => t === 'outline').length === 1)")
     assert p.evaluate("window.__view(7).resume") == {"state": "running", "changes": 0, "otherJob": True}
     assert p.evaluate("window.__resumes.used(7, 43)") is None                # what went out is not job 43's résumé
     assert sent(p, "outline")[-1] == {"kind": "outline", "doc": "d0", "id": "0:0", "color": "red"}
@@ -671,38 +639,6 @@ def test_workday_autofill_step_says_to_wait(page_for):
 
 # ---- the real background script (fake helper, frames and panel)
 
-FAKE_BACKGROUND_CHROME = """(replies) => {
-  const on = (name) => ({ addListener: (f) => { (window.__on[name] ||= []).push(f); } });
-  const helper = [];
-  window.__on = {}; window.__posted = []; window.__toFrames = []; window.__pushes = [];
-  window.__helperSays = (m) => helper.forEach((f) => f(m));
-  const answer = (m) => { const r = replies[m.type] ?? (m.type === 'site_settings' ? {settings: {}} : undefined); if (r === undefined) return;
-    const result = m.type === 'fill_plan' ? {items: m.fields.map((f) => ({id: f.id, action: f.kind === 'file' ? 'leave' : 'fill', value: 'v', source: 'profile'}))} : r;
-    setTimeout(() => helper.forEach((f) => f({id: m.id, ok: true, result})), 0); };
-  window.chrome = {
-    runtime: { onMessage: on('message'), onConnect: on('connect'), lastError: undefined, id: 'jcext',
-      getURL: (path) => 'chrome-extension://jcext/' + path,
-      connectNative: () => ({ postMessage: (m) => { window.__posted.push(m); answer(m); },
-        onMessage: { addListener: (f) => helper.push(f) }, onDisconnect: on('nativeDisconnect') }) },
-    sidePanel: { setPanelBehavior: () => Promise.resolve() },
-    action: { setBadgeText: () => Promise.resolve() },
-    windows: { onFocusChanged: on('focus') },
-    webNavigation: { onCommitted: on('committed') },
-    tabs: { onActivated: on('activated'), onCreated: on('created'), onRemoved: on('removed'), onUpdated: on('updated'),
-      query: async () => [{ id: 7, windowId: 1, active: true }],
-      sendMessage: async (tabId, cmd, opts) => { window.__toFrames.push([tabId, opts.frameId, cmd]);
-        if (cmd.kind === 'fill') return cmd.items.map((i) => ({id: i.id, state: 'filled'}));
-        if (cmd.kind === 'attach') return {ok: true, name: 'Sam Rivera - Resume.pdf', restored: []};
-        return true; } },
-  };
-}"""
-PANEL = """() => { const port = { name: 'panel', sender: { id: 'jcext', url: 'chrome-extension://jcext/panel.html' },
-    postMessage: (m) => window.__pushes.push(m),
-    onMessage: { addListener: (f) => { window.__panelSays = f; } }, onDisconnect: { addListener: () => {} } };
-  window.__on.connect.forEach((f) => f(port)); window.__panelSays({kind: 'hello', windowId: 1}); }"""
-SAY = "([m, frameId]) => new Promise((reply) => { const r = window.__on.message[0](m, {tab: {id: 7, url: m.url}, frameId}, reply); if (r !== true) setTimeout(() => reply(null), 50); })"
-
-
 def test_background_wiring_for_the_resume(page_for, dom_bundle):
     url = "https://boards.greenhouse.io/acme/jobs/1"
     replies = {"ping": {}, "start_application": STARTED, "fill_plan": "computed", "prepare": {"state": "running"},
@@ -715,7 +651,7 @@ def test_background_wiring_for_the_resume(page_for, dom_bundle):
     p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
     p.evaluate(PANEL)
     p.evaluate(SAY, [{"kind": "page", "url": url, "text": "Backend Developer at Acme", "jsonld": [], "hint": None}, 0])
-    p.evaluate(SAY, [form([fld("3:0", "Resume/CV", "file"), fld("3:1", "First Name")], doc="dX", frame=3) | {"url": url}, 3])
+    say_form(p, form([fld("3:0", "Resume/CV", "file"), fld("3:1", "First Name")], doc="dX", frame=3) | {"url": url}, 3)
     p.wait_for_function("window.__toFrames.some(([, , c]) => c.kind === 'fill')")
     assert [c["kind"] for _, _, c in p.evaluate("window.__toFrames")] == ["outline", "fill"]
     assert [m["type"] for m in p.evaluate("window.__posted")][-2:] == ["resume_diff", "fill_plan"]

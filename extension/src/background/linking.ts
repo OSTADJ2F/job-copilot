@@ -83,8 +83,9 @@ export class Linking {
 
   matched(tabId: number): PostingRef | undefined { return this.tabs.get(tabId)?.match ?? undefined; }
 
-  /** The panel's Change: the tab applies for the job with this key from now on. A failed start keeps the old job. */
-  async change(tabId: number, key: string): Promise<"linked" | "failed" | "dropped"> {
+  /** The panel's Change: the tab applies for the job with this key from now on. A failed start keeps the old job (and
+   *  `failed` hears why). */
+  async change(tabId: number, key: string, failed?: (e: unknown) => void): Promise<"linked" | "failed" | "dropped"> {
     const t = this.tab(tabId);
     const was = t.job;
     t.job = undefined;
@@ -100,8 +101,9 @@ export class Linking {
       this.deps.changed(tabId);
       this.deps.linked?.(tabId, t.job);
       return "linked";
-    } catch {
+    } catch (e) {
       if (gen !== t.gen) return "dropped";
+      failed?.(e);
       t.job = was;
       this.deps.changed(tabId);
       return "failed";

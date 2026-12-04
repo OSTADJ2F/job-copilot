@@ -1,6 +1,6 @@
-import type { AppJob, AppView, AttachReply, CoverView, Field, FormMessage, ItemResult, PlanItem } from "../shared/types";
+import type { AppJob, AppView, AttachReply, CoverView, Field, FrameForm, ItemResult, PlanItem } from "../shared/types";
 import { coverFieldsOf } from "./cover-fields";
-import { toTabError, unionFields } from "./session";
+import { toTabError, unionFields } from "./util";
 
 export { coverFieldOf, coverFieldsOf, isCoverField } from "./cover-fields";
 
@@ -26,7 +26,7 @@ export interface CoverDeps {
   /** Attaches the job's cover letter PDF to a file field (Resumes.attachCover). */
   attach(tabId: number, jobId: number, field: Field, doc: string): Promise<AttachReply>;
   job(tabId: number): AppJob | undefined;
-  frames(tabId: number): Map<number, FormMessage> | undefined;
+  frames(tabId: number): Map<number, FrameForm> | undefined;
   /** Some tab's view changed. */
   changed(): void;
 }
@@ -89,7 +89,7 @@ export class Covers {
 
   /** Before the tab's plan: a cover letter field holding nothing, not asked for yet in this document, starts the
    *  letter in the background. Never throws, never waits. */
-  onPlan(tabId: number, job: AppJob, frames: Map<number, FormMessage>): void {
+  onPlan(tabId: number, job: AppJob, frames: Map<number, FrameForm>): void {
     try {
       // a field with something in it is the user's: only empty ones start a letter
       const fields = coverFieldsOf(unionFields(frames)).filter((f) => !f.value && frames.get(f.frame)?.doc !== undefined);

@@ -71,7 +71,7 @@ export type FileReply = ({ ok: true } & FilePart) | { ok: false; error: string }
  *  the attach command had replied (a slow parser). */
 export interface RestoredMessage { kind: "restored"; doc: string; restored: AttachReply["restored"]; }
 /** Content to background. `frame` asks for the sender's frame ID; `field_fix` for Claude's actions (FixAction[]). */
-export type ContentMessage = PageMessage | FormMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
+export type ContentMessage = PageMessage | SignalMessage | ActivityMessage | { kind: "frame" } | { kind: "apply_clicked"; url: string }
   | ({ kind: "field_fix" } & FixRequest) | FileRequest | RestoredMessage | SubmitMessage | StepMessage | PageChangedMessage;
 /** Background to a frame: attach the job's résumé (the tailored one, or the master with `original`) to file field
  *  `id` of document `doc`. `restore`: then put back the fields the site's parser overwrote; `snapshot`: reply with
@@ -92,6 +92,7 @@ export interface AttachReply {
  *  field into view, attach the résumé (AttachReply), or outline a field of document `doc`. */
 export type FrameCommand = { kind: "fill"; doc: string; items: PlanItem[]; run?: number; explicit?: boolean }
   | { kind: "abort"; run: number } | { kind: "scroll_to"; id: string }
+  | { kind: "scan"; scope: ScanScope; probe: boolean } | { kind: "describe" }
   | AttachCommand | { kind: "outline"; doc: string; id: string; color: "red" }
   | { kind: "page_text" } | { kind: "read_page" };
 /** A digested posting a form can be linked to. */
@@ -119,7 +120,6 @@ export interface AppView {
   /** Field IDs whose answers are being saved: their controls stay disabled. */
   answering?: string[];
   error?: TabError;
-  autoFill: boolean;
   /** The tab is linked but its page shows no form (a review step, the page after a submit): the view keeps the job's
    *  header, résumé, cover letter and record (Mark applied), and nothing to fill. */
   formless?: boolean;
@@ -251,3 +251,14 @@ export interface ScanReply { doc: string; frame: number; url: string; fields: Fi
 export interface DescribeReply { doc: string; url: string; title: string; headings: string[]; text: string; jsonld: object[]; has_password: boolean; autofill?: boolean }
 /** Content to background: the user typed or clicked in the form (pause-when-typing, ownership). */
 export interface ActivityMessage { kind: "activity"; doc: string; id?: string }
+
+// ---- commands from the page and the panel (spec §8.1)
+
+export type IntentAction = "scan" | "scan_fresh" | "suggest" | "fill" | "fill_selected" | "fill_all" | "skip" | "include"
+  | "select" | "unselect" | "undo" | "undo_last" | "stop" | "resume" | "never" | "ask_always"
+  | "pause_tab" | "unpause_tab" | "set_mode" | "open_panel" | "choose_on" | "choose_off";
+/** A user command, from the panel (PanelCommand {kind: "cmd", tabId} & UserCommand) or from a page intent. */
+export interface UserCommand {
+  action: IntentAction | "edit" | "attach"; ids?: string[]; value?: Value; replaceSite?: boolean;
+  mode?: import("./settings").PresetName; which?: "base" | "tailored" | "cover";
+}

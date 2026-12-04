@@ -3,7 +3,11 @@ import { Pause, type PauseStore } from "./background/pause";
 import { Records } from "./background/record";
 import { RequestTracker } from "./background/requests";
 import { Resumes, type ResumeStatus } from "./background/resume";
-import { AppSessions, toTabError } from "./background/session";
+import { areaFlagStore, Ledger } from "./background/ledger";
+import { Linking } from "./background/linking";
+import { Orchestrator } from "./background/orchestrator";
+import { chromeLocal, chromeSession, SettingsStore } from "./background/settings";
+import { toTabError } from "./background/util";
 import { Sites, hostOf } from "./background/sites";
 import {
   clearState, findByKey, forgetTab, getState, hasDigest, isInFlight, noteApplyClick, noteOpener, openerPostingOf, patchState,
@@ -12,6 +16,7 @@ import {
 import {
   isClaudeModel, type ClaudeModel, type ContentMessage, type DigestResult, type FixRequest, type FrameCommand, type HelperResponse,
   type ItemResult, type PageMessage, type PanelCommand, type PanelPush, type PanelReply, type PlanItem, type PostingRef,
+  type FieldEntry,
 } from "./shared/types";
 
 const HOST = "com.jobcopilot.helper";
@@ -66,7 +71,7 @@ async function pushToPanels(): Promise<void> {
       msg = { state: null, connected };
     } else {
       const host = noteHost(id, tab?.url);   // empty for a page that is not a web page: no settings, no Read button
-      msg = { state: getState(id), connected, tabId: id, app: records.decorate(id, covers.decorate(id, resumes.decorate(id, apps.view(id)))),
+      msg = { state: getState(id), connected, tabId: id, app: records.decorate(id, covers.decorate(id, resumes.decorate(id, orch.app(id)))),
         host, ...(host ? { site: sites.get(host) } : {}) };
     }
     if (until !== null) msg.pausedUntil = until;
@@ -167,7 +172,7 @@ function digest(tabId: number, m: PageMessage): void {
   const epoch = postingStarted(tabId, m.url);
   const run = onPage(tabId, m, key, epoch).finally(() => { if (digesting.get(tabId) === run) digesting.delete(tabId); });
   digesting.set(tabId, run);
-  void apps.relink(tabId);
+  void orch.relink(tabId);
 }
 
 const readsItself = (url: string): boolean => sites.get(hostOf(url)).auto_digest && pause.until() === null;
@@ -187,7 +192,7 @@ async function autoDigest(tabId: number, m: PageMessage): Promise<void> {
   skipped.set(tabId, m);
   postingStarted(tabId, m.url);   // a digest still in flight is not the tab's posting either: linking need not wait for it
   digesting.delete(tabId);
-  void apps.relink(tabId);
+  void orch.relink(tabId);
 }
 
 /** Reading became automatic again (the pause ended, or auto-digest was turned on): each tab still showing a posting it
@@ -256,53 +261,82 @@ async function fillFrame(tabId: number, frameId: number, doc: string, items: Pla
   return Array.isArray(r) ? (r as ItemResult[]) : null;
 }
 
+/** What the extension may do by itself on this tab's site (settings.ts), the user's pause, and its field rules. */
+const settings = new SettingsStore(chromeLocal, chromeSession,
+  async () => ((await ask("site_settings", { get: true })) as { sites?: Record<string, { auto_digest?: boolean; auto_fill?: boolean }> } | null)?.sites ?? {});
+const settingsReady = settings.ready().catch(() => { /* the defaults */ });
+const behaviour = (tabId: number) => settings.behaviour(hosts.get(tabId) ?? "");
+function skipField(tabId: number, e: FieldEntry): boolean {
+  const s = settings.all(), host = hosts.get(tabId) ?? "";
+  return s.categories[e.category] === "skip" || s.rules.some((r) => r.sig === e.sig && r.action === "never" && (!r.site || r.site === host));
+}
+
+const ledger = new Ledger(areaFlagStore(chromeSession));
+
 const resumes = new Resumes({
   ask, send: toFrame,
-  job: (tabId) => apps.job(tabId),
-  frames: (tabId) => apps.frames(tabId),
-  amend: (tabId, fn) => apps.amend(tabId, fn),
+  job: (tabId) => linking.job(tabId),
+  frames: (tabId) => ledger.frames(tabId),
+  amend: (tabId, fn) => orch.amend(tabId, fn),
   changed: () => void pushToPanels(),
+  ready: (tabId) => void orch.onEvent(tabId, { kind: "resume_ready" }),
 });
 
 const covers = new Covers({
   ask, fill: fillFrame,
   attach: (tabId, jobId, field, doc) => resumes.attachCover(tabId, jobId, field, doc),
-  job: (tabId) => apps.job(tabId),
-  frames: (tabId) => apps.frames(tabId),
+  job: (tabId) => linking.job(tabId),
+  frames: (tabId) => ledger.frames(tabId),
   changed: () => void pushToPanels(),
 });
 
 const sites = new Sites(ask);
 
-const apps = new AppSessions({
+const linking = new Linking({
   ask, ownPosting,
   openerPosting: openerPostingOf,   // what the opener showed when this tab opened, never a later posting
-  fill: fillFrame,
+  prepare: (tabId) => behaviour(tabId).tailor === "auto",
   changed: () => void pushToPanels(),
-  autoFill: (tabId) => sites.get(hosts.get(tabId) ?? "").auto_fill,
   linked: (tabId, job) => resumes.linked(tabId, job),
   unlinked: (tabId) => records.dropSteps(tabId),
-  beforePlan: (tabId, job, frames) => {
-    covers.onPlan(tabId, job, frames);   // the cover letter is written meanwhile, never waited for
-    return resumes.beforePlan(tabId, job, frames);   // the résumé first, when ready
-  },
 });
+
+const orch = new Orchestrator({
+  ask, toFrame, behaviour, paused: (tabId) => settings.paused(tabId), skip: skipField, ledger, linking,
+  changed: () => void pushToPanels(),
+  log: (tabId, text, why) => console.debug(`Job Copilot [tab ${tabId}]: ${text} (${why})`),
+  beforeSuggest: (tabId, job, frames) => {
+    const b = behaviour(tabId);
+    if (b.coverLetter === "auto") covers.onPlan(tabId, job, frames);   // the cover letter is written meanwhile, never waited for
+    return resumes.beforePlan(tabId, job, frames, b.attachResume === "auto");   // the résumé first, when ready
+  },
+  attachResume: (tabId) => resumes.attachNow(tabId),
+  deliverCover: (tabId) => covers.write(tabId),
+});
+settings.onChange(() => { for (const id of orch.tabIds()) orch.onSettings(id); void pushToPanels(); });
 
 /** The user's submit, and the page after it (record.ts): what was sent, and whether the application went through. */
 const records = new Records({
-  ask, job: (tabId) => apps.job(tabId),
-  docs: (tabId) => [...(apps.frames(tabId)?.values() ?? [])].map((m) => m.doc),
+  ask, job: (tabId) => linking.job(tabId),
+  docs: (tabId) => [...(ledger.frames(tabId)?.values() ?? [])].map((m) => m.doc),
   resume: (tabId, jobId) => resumes.used(tabId, jobId),
   cover: (tabId, jobId) => covers.delivery(tabId, jobId),
   pageText: async (tabId, frameId) => { const r = await toFrame(tabId, frameId, { kind: "page_text" }); return typeof r === "string" ? r : null; },
   changed: () => void pushToPanels(),
-  applied: (job) => { apps.forgetStart(job.key); apps.jobStatus(job.job_id, "applied"); },   // nothing more is planned for it
+  applied: (job) => { linking.forgetStart(job.key); linking.jobStatus(job.job_id, "applied"); },   // nothing more is planned for it
 });
 
 /** An Apply click on a digested posting starts the application (and tailoring) before the form loads. */
 async function onApplyClicked(tabId: number): Promise<void> {
   const ref = await ownPosting(tabId);
-  if (ref) await apps.start(ref.key).catch(() => { /* linking retries when the form appears */ });
+  if (ref) await linking.startKey(ref.key, behaviour(tabId).tailor === "auto").catch(() => { /* linking retries when the form appears */ });
+}
+
+/** The panel's Fill (until the new panel's controls): scans the form first when nothing was scanned, then fills every
+ *  suggestion it may. */
+async function fillNow(tabId: number): Promise<void> {
+  if (!ledger.all(tabId).length) await orch.command(tabId, { action: "scan" });
+  await orch.command(tabId, { action: "fill_all" });
 }
 
 /** The panel's answer to a question: saved, and filled into the field's frame (the active tab of the panel's window
@@ -315,7 +349,7 @@ async function onAnswer(p: chrome.runtime.Port, c: Extract<PanelCommand, { kind:
   }
   if (tabId === undefined) return;
   const { field_id, field_kind, question, answer, options } = c;
-  await apps.answer(tabId, { field_id, field_kind, question, answer, options });
+  await orch.answer(tabId, { field_id, field_kind, question, answer, options });
 }
 
 // ---- wiring ---------------------------------------------------------------
@@ -334,8 +368,11 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
     case "frame":
       reply(frameId);
       return undefined;
-    case "form":
-      void sites.ready().then(() => apps.onForm(tabId, frameId, m));   // with the site's auto-fill setting
+    case "signal":   // what a frame's form looks like now; the policy decides what follows
+      void settingsReady.then(() => orch.onSignal(tabId, frameId, m));
+      return undefined;
+    case "activity":   // the user typed or clicked in a frame's form
+      orch.onActivity(tabId, frameId, m);
       return undefined;
     case "apply_clicked":
       if (frameId === 0) {
@@ -345,7 +382,7 @@ chrome.runtime.onMessage.addListener((m: ContentMessage, sender, reply) => {
       return undefined;
     case "field_fix": {
       const req: FixRequest = { field: m.field, html: m.html, target: m.target, attempts: m.attempts };
-      apps.fieldFix(tabId, req).then(reply, () => reply([]));
+      orch.fieldFix(tabId, req).then(reply, () => reply([]));
       return true;   // replies later
     }
     case "file":   // a part of the résumé for a frame's upload, for the tab's own job
@@ -382,7 +419,7 @@ chrome.runtime.onConnect.addListener((p) => {
   p.onMessage.addListener((c: PanelCommand) => {
     if (c?.kind === "hello") { panels.set(p, c.windowId); void pushToPanels(); }
     else if (c?.kind === "save") void onSave(c.key);
-    else if (c?.kind === "fill") void apps.fillNow(c.tabId);
+    else if (c?.kind === "fill") void fillNow(c.tabId);
     else if (c?.kind === "answer") void onAnswer(p, c);
     else if (c?.kind === "mark_applied") void records.markApplied(c.tabId, c.job_id);
     else if (c?.kind === "scroll_to") void toFrame(c.tabId, c.frame, { kind: "scroll_to", id: c.id });
@@ -398,15 +435,15 @@ chrome.runtime.onConnect.addListener((p) => {
       const { job_id, status, note } = c;
       answerPanel(p, c.rid, ask("job_update", { job_id, ...(status ? { status } : {}), ...(note ? { note } : {}) }).then((row) => {
         const key = (row as { key?: string } | null)?.key;
-        if (key) apps.forgetStart(key);   // the job's status changed: a later link asks the helper again
+        if (key) linking.forgetStart(key);   // the job's status changed: a later link asks the helper again
         return row;
       }));
     }
     else if (c?.kind === "job_mark_applied") {   // My jobs' Mark applied: the helper records the application folder
       answerPanel(p, c.rid, ask("mark_applied", { job_id: c.job_id }).then((r) => {
         const status = (r as { status?: unknown } | null)?.status;
-        apps.forgetStart(c.key);
-        if (typeof status === "string") { apps.jobStatus(c.job_id, status); records.jobStatus(c.job_id, status); }
+        linking.forgetStart(c.key);
+        if (typeof status === "string") { linking.jobStatus(c.job_id, status); records.jobStatus(c.job_id, status); }
         return r;
       }));
     }
@@ -416,7 +453,7 @@ chrome.runtime.onConnect.addListener((p) => {
         .then(() => { void pushToPanels(); void replaySkipped(); });
     }
     else if (c?.kind === "model_set" && isClaudeModel(c.model)) askModel({ model: c.model });
-    else if (c?.kind === "change_job") void apps.change(c.tabId, c.key);
+    else if (c?.kind === "change_job") void orch.change(c.tabId, c.key);
     else if (c?.kind === "read_posting") void readPosting(c.tabId);
   });
   p.onDisconnect.addListener(() => { panels.delete(p); void pushToPanels(); });
@@ -433,7 +470,8 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   clearState(tabId);
   forgetTab(tabId);
   records.remove(tabId);   // first: it still needs the résumé and cover letter state of the tab
-  apps.remove(tabId);
+  orch.remove(tabId);   // its ledger and link too
+  settings.forgetTab(tabId);
   resumes.remove(tabId);
   covers.remove(tabId);
   digesting.delete(tabId);
@@ -454,11 +492,11 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 // frame on another site forgets the tab's posting unless the user followed Apply (tabs.ts), and its application links again.
 chrome.webNavigation.onCommitted.addListener(({ tabId, frameId, url, transitionType, transitionQualifiers }) => {
   const top = frameId === 0 ? topCommitted(tabId, url, transitionType, transitionQualifiers ?? []) : undefined;
-  apps.dropFrames(tabId, frameId, url);
+  orch.onNavigated(tabId, frameId, url);
   if (top?.moved) records.dropSteps(tabId);
   if (top?.forgot) {
     digesting.delete(tabId);   // a digest still in flight comes back as no posting (tabs.ts epoch): no need to wait for it
-    void apps.relink(tabId);
+    void orch.relink(tabId);
   }
   records.onCommitted(tabId, frameId, transitionType, transitionQualifiers);
 });

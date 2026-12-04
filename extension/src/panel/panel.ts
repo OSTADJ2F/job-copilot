@@ -150,7 +150,7 @@ function status(a: AppView): string {
     case "filling": return `Filling ${a.total ?? 0} fields…`;
     case "done": return "Done — review the highlighted fields";
     case "unlinked": return "This form isn't linked to a job posting.";
-    case "ready": return "Auto-fill is off for this site.";
+    case "ready": return "Ready — press Fill to fill this form.";
     default: return "";
   }
 }
@@ -209,7 +209,7 @@ function appView(a: AppView, tabId: number): HTMLElement[] {
   if (a.job) out.push(recordSection(a.job, a.record, tabId, (c) => port.postMessage(c)));
   out.push(list("amber", "Check these (inferred or drafted)", a.amber.map((x) => fieldLine(tabId, x, x.label, x.reason))));
   out.push(list("red", "Left for you", a.red.map((x) => fieldLine(tabId, x, x.label, x.why))));
-  if (!a.autoFill && !a.formless) {
+  if (!a.formless) {
     const fill = el("button", "save", "Fill") as HTMLButtonElement;
     fill.disabled = ["linking", "reading", "filling"].includes(a.status);
     fill.addEventListener("click", () => port.postMessage({ kind: "fill", tabId } satisfies PanelCommand));

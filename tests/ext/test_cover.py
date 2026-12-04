@@ -3,6 +3,8 @@ flow (asked for at plan time, text through the frame's fill, a PDF through the r
 item for the field dropped), and the panel's section. Fake helper, frames and panel; no file dialog ever opens."""
 import pytest
 
+from tests.ext.bg_harness import say_form
+from tests.ext.orch_harness import HARNESS as ORCH, show
 from tests.ext.test_upload import AMBER, FAKE_BACKGROUND_CHROME, PANEL, SAY, STARTED, fld, form, mark, no_file_dialog
 
 LETTER = "Dear Hiring Team,\n\nAcme needs a Python developer.\n\nI would be glad to talk."
@@ -98,45 +100,6 @@ def test_one_upload_for_both_takes_the_resume_and_never_the_cover_letter(page_fo
 
 # ---- the background (fake helper and frames)
 
-HARNESS = """(cfg) => {
-  const log = {asks: [], fills: [], attaches: [], order: []};
-  window.__cfg = cfg; window.__log = log;
-  const ask = async (type, payload) => {
-    log.asks.push([type, payload]); log.order.push(type);
-    let r = (window.__cfg.replies || {})[type];
-    if (Array.isArray(r)) r = r.shift();
-    if (r === undefined) throw Object.assign(new Error('internal: no reply for ' + type), {code: 'internal'});
-    if (r.error) throw Object.assign(new Error(r.code + ': ' + r.error), {code: r.code});
-    if (type === 'fill_plan') return {items: payload.fields.map((f) => f.kind === 'file'
-      ? {id: f.id, action: 'leave'} : {id: f.id, action: 'fill', value: 'PLAN', source: 'profile'})};
-    return r;
-  };
-  let apps, covers;
-  const resumes = new __jc.bgResume.Resumes({
-    ask,
-    send: async (tab, frame, cmd) => { log.attaches.push([tab, frame, cmd]); log.order.push(cmd.kind);
-      const r = window.__cfg.attach; return typeof r === 'function' ? r(cmd) : r === undefined ? true : r; },
-    job: (tab) => apps.job(tab), frames: (tab) => apps.frames(tab), amend: (tab, fn) => apps.amend(tab, fn),
-    changed: () => {},
-  });
-  const fill = async (tab, frame, doc, items) => { log.order.push('fill'); log.fills.push([frame, doc, items]);
-    await window.__fillGate;
-    return items.map((i) => ({id: i.id, state: (window.__cfg.states || {})[i.id] || 'filled', ...((window.__cfg.errors || {})[i.id] || {})})); };
-  covers = new __jc.bgCover.Covers({
-    ask, fill, attach: (tab, job, field, doc) => resumes.attachCover(tab, job, field, doc),
-    job: (tab) => apps.job(tab), frames: (tab) => apps.frames(tab), changed: () => {},
-  });
-  apps = new __jc.bg.AppSessions({
-    ask, fill, openerPosting: async () => null, ownPosting: async () => ({key: 'url:a'}), changed: () => {},
-    autoFill: () => true,
-    linked: (tab, job) => resumes.linked(tab, job),
-    beforePlan: (tab, job, frames) => { covers.onPlan(tab, job, frames); return resumes.beforePlan(tab, job, frames); },
-  });
-  window.__apps = apps; window.__covers = covers;
-  window.__view = (tab) => covers.decorate(tab, resumes.decorate(tab, apps.view(tab)));
-  window.__until = async (cond) => { for (let i = 0; !cond(); i++) { if (i > 400) throw new Error('timed out');
-    await new Promise((r) => setTimeout(r, 5)); } };
-}"""
 TEXT = {"text": LETTER, "words": 15}
 RESUME = fld("0:0", "Resume/CV", "file", accept=".pdf,.doc,.docx")
 NAME = fld("0:1", "First Name")
@@ -146,14 +109,16 @@ READY = {"state": "ready", "changes": 0, "edits": [], "reorders": []}
 
 
 def harness(page_for, replies=None, **cfg):
+    """The orchestrator in Auto mode (the cover letter goes in by itself), wired as background.ts does."""
     p = page_for("plain_article.html")
-    p.evaluate(HARNESS, {"replies": {"start_application": STARTED, "fill_plan": "computed", "resume_diff": READY,
-                                     "cover_letter": TEXT, **(replies or {})}, **cfg})
+    p.evaluate(ORCH, {"preset": "auto", "behaviour": {"pageChanges": "fill"}, "docs": True, "value": "PLAN",
+                      "replies": {"start_application": STARTED, "fill_plan": "computed", "resume_diff": READY,
+                                  "link": {"found": False}, "cover_letter": TEXT, **(replies or {})}, **cfg})
     return p
 
 
 def on_form(p, msg, tab=7):
-    p.evaluate("([t, m]) => window.__apps.onForm(t, m.frame, m)", [tab, msg])
+    show(p, msg["frame"], msg, tab)
 
 
 def asks(p, kind):
@@ -326,7 +291,7 @@ def test_background_wiring_for_the_cover_letter(page_for, dom_bundle):
     p.add_script_tag(path=str(dom_bundle.parent / "background.js"))
     p.evaluate(PANEL)
     p.evaluate(SAY, [{"kind": "page", "url": url, "text": "Backend Developer at Acme", "jsonld": [], "hint": None}, 0])
-    p.evaluate(SAY, [form([fld("3:0", "First Name"), fld("3:1", "Cover Letter", "textarea")], doc="dX", frame=3) | {"url": url}, 3])
+    say_form(p, form([fld("3:0", "First Name"), fld("3:1", "Cover Letter", "textarea")], doc="dX", frame=3) | {"url": url}, 3)
     p.wait_for_function("window.__pushes.at(-1).app?.cover?.delivered")
     fills = [c for _, _, c in p.evaluate("window.__toFrames") if c["kind"] == "fill"]
     mine = [i for c in fills for i in c["items"] if i["id"] == "3:1"]
@@ -470,7 +435,7 @@ def test_a_save_during_a_request_is_applied_afterwards(page_for):
     mine = {"text": "Mine.\n\nTwo.", "words": 2}
     p = harness(page_for, replies={"cover_letter": [TEXT, mine]})
     p.evaluate("() => { window.__fillGate = new Promise((r) => { window.__open = r; }); }")     # the first delivery hangs
-    p.evaluate("([t, m]) => { window.__apps.onForm(t, m.frame, m); }", [7, form([NAME, COVER_AREA])])   # not awaited: the gate holds it
+    p.evaluate("([t, m]) => { __show(t, m.frame, m); }", [7, form([NAME, COVER_AREA])])   # not awaited: the gate holds it
     try:
         p.evaluate("(c) => __until(() => eval(c))", "window.__log.fills.some(([, , items]) => items.some((i) => i.id === '0:2'))")
         cover = p.evaluate("window.__view(7).cover")
