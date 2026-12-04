@@ -8,7 +8,7 @@ GREEN, AMBER, RED = "rgb(22, 163, 74)", "rgb(245, 158, 11)", "rgb(220, 38, 38)"
 
 
 def fields(target):
-    return {f["label"]: f for f in target.evaluate("__jc.snapshot.snapshotFields(document, 0)")}
+    return {f["label"]: f for f in target.evaluate("__jc.snapshot.snapshotFields(document, 0, {probe: true})")}
 
 
 def fill(target, field, value):

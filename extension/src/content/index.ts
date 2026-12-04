@@ -2,8 +2,10 @@ import { isPosting, postingShown, selectedHint, watchUrl } from "./detect";
 import { trackUserEdits } from "./edits";
 import { scrollToField } from "./mark";
 import { jsonLd, visibleMainText } from "./pagetext";
-import { FormSession, settled, watchApplyClicks } from "./session";
-import { DOC } from "./fill";
+import { settled, watchApplyClicks } from "./settle";
+import { applyItems, DOC } from "./fill";
+import { describeCommand, scanCommand } from "./scan";
+import { watchForm } from "./watcher";
 import { armChange, watchSubmit } from "./submit";
 import { attachCommand, outlineCommand, trackFilePicks, type Later } from "./upload";
 import { waitForPosting } from "./wait";
@@ -69,16 +71,31 @@ const filePart = (req: FileRequest): Promise<FileReply | null> =>
 
 trackUserEdits();
 trackFilePicks();
-const session = new FormSession(document, { frame, send });
-/** Restores after the attach replied run in the session's turn too; what they put back goes to the background. */
-const later: Later = { run: (work) => session.run(work), report: (restored) => send({ kind: "restored", doc: DOC, restored }) };
+// Until the background takes signals (the orchestrator), a signal of a form sends the old form message: a passive
+// scan, sent when its field IDs changed. Reads and fills take turns.
+let lock: Promise<unknown> = Promise.resolve();
+const turn = <T>(work: () => Promise<T>): Promise<T> => { const r = lock.then(work); lock = r.catch(() => undefined); return r; };
+let sentIds = "";
+async function sendForm(form: boolean): Promise<void> {
+  const n = await frame();
+  const reply = form ? await turn(() => scanCommand(document, n, "all", false)) : null;
+  const fields = reply?.fields ?? [];
+  const ids = fields.map((f) => f.id).sort().join(" ");
+  if (ids === sentIds) return;
+  sentIds = ids;
+  const d = describeCommand(document);
+  send({ kind: "form", doc: DOC, frame: n, url: location.href, fields, has_password: d.has_password, title: d.title,
+    headings: d.headings, text: d.text, jsonld: d.jsonld, autofill: !!d.autofill });
+}
+/** Restores after the attach replied run in turn too; what they put back goes to the background. */
+const later: Later = { run: (work) => turn(work), report: (restored) => send({ kind: "restored", doc: DOC, restored }) };
 chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   if (m?.kind === "fill") {
-    session.fill(m.items, ask, m.doc).then(reply, () => reply([]));   // a plan for another document does nothing
+    turn(() => applyItems(m.items, { ask, doc: m.doc })).then(reply, () => reply([]));   // a plan for another document does nothing
     return true;   // replies once the fills are done
   }
-  if (m?.kind === "attach") {   // in the session's turn: reads and fills wait until the page has settled after it
-    frame().then((n) => session.run(() => attachCommand(m, filePart, n, { later })))
+  if (m?.kind === "attach") {
+    frame().then((n) => turn(() => attachCommand(m, filePart, n, { later })))
       .then(reply, (e) => reply({ ok: false, error: String(e), restored: [] } satisfies AttachReply));
     return true;
   }
@@ -94,7 +111,9 @@ chrome.runtime.onMessage.addListener((m: FrameCommand, _sender, reply) => {
   if (m?.kind === "scroll_to") reply(scrollToField(m.id));
   return undefined;
 });
-session.start();
+const formSignal = (form: boolean, tries = 3): void =>   // the frame ID failed (the worker restarted): ask again soon
+  void sendForm(form).catch(() => { if (tries > 0) setTimeout(() => formSignal(form, tries - 1), 1000); });
+watchForm(document, (s) => formSignal(s.form));
 // The user's submit: what this frame held goes to the background; a page that changes a lot without navigating
 // (a confirmation shown in place) is reported too. A Next or Continue click sends what that step held.
 watchSubmit((m) => {

@@ -12,7 +12,7 @@ FORM = "__jc.detect.isApplicationForm(document, location.href)"
 
 
 def fields(p):
-    return {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0)")}
+    return {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0, {probe: true})")}
 
 
 def mark(p, fid):
@@ -22,35 +22,6 @@ def mark(p, fid):
 
 
 # ---- detection
-
-def test_application_form_detection(page_for):
-    assert page_for("lever_apply.html").evaluate(FORM) is True              # 3+ fields and a file input
-    assert page_for("ashby_apply.html").evaluate(FORM) is True
-    assert page_for("linkedin_easy_apply.html", LINKEDIN).evaluate(FORM) is True   # the Easy Apply dialog
-    assert page_for("linkedin_easy_apply.html").evaluate(FORM) is True      # its 3 fields alone have no file or submit
-    assert page_for("login.html").evaluate(FORM) is False
-    assert page_for("login.html", "https://jobs.lever.co/acme/1/apply").evaluate(FORM) is False   # a password wins
-    assert page_for("plain_article.html").evaluate(FORM) is False
-    assert page_for("plain_article.html", "https://jobs.lever.co/acme/1/apply").evaluate(FORM) is True   # apply URL
-    assert page_for("plain_article.html", "https://site.test/applying-for-jobs").evaluate(FORM) is False
-    # a job board's own pages (search, postings) never count by their fields; only its apply flows do
-    assert page_for("lever_apply.html", LINKEDIN_SEARCH).evaluate(FORM) is False
-    assert page_for("linkedin_search.html", LINKEDIN_SEARCH).evaluate(FORM) is False
-
-
-def test_detection_is_synchronous_and_never_opens_a_combobox(page_for):
-    p = page_for("workday_step.html")
-    signals = p.evaluate("__jc.snapshot.formSignals(document)")
-    assert signals["fields"] >= 3 and signals["file"] is False and signals["submit"] is False
-    assert p.evaluate(f"[{FORM}, window.__listboxOpens || 0]") == [False, 0]
-    p = page_for("workday_step.html", WORKDAY)
-    assert p.evaluate(f"(() => {{ const r = {FORM}; return [r === true, window.__listboxOpens || 0]; }})()") == [True, 0]
-    # fields in site chrome (a header search box) don't make a page a form
-    p = page_for("plain_article.html")
-    p.evaluate("""() => document.body.insertAdjacentHTML('afterbegin', '<header><input aria-label=a><input aria-label=b>'
-      + '<input aria-label=c><button type=submit>Go</button></header>')""")
-    assert p.evaluate("__jc.snapshot.formSignals(document).fields") == 0 and p.evaluate(FORM) is False
-
 
 # ---- applying a plan in one frame
 
@@ -167,149 +138,6 @@ def test_apply_items_outlines_by_source_and_fixes_what_did_not_stick(page_for):
 
 # ---- the content session (one frame)
 
-SESSION = """([quiet]) => { window.__sent = [];
-  window.__session = new __jc.session.FormSession(document, {frame: async () => 0, send: (m) => window.__sent.push(m)},
-    {quietMs: quiet, capMs: 2000});
-  window.__session.start(); }"""
-
-
-def test_new_field_set_triggers_new_form_message(page_for):
-    p = page_for("linkedin_easy_apply.html", LINKEDIN)
-    p.evaluate(SESSION, [150])
-    p.wait_for_function("window.__sent.length === 1")
-    first = p.evaluate("window.__sent[0]")
-    assert {k: first[k] for k in ("kind", "frame", "url", "has_password")} == {
-        "kind": "form", "frame": 0, "url": LINKEDIN, "has_password": False}
-    assert len(first["fields"]) == 3 and "Apply to Acme" in first["text"] and first["jsonld"] == []
-    p.wait_for_timeout(700)                  # the snapshot's own attribute writes are not changes: no loop
-    assert p.evaluate("window.__sent.length") == 1
-    p.evaluate("window.__easyApplyNext()")   # the user clicked Next: step 2 replaces step 1 in the dialog
-    p.wait_for_function("window.__sent.length === 2")
-    second = p.evaluate("window.__sent[1]")
-    assert "What is your desired salary (CAD)?" in [f["label"] for f in second["fields"]]
-    assert not {f["id"] for f in first["fields"]} & {f["id"] for f in second["fields"]}
-    p.wait_for_timeout(700)
-    assert p.evaluate("window.__sent.length") == 2
-    # the dialog closes: the form is reported gone once, and the board's page behind it is never sent
-    p.evaluate("""() => { document.querySelector('[role=dialog]').remove();
-      document.querySelector('.application-outlet').removeAttribute('aria-hidden'); }""")
-    p.wait_for_function("window.__sent.length === 3")
-    assert p.evaluate("window.__sent[2].fields") == []
-    p.evaluate("document.body.append(document.createElement('div'))")
-    p.wait_for_timeout(700)
-    assert p.evaluate("window.__sent.length") == 3
-
-
-def test_session_stays_quiet_where_there_is_no_form(page_for):
-    for name in ("plain_article.html", "login.html"):
-        p = page_for(name)
-        p.evaluate(SESSION, [100])
-        p.evaluate("document.body.append(document.createElement('div'))")
-        p.wait_for_timeout(400)
-        assert p.evaluate("window.__sent.length") == 0, name
-
-
-def test_a_form_that_appears_later_is_found(page_for):
-    p = page_for("plain_article.html")
-    p.evaluate(SESSION, [100])
-    p.evaluate("""() => document.body.insertAdjacentHTML('beforeend', '<form><label>First <input name=a></label>'
-      + '<label>Last <input name=b></label><label>Email <input name=c type=email></label><button>Send</button></form>')""")
-    p.wait_for_function("window.__sent.length === 1")
-    assert len(p.evaluate("window.__sent[0].fields")) == 3
-
-
-def test_session_fill_then_rechecks_for_fields_its_fill_revealed(page_for):
-    # Workday: answering "previously employed" reveals a follow-up question, which gets its own form message
-    p = page_for("workday_step.html", WORKDAY)
-    p.evaluate(SESSION, [100])
-    p.wait_for_function("window.__sent.length === 1")
-    prev = next(f for f in p.evaluate("window.__sent[0].fields") if f["label"] == "Have you previously been employed by Acme?")
-    out = p.evaluate("(id) => window.__session.fill([{id, action: 'fill', value: 'Yes', source: 'profile'}])", prev["id"])
-    assert out == [{"id": prev["id"], "state": "filled"}]
-    p.wait_for_function("window.__sent.length === 2")
-    assert len(p.evaluate("window.__sent[1].fields")) == len(p.evaluate("window.__sent[0].fields")) + 1
-
-
-def test_a_read_never_overlaps_a_fill(page_for):
-    # the first fill's re-check falls while a second fill (field fix waiting on Claude) is still running
-    p = page_for("lever_apply.html")
-    p.evaluate(SESSION, [50])
-    p.wait_for_function("window.__sent.length === 1")
-    r = p.evaluate("""async () => {
-      const s = window.__session, reads = [], read = s.read.bind(s);
-      s.read = async () => { reads.push(s.busy); return read(); };
-      const id = (label) => window.__sent[0].fields.find((f) => f.label.startsWith(label)).id;
-      await s.fill([{id: id('Full name'), action: 'fill', value: 'A', source: 'profile'}]);
-      const slowAsk = async () => { await new Promise((r) => setTimeout(r, 400)); return []; };
-      await s.fill([{id: id('Please tell us'), action: 'fill', value: 'Billboard', source: 'profile'}], slowAsk);
-      await new Promise((r) => setTimeout(r, 150));
-      return reads; }""")
-    assert len(r) >= 1 and set(r) == {0}
-
-
-def test_settle_waits_for_quiet_ignores_attributes_and_busy_and_is_capped(page_for):
-    p = page_for("plain_article.html")
-    r = p.evaluate("""async () => {
-      const calls = []; let busy = false; const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-      const stop = __jc.session.watchSettle(document, () => calls.push(Date.now()), () => busy, {quietMs: 100, capMs: 400});
-      document.body.setAttribute('data-x', '1'); await wait(250);
-      const afterAttr = calls.length;
-      busy = true; document.body.append(document.createElement('div')); await wait(250); busy = false;
-      const afterBusy = calls.length;
-      document.body.append(document.createElement('div')); await wait(250);
-      const afterChild = calls.length;
-      const t0 = Date.now(); const id = setInterval(() => document.body.append(document.createElement('i')), 30);
-      await wait(700); clearInterval(id); stop();
-      const capped = calls.slice(afterChild).map((t) => t - t0);
-      return [afterAttr, afterBusy, afterChild, capped.length >= 1 && capped[0] >= 350 && capped[0] < 600]; }""")
-    assert r == [0, 0, 1, True]
-
-
-def test_apply_click_ignores_filter_toggles_and_search_or_navigation_chrome(page_for):
-    # LinkedIn's "Easy Apply" search filter pill on /jobs/search?currentJobId=...: a toggle, not an Apply
-    p = page_for("posting_jsonld.html")
-    p.evaluate("""() => { window.__n = 0;
-      document.body.insertAdjacentHTML('afterbegin', '<header id=site><a id=hdr href="#h">Apply</a></header>'
-        + '<nav><a id=nav href="#n">Easy Apply jobs</a></nav>'
-        + '<div role=search><button type=button id=insearch>Easy Apply</button></div>'
-        + '<div role=toolbar><button type=button id=intool>Easy Apply</button></div>');
-      document.querySelector('main').insertAdjacentHTML('beforeend',
-        '<button type=button id=pill aria-pressed=false>Easy Apply</button>'
-        + '<button type=button id=chk role=checkbox aria-checked=false>Easy Apply</button>'
-        + '<div role=tablist><button type=button id=tab role=tab aria-selected=false>Apply</button></div>'
-        + '<article><header><h1>Backend Developer</h1><button type=button id=real>Apply for this job</button></header></article>');
-      __jc.session.watchApplyClicks(document, () => window.__n++); }""")
-    for sel in ("#hdr", "#nav", "#insearch", "#intool", "#pill", "#chk", "#tab"):
-        p.click(sel)
-    assert p.evaluate("window.__n") == 0
-    p.click("#real")                                                       # the posting's own header: an Apply
-    assert p.evaluate("window.__n") == 1
-
-
-def test_apply_click_reported_and_not_blocked(page_for):
-    p = page_for("posting_jsonld.html")
-    p.context.route("https://site.test/apply/1", lambda r: r.fulfill(status=200, content_type="text/html", body="<p>Form</p>"))
-    p.evaluate("""() => { document.querySelector('main').insertAdjacentHTML('beforeend',
-        '<button type=button id=save>Save job</button><button type=button id=easy><span>Easy Apply</span></button>'
-        + '<a id=apply href="/apply/1">Apply now</a>');
-      sessionStorage.setItem('applied', '0');
-      __jc.session.watchApplyClicks(document, () => sessionStorage.setItem('applied', String(+sessionStorage.getItem('applied') + 1))); }""")
-    p.click("#save")
-    assert p.evaluate("sessionStorage.getItem('applied')") == "0"
-    p.click("#easy span")                                                   # a click inside the button counts
-    assert p.evaluate("sessionStorage.getItem('applied')") == "1"
-    with p.expect_navigation():
-        p.click("#apply")
-    assert p.url == "https://site.test/apply/1"                            # the click still navigates
-    assert p.evaluate("sessionStorage.getItem('applied')") == "2"
-    # not on a page that isn't a posting
-    p = page_for("plain_article.html")
-    p.evaluate("""() => { document.body.insertAdjacentHTML('beforeend', '<button type=button id=b>Apply</button>');
-      window.__n = 0; __jc.session.watchApplyClicks(document, () => window.__n++); }""")
-    p.click("#b")
-    assert p.evaluate("window.__n") == 0
-
-
 # ---- the real content script, with a fake `chrome`
 
 FAKE_CHROME = """() => { window.__msgs = []; window.__listeners = [];
@@ -333,7 +161,7 @@ def test_content_script_wiring(browser, dom_bundle):
         p.wait_for_function("window.__msgs.some((m) => m.kind === 'form')", timeout=6000)
         msgs = p.evaluate("window.__msgs")
         kinds = [m["kind"] for m in msgs]
-        assert kinds.index("page") < kinds.index("form") and "frame" in kinds   # the posting goes for its digest first
+        assert "frame" in kinds   # (the digest no longer has to go first: linking reads the page itself)
         sent = next(m for m in msgs if m["kind"] == "form")
         assert sent["url"] == url and sent["frame"] == 3 and all(f["id"].startswith("3:") for f in sent["fields"])
         # for linking: the page title, its headings, and its text without what form controls and labels say

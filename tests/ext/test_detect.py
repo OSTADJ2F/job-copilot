@@ -189,3 +189,103 @@ def test_cut_does_not_split_surrogate_pair(page_for):
         t = p.evaluate("(c) => __jc.pagetext.visibleMainText(document, c)", cap)
         assert len(t) <= cap
         assert not (0xD800 <= ord(t[-1]) <= 0xDBFF)
+
+# ---- form detection, settling, Apply clicks (from test_session.py)
+
+LINKEDIN_VIEW = "https://www.linkedin.com/jobs/view/4012345678/"
+WORKDAY = "https://acme.wd3.myworkdayjobs.com/en-US/careers/job/apply"
+FORM = "__jc.detect.isApplicationForm(document, location.href)"
+
+
+def test_application_form_detection(page_for):
+    assert page_for("lever_apply.html").evaluate(FORM) is True              # 3+ fields and a file input
+    assert page_for("ashby_apply.html").evaluate(FORM) is True
+    assert page_for("linkedin_easy_apply.html", LINKEDIN_VIEW).evaluate(FORM) is True   # the Easy Apply dialog
+    assert page_for("linkedin_easy_apply.html").evaluate(FORM) is True      # its 3 fields alone have no file or submit
+    assert page_for("login.html").evaluate(FORM) is False
+    assert page_for("login.html", "https://jobs.lever.co/acme/1/apply").evaluate(FORM) is False   # a password wins
+    assert page_for("plain_article.html").evaluate(FORM) is False
+    assert page_for("plain_article.html", "https://jobs.lever.co/acme/1/apply").evaluate(FORM) is True   # apply URL
+    assert page_for("plain_article.html", "https://site.test/applying-for-jobs").evaluate(FORM) is False
+    # a job board's own pages (search, postings) never count by their fields; only its apply flows do
+    assert page_for("lever_apply.html", LINKEDIN).evaluate(FORM) is False
+    assert page_for("linkedin_search.html", LINKEDIN).evaluate(FORM) is False
+
+
+def test_detection_is_synchronous_and_never_opens_a_combobox(page_for):
+    p = page_for("workday_step.html")
+    signals = p.evaluate("__jc.snapshot.formSignals(document)")
+    assert signals["fields"] >= 3 and signals["file"] is False and signals["submit"] is False
+    assert p.evaluate(f"[{FORM}, window.__listboxOpens || 0]") == [False, 0]
+    p = page_for("workday_step.html", WORKDAY)
+    assert p.evaluate(f"(() => {{ const r = {FORM}; return [r === true, window.__listboxOpens || 0]; }})()") == [True, 0]
+    # fields in site chrome (a header search box) don't make a page a form
+    p = page_for("plain_article.html")
+    p.evaluate("""() => document.body.insertAdjacentHTML('afterbegin', '<header><input aria-label=a><input aria-label=b>'
+      + '<input aria-label=c><button type=submit>Go</button></header>')""")
+    assert p.evaluate("__jc.snapshot.formSignals(document).fields") == 0 and p.evaluate(FORM) is False
+
+
+def test_settle_waits_for_quiet_ignores_attributes_and_busy_and_is_capped(page_for):
+    p = page_for("plain_article.html")
+    r = p.evaluate("""async () => {
+      const calls = []; let busy = false; const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+      const stop = __jc.settle.watchSettle(document, () => calls.push(Date.now()), () => busy, {quietMs: 100, capMs: 400});
+      document.body.setAttribute('data-x', '1'); await wait(250);
+      const afterAttr = calls.length;
+      busy = true; document.body.append(document.createElement('div')); await wait(250); busy = false;
+      const afterBusy = calls.length;
+      document.body.append(document.createElement('div')); await wait(250);
+      const afterChild = calls.length;
+      const t0 = Date.now(); const id = setInterval(() => document.body.append(document.createElement('i')), 30);
+      await wait(700); clearInterval(id); stop();
+      const capped = calls.slice(afterChild).map((t) => t - t0);
+      return [afterAttr, afterBusy, afterChild, capped.length >= 1 && capped[0] >= 350 && capped[0] < 600]; }""")
+    assert r == [0, 0, 1, True]
+
+
+def test_apply_click_ignores_filter_toggles_and_search_or_navigation_chrome(page_for):
+    # LinkedIn's "Easy Apply" search filter pill on /jobs/search?currentJobId=...: a toggle, not an Apply
+    p = page_for("posting_jsonld.html")
+    p.evaluate("""() => { window.__n = 0;
+      document.body.insertAdjacentHTML('afterbegin', '<header id=site><a id=hdr href="#h">Apply</a></header>'
+        + '<nav><a id=nav href="#n">Easy Apply jobs</a></nav>'
+        + '<div role=search><button type=button id=insearch>Easy Apply</button></div>'
+        + '<div role=toolbar><button type=button id=intool>Easy Apply</button></div>');
+      document.querySelector('main').insertAdjacentHTML('beforeend',
+        '<button type=button id=pill aria-pressed=false>Easy Apply</button>'
+        + '<button type=button id=chk role=checkbox aria-checked=false>Easy Apply</button>'
+        + '<div role=tablist><button type=button id=tab role=tab aria-selected=false>Apply</button></div>'
+        + '<article><header><h1>Backend Developer</h1><button type=button id=real>Apply for this job</button></header></article>');
+      __jc.settle.watchApplyClicks(document, () => window.__n++); }""")
+    for sel in ("#hdr", "#nav", "#insearch", "#intool", "#pill", "#chk", "#tab"):
+        p.click(sel)
+    assert p.evaluate("window.__n") == 0
+    p.click("#real")                                                       # the posting's own header: an Apply
+    assert p.evaluate("window.__n") == 1
+
+
+def test_apply_click_reported_and_not_blocked(page_for):
+    p = page_for("posting_jsonld.html")
+    p.context.route("https://site.test/apply/1", lambda r: r.fulfill(status=200, content_type="text/html", body="<p>Form</p>"))
+    p.evaluate("""() => { document.querySelector('main').insertAdjacentHTML('beforeend',
+        '<button type=button id=save>Save job</button><button type=button id=easy><span>Easy Apply</span></button>'
+        + '<a id=apply href="/apply/1">Apply now</a>');
+      sessionStorage.setItem('applied', '0');
+      __jc.settle.watchApplyClicks(document, () => sessionStorage.setItem('applied', String(+sessionStorage.getItem('applied') + 1))); }""")
+    p.click("#save")
+    assert p.evaluate("sessionStorage.getItem('applied')") == "0"
+    p.click("#easy span")                                                   # a click inside the button counts
+    assert p.evaluate("sessionStorage.getItem('applied')") == "1"
+    with p.expect_navigation():
+        p.click("#apply")
+    assert p.url == "https://site.test/apply/1"                            # the click still navigates
+    assert p.evaluate("sessionStorage.getItem('applied')") == "2"
+    # not on a page that isn't a posting
+    p = page_for("plain_article.html")
+    p.evaluate("""() => { document.body.insertAdjacentHTML('beforeend', '<button type=button id=b>Apply</button>');
+      window.__n = 0; __jc.settle.watchApplyClicks(document, () => window.__n++); }""")
+    p.click("#b")
+    assert p.evaluate("window.__n") == 0
+
+

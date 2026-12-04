@@ -9,7 +9,7 @@ LETTER = "Dear Hiring Team,\n\nAcme needs a Python developer.\n\nI would be glad
 
 
 def fields(p):
-    return {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0)")}
+    return {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0, {probe: true})")}
 
 
 # ---- which field is the cover letter

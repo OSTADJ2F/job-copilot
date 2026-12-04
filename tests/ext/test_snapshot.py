@@ -9,7 +9,7 @@ AFTER_FRAMES = "new Promise(r => requestAnimationFrame(() => requestAnimationFra
 
 
 def snap(target, frame=0):
-    return target.evaluate("(f) => __jc.snapshot.snapshotFields(document, f)", frame)
+    return target.evaluate("(f) => __jc.snapshot.snapshotFields(document, f, {probe: true})", frame)
 
 
 def by_label(fields):
@@ -189,11 +189,11 @@ def test_combobox_the_user_is_on_is_left_alone(page_for):
 
 def test_open_comboboxes_false_never_interacts(page_for):
     p = page_for("workday_step.html", WORKDAY)
-    fields = p.evaluate("__jc.snapshot.snapshotFields(document, 0, {openComboboxes: false})")
+    fields = p.evaluate("__jc.snapshot.snapshotFields(document, 0)")
     assert by_label(fields)["Country"]["options"] == []
     assert p.evaluate("window.__listboxOpens || 0") == 0
     p.click("#input-4")                                                  # rendered options are still read
-    fields = p.evaluate("__jc.snapshot.snapshotFields(document, 0, {openComboboxes: false})")
+    fields = p.evaluate("__jc.snapshot.snapshotFields(document, 0)")
     assert by_label(fields)["Country"]["options"] == COUNTRIES
 
 

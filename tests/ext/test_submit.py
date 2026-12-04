@@ -5,7 +5,7 @@ SETUP = """async () => {
   window.caps = []; window.subs = [];
   window.addEventListener('submit', (e) => { window.subs.push(e.defaultPrevented); e.preventDefault(); });   // the page's own handler
   __jc.fill.trackUserEdits();
-  await __jc.snapshot.snapshotFields(document, 0, {openComboboxes: false});
+  await __jc.snapshot.snapshotFields(document, 0);
   __jc.submit.watchSubmit((m) => window.caps.push(m));
 }"""
 

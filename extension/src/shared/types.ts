@@ -237,3 +237,13 @@ export interface EntryView {
 export interface FormView {
   found: boolean; fields: number; fresh: number; scanned: boolean; entries: EntryView[]; run?: RunView; lastRun?: number; match?: PostingRef;
 }
+
+// ---- signals and scans (spec §5.6)
+
+/** Content (any frame) to background: what the frame's form looks like now, cheaply (no field is read or tagged).
+ *  `fresh`: visible fields no scan of this document tagged yet; `kept`: tagged fields still on the page. */
+export interface SignalMessage { kind: "signal"; doc: string; url: string; form: boolean; fields: number; fresh: number; kept: number }
+export type ScanScope = "all" | "fresh" | { id: string } | { focused: true };
+export interface ScanReply { doc: string; frame: number; url: string; fields: Field[]; has_password: boolean; autofill?: boolean }
+/** The page as linking needs it: no field is read. */
+export interface DescribeReply { doc: string; url: string; title: string; headings: string[]; text: string; jsonld: object[]; has_password: boolean; autofill?: boolean }

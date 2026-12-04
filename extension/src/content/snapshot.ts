@@ -9,15 +9,11 @@ import { clean, groupLabel, idText, labelsOf, lines, norm, optionLabel, singleLa
  * IDs: data-jc-id="<frame>:<n>" on the field's element; for a radio or checkbox group on its fieldset
  * when the fieldset holds exactly the group, else on its first input. Every group member carries
  * data-jc-group="<id>". An n is never handed out twice in a document.
- * Comboboxes: options already rendered are read. Otherwise each combobox is clicked open once per page
- * lifetime (never while the user is on it), then closed with Escape, and focus goes back.
+ * Comboboxes: options already rendered are read. Only a probing snapshot (the user asked for it) clicks a combobox
+ * open, once per page lifetime (never while the user is on it), then closes it with Escape and gives focus back.
  */
 
 interface Item { el: HTMLElement; kind: FieldKind; section: string; members?: HTMLInputElement[] }
-export interface SnapshotOptions {
-  /** Click a combobox open (once per element) when none of its options are rendered. Default true. */
-  openComboboxes?: boolean;
-}
 
 const FIELDS = "input, select, textarea, [contenteditable]:not([contenteditable=false]), [role=combobox], button[aria-haspopup=listbox]";
 const HEADINGS = "h1, h2, h3, h4, h5, h6, [role=heading]";
@@ -398,9 +394,9 @@ export function formSignals(root: Document | Element): { fields: number; file: b
   return out;
 }
 
-/** Every visible, enabled field of `doc`, in document order. */
-export async function snapshotFields(doc: Document, frame: number,
-  { openComboboxes = true }: SnapshotOptions = {}): Promise<Field[]> {
+/** The visible fields of `doc` as items (radio and checkbox groups as one), in document order, with their sections.
+ *  Reads only: nothing is tagged or opened. */
+function collect(doc: Document): Item[] {
   const items: Item[] = [];
   let section = "";
   for (const el of deepAll(doc, `${FIELDS}, ${HEADINGS}`)) {
@@ -412,14 +408,46 @@ export async function snapshotFields(doc: Document, frame: number,
     const kind = kindOf(el);
     if (kind && visible(el, kind)) items.push({ el, kind, section });
   }
+  return group(items);
+}
+
+/** The ID an item already carries (from an earlier snapshot of this document), or null. */
+const taggedId = (it: Item): string | null => (it.members ? anchorOf(it.members) : it.el).getAttribute("data-jc-id");
+
+/** The item holding element `el` (the field itself, a group member, or an element inside either). */
+const holds = (it: Item, el: Element): boolean =>
+  it.el === el || it.el.contains(el) || !!it.members?.some((m) => m === el || m.contains(el))
+  || (!!it.members && anchorOf(it.members).contains(el));
+
+export interface SnapshotOpts {
+  /** Click a combobox open (once per element) when none of its options are rendered. Default false: a combobox
+   *  reports only the options already on the page. */
+  probe?: boolean;
+  /** "fresh": only fields no snapshot of this document has tagged yet; {id}: that field; {el}: the field holding it. */
+  only?: "fresh" | { id: string } | { el: Element };
+}
+
+/** Every visible, enabled field of `doc` (or the ones `only` names), in document order. */
+export async function snapshotFields(doc: Document, frame: number, { probe = false, only }: SnapshotOpts = {}): Promise<Field[]> {
+  let items = collect(doc);
+  if (only === "fresh") items = items.filter((it) => !taggedId(it));
+  else if (only && "id" in only) items = items.filter((it) => taggedId(it) === only.id);
+  else if (only && "el" in only) items = items.filter((it) => holds(it, only.el)).slice(0, 1);
   const used = new Set<string>();
   const fields: Field[] = [];
-  for (const it of group(items)) {
-    if (it.el.isConnected) fields.push(await describe(it, frame, used, openComboboxes));   // a probe's re-render may drop later fields
+  for (const it of items) {
+    if (it.el.isConnected) fields.push(await describe(it, frame, used, probe));   // a probe's re-render may drop later fields
   }
   for (const f of fields) described.set(f.id, f);
   for (const cb of watchers) cb(fields);
   return fields;
+}
+
+/** Visible fields, the ones no snapshot tagged yet, and the tagged ones still on the page. No tagging, no probing. */
+export function freshCount(doc: Document): { fields: number; fresh: number; kept: number } {
+  const items = collect(doc);
+  const fresh = items.filter((it) => !taggedId(it)).length;
+  return { fields: items.length, fresh, kept: items.length - fresh };
 }
 
 /** A rendered password field: the page is a sign-in page, not an application form. */

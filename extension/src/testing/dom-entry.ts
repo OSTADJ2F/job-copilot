@@ -3,7 +3,9 @@ import * as detect from "../content/detect";
 import * as fill from "../content/fill";
 import * as mark from "../content/mark";
 import * as pagetext from "../content/pagetext";
-import * as session from "../content/session";
+import * as settle from "../content/settle";
+import * as watcher from "../content/watcher";
+import * as scan from "../content/scan";
 import * as questions from "../panel/questions";
 import * as panelRecord from "../panel/record";
 import * as panelCover from "../panel/cover";
@@ -33,6 +35,6 @@ import * as contentSettings from "../content/settings";
 
 const { isInFlight, requestKey } = tabs;
 (window as any).__jc = {
-  actions, settings, sig, ledger, policy, bgSettings, contentSettings, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, session, snapshot, submit, tabs, upload, RequestTracker,
+  actions, settings, sig, ledger, policy, bgSettings, contentSettings, bg, bgCover, bgPause, bgRecord, bgResume, bgSites, siteId, detect, fill, mark, pagetext, panelCover, panelJobs, panelSite, status, panelRecord, panelResume, questions, settle, watcher, scan, snapshot, submit, tabs, upload, RequestTracker,
   waitForPosting, isInFlight, requestKey,
 };

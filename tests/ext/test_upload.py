@@ -13,7 +13,7 @@ RESTORED = "restored after the site read your résumé"
 
 
 def fields(p):
-    return {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0)")}
+    return {f["label"]: f for f in p.evaluate("__jc.snapshot.snapshotFields(document, 0, {probe: true})")}
 
 
 def mark(p, fid):

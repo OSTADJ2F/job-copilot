@@ -2,7 +2,7 @@ import type { AttachCommand, AttachReply, FilePart, FileReply, FileRequest, Fill
 import { userEdited } from "./edits";
 import { DOC, fillField, valuesSet } from "./fill";
 import { outline } from "./mark";
-import { CAP_MS, settled, watchSettle, type SettleOptions } from "./session";
+import { CAP_MS, settled, watchSettle, type SettleOptions } from "./settle";
 import { describedField, snapshotFields } from "./snapshot";
 import { checkValue } from "./verify";
 import { fieldElement } from "./widgets";
