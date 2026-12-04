@@ -192,6 +192,7 @@ def test_fill_focused_uses_focused_field(page_for, dom_bundle):
     shortcut(p, "fill-focused")
     p.wait_for_function("document.querySelector('input[name=email]').value === 'v'")
     assert p.input_value("input[name=name]") == ""                        # that field only
+    p.wait_for_function("window.__pushes.at(-1).form.entries.some((e) => e.status === 'filled')")   # the push after the write
     entries = p.evaluate("window.__pushes.at(-1).form.entries")
     assert [e["label"] for e in entries if e["status"] == "filled"] == ["Email"]
 
