@@ -4,7 +4,7 @@ dynamic = ["version"]   # jobflow.__version__, which the helper reports to the e
 description = "Job Copilot: the browser extension's helper, résumé tailoring, and the job tracker"
 requires-python = ">=3.13"
 # claude-agent-sdk: verbatim_prompts, effort, ResultError and RateLimitEvent need at least this version.
-dependencies = ["PyYAML", "claude-agent-sdk>=0.2.189", "jsonschema", "python-docx", "lxml", "pypdf"]
+dependencies = ["PyYAML", "claude-agent-sdk>=0.2.190", "jsonschema", "python-docx", "lxml", "pypdf"]
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio", "playwright"]   # playwright: the extension tests (tests/ext)
